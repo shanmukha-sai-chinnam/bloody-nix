@@ -1,0 +1,111 @@
+namespace nix_util.config_global
+
+// Port of `src/libutil/config-global.cc` and
+// `src/libutil/include/nix/util/config-global.hh`.
+//
+// In Blood, there is no mutable process-global static constructor registry
+// (`GlobalConfig::Register`). Instead, `GlobalConfig` holds an explicit list
+// of registered `nix_util.configuration.Config` containers plus pending
+// `unknown_settings`.
+//
+// Deferred / C++-only items:
+// - `globalConfig` process-global singleton / static initializer registration.
+// - `convertToArgs` (awaits full `Args` CLI integration).
+// - `nlohmann::json toJSON()` (use `Config.get_settings` / `to_key_value`).
+
+/// Errors raised by `GlobalConfig` serialization.
+@derive(Eq, Show)
+pub enum GlobalConfigError {
+    NewlineInValue { name: str }
+    Config { err: nix_util.configuration.ConfigError }
+}
+
+/// Multi-config registry (ports `nix::GlobalConfig`).
+@derive(Eq, Show)
+pub struct GlobalConfig {
+    configs: Vec<nix_util.configuration.Config>
+    unknown_settings: Vec<(str, str)>
+}
+
+/// Creates an empty `GlobalConfig` registry.
+pub fn new() -> GlobalConfig {
+    GlobalConfig { configs: [], unknown_settings: [] }
+}
+
+/// Registers a `Config` instance (ports `GlobalConfig::Register`).
+pub fn GlobalConfig.register_config(mut g: GlobalConfig, move cfg: nix_util.configuration.Config) {
+    g.configs.push(move cfg)
+}
+
+/// Attempts to set `name = value` on the first registered config that recognizes `name`.
+/// Records `(name, value)` in `unknown_settings` and returns `false` if none matched
+/// (ports `GlobalConfig::set`).
+pub fn GlobalConfig.set(mut g: GlobalConfig, name: str, value: str) -> bool fails { GlobalConfigError } {
+    for i in 0..g.configs.len() {
+        let cfg = g.configs[i].clone()
+        let matched = cfg.set(name, value) catch {
+            err => { fail .Config { err: err } }
+        }
+        if matched {
+            g.configs[i] = cfg
+            return true
+        }
+    }
+    let exists = for j in 0..g.unknown_settings.len() {
+        let (k, _) = g.unknown_settings[j]
+        if k == name {
+            break true
+        }
+    } else {
+        false
+    }
+    if !exists {
+        g.unknown_settings.push((name.clone(), value.clone()))
+    }
+    false
+}
+
+/// Collects setting summaries across all registered configs (ports `GlobalConfig::getSettings`).
+pub fn GlobalConfig.get_settings(g: GlobalConfig, overridden_only: bool) -> Vec<nix_util.configuration.SettingInfo> {
+    let out: Vec<nix_util.configuration.SettingInfo> = []
+    for i in 0..g.configs.len() {
+        let items = g.configs[i].get_settings(overridden_only)
+        for j in 0..items.len() {
+            out.push(items[j].clone())
+        }
+    }
+    out
+}
+
+/// Resets the `overridden` flag on all registered configs (ports `GlobalConfig::resetOverridden`).
+pub fn GlobalConfig.reset_overridden(mut g: GlobalConfig) {
+    for cfg in mut g.configs {
+        cfg.reset_overridden()
+    }
+}
+
+/// Formats all settings across registered configs as sorted `name = value\n` lines,
+/// rejecting values containing `\n` (ports `GlobalConfig::toKeyValue`, replacing `assert`).
+pub fn GlobalConfig.to_key_value(g: GlobalConfig, overridden_only: bool) -> str fails { GlobalConfigError } {
+    let settings = g.get_settings(overridden_only)
+    settings.sort_by { (a: nix_util.configuration.SettingInfo, b: nix_util.configuration.SettingInfo) -> std.Ordering =>
+        a.name.cmp(b.name)
+    }
+    let out = std.bytes.Bytes.new()
+    for i in 0..settings.len() {
+        let s = settings[i]
+        let vb: [u8] = s.value
+        for k in 0..vb.len() {
+            if vb[k] == '\n' {
+                fail .NewlineInValue { name: s.name.clone() }
+            }
+        }
+        if overridden_only || !s.excluded_from_full_serialisation {
+            out.push_str(s.name)
+            out.push_str(" = ")
+            out.push_str(s.value)
+            out.push_byte('\n')
+        }
+    }
+    out.into_str_lossy()
+}

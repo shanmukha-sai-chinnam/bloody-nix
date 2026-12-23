@@ -1,0 +1,358 @@
+namespace nix_util.logging
+
+// Port of core structured logging types, JSON log encoding (`@nix {...}`),
+// `MemoryLogger`, and `TeeLogger` (from `src/libutil/include/nix/util/logging.hh`,
+// `src/libutil/logging.cc`, and `src/libutil/tee-logger.cc`).
+//
+// Deferred / C++-only items:
+// - Global `logger` pointer / `Activity` RAII destructor / `PushActivity` thread-local stack.
+// - Interactive `ProgressBar` TTY renderer (multi-line cursor control).
+// - `handleJSONLogMessage` inbound JSON event dispatcher.
+
+/// Nix structured activity types with exact upstream wire IDs (ports `nix::ActivityType`).
+@derive(Copy, Eq, Show)
+pub enum ActivityType {
+    Unknown
+    CopyPath
+    FileTransfer
+    Realise
+    CopyPaths
+    Builds
+    Build
+    OptimiseStore
+    VerifyPaths
+    Substitute
+    QueryPathInfo
+    PostBuildHook
+    BuildWaiting
+    FetchTree
+    FetchToStore
+}
+
+/// Returns the exact upstream numeric wire ID for `t`.
+pub fn ActivityType.id(t: ActivityType) -> u64 {
+    match t {
+        .Unknown => 0
+        .CopyPath => 100
+        .FileTransfer => 101
+        .Realise => 102
+        .CopyPaths => 103
+        .Builds => 104
+        .Build => 105
+        .OptimiseStore => 106
+        .VerifyPaths => 107
+        .Substitute => 108
+        .QueryPathInfo => 109
+        .PostBuildHook => 110
+        .BuildWaiting => 111
+        .FetchTree => 112
+        .FetchToStore => 113
+    }
+}
+
+/// Nix structured result types with exact upstream wire IDs (ports `nix::ResultType`).
+@derive(Copy, Eq, Show)
+pub enum ResultType {
+    FileLinked
+    BuildLogLine
+    UntrustedPath
+    CorruptedPath
+    SetPhase
+    Progress
+    SetExpected
+    PostBuildLogLine
+    FetchStatus
+    FetchToStore
+}
+
+/// Returns the exact upstream numeric wire ID for `t`.
+pub fn ResultType.id(t: ResultType) -> u64 {
+    match t {
+        .FileLinked => 100
+        .BuildLogLine => 101
+        .UntrustedPath => 102
+        .CorruptedPath => 103
+        .SetPhase => 104
+        .Progress => 105
+        .SetExpected => 106
+        .PostBuildLogLine => 107
+        .FetchStatus => 108
+        .FetchToStore => 109
+    }
+}
+
+/// Structured field value carried by activities and results (ports `Logger::Field`).
+@derive(Eq, Show)
+pub enum LogField {
+    Int { value: u64 }
+    Str { value: str }
+}
+
+/// Recorded logger event for deterministic testing and tee broadcasting.
+@derive(Eq, Show)
+pub enum LogEvent {
+    Msg { level: nix_util.error.Verbosity, text: str }
+    ErrorInfo { rendered: str, level: nix_util.error.Verbosity }
+    StartActivity { act: u64, level: nix_util.error.Verbosity, kind: ActivityType, text: str, fields: Vec<LogField>, parent: u64 }
+    StopActivity { act: u64 }
+    Result { act: u64, kind: ResultType, fields: Vec<LogField> }
+    Stdout { text: str }
+}
+
+priv fn push_json_escaped(mut out: std.bytes.Bytes, s: str) {
+    out.push_byte('"')
+    let bs: [u8] = s
+    for i in 0..bs.len() {
+        let b = bs[i]
+        if b == '"' {
+            out.push_str("\\\"")
+        } else if b == '\\' {
+            out.push_str("\\\\")
+        } else if b == '\n' {
+            out.push_str("\\n")
+        } else if b == '\r' {
+            out.push_str("\\r")
+        } else if b == '\t' {
+            out.push_str("\\t")
+        } else if b < 0x20 {
+            out.push_str("\\u00")
+            let hex: Vec<u8> = [b]
+            out.push_str(nix_util.base16.encode(hex.view_of()))
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.push_byte('"')
+}
+
+priv fn push_json_fields(mut out: std.bytes.Bytes, fields: [LogField]) {
+    out.push_byte('[')
+    for i in 0..fields.len() {
+        if i > 0 {
+            out.push_byte(',')
+        }
+        match fields[i] {
+            .Int { value } => out.push_u64(value)
+            .Str { value } => push_json_escaped(mut out, value)
+        }
+    }
+    out.push_byte(']')
+}
+
+/// Formats a `msg` log record in Nix's `internal-json` wire format (with optional `@nix ` prefix).
+pub fn format_json_msg(level: nix_util.error.Verbosity, text: str, include_nix_prefix: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    if include_nix_prefix {
+        out.push_str("@nix ")
+    }
+    out.push_str("{\"action\":\"msg\",\"level\":")
+    out.push_u64(level.to_u64())
+    out.push_str(",\"msg\":")
+    push_json_escaped(mut out, text)
+    out.push_byte('}')
+    out.into_str_lossy()
+}
+
+/// Formats a `start` activity record in Nix's `internal-json` wire format.
+pub fn format_json_start_activity(
+    act: u64,
+    level: nix_util.error.Verbosity,
+    kind: ActivityType,
+    text: str,
+    fields: [LogField],
+    parent: u64,
+    include_nix_prefix: bool,
+) -> str {
+    let out = std.bytes.Bytes.new()
+    if include_nix_prefix {
+        out.push_str("@nix ")
+    }
+    out.push_str("{\"action\":\"start\",\"fields\":")
+    push_json_fields(mut out, fields)
+    out.push_str(",\"id\":")
+    out.push_u64(act)
+    out.push_str(",\"level\":")
+    out.push_u64(level.to_u64())
+    out.push_str(",\"parent\":")
+    out.push_u64(parent)
+    out.push_str(",\"text\":")
+    push_json_escaped(mut out, text)
+    out.push_str(",\"type\":")
+    out.push_u64(kind.id())
+    out.push_byte('}')
+    out.into_str_lossy()
+}
+
+/// Formats a `stop` activity record in Nix's `internal-json` wire format.
+pub fn format_json_stop_activity(act: u64, include_nix_prefix: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    if include_nix_prefix {
+        out.push_str("@nix ")
+    }
+    out.push_str("{\"action\":\"stop\",\"id\":")
+    out.push_u64(act)
+    out.push_byte('}')
+    out.into_str_lossy()
+}
+
+/// Formats a `result` record in Nix's `internal-json` wire format.
+pub fn format_json_result(act: u64, kind: ResultType, fields: [LogField], include_nix_prefix: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    if include_nix_prefix {
+        out.push_str("@nix ")
+    }
+    out.push_str("{\"action\":\"result\",\"fields\":")
+    push_json_fields(mut out, fields)
+    out.push_str(",\"id\":")
+    out.push_u64(act)
+    out.push_str(",\"type\":")
+    out.push_u64(kind.id())
+    out.push_byte('}')
+    out.into_str_lossy()
+}
+
+/// In-memory logger capturing structured events above/at `max_verbosity` (for tests & teeing).
+@derive(Eq, Show)
+pub struct MemoryLogger {
+    max_verbosity: nix_util.error.Verbosity
+    print_build_logs: bool
+    paused: bool
+    stopped: bool
+    events: Vec<LogEvent>
+}
+
+/// Creates a `MemoryLogger` filtering messages with verbosity `<= max_verbosity`.
+pub fn memory_logger(max_verbosity: nix_util.error.Verbosity) -> MemoryLogger {
+    MemoryLogger {
+        max_verbosity: max_verbosity,
+        print_build_logs: false,
+        paused: false,
+        stopped: false,
+        events: [],
+    }
+}
+
+/// Records a message if `level <= max_verbosity`.
+pub fn MemoryLogger.log(mut l: MemoryLogger, level: nix_util.error.Verbosity, text: str) {
+    if level.to_u64() <= l.max_verbosity.to_u64() {
+        l.events.push(.Msg { level: level, text: text.clone() })
+    }
+}
+
+/// Records a rendered `ErrorInfo` if `ei.level <= max_verbosity`.
+pub fn MemoryLogger.log_ei(mut l: MemoryLogger, ei: nix_util.error.ErrorInfo, show_trace: bool) {
+    if ei.level.to_u64() <= l.max_verbosity.to_u64() {
+        let rendered = nix_util.error.show_error_info(ei, show_trace)
+        l.events.push(.ErrorInfo { rendered: rendered, level: ei.level })
+    }
+}
+
+/// Records an activity start event.
+pub fn MemoryLogger.start_activity(
+    mut l: MemoryLogger,
+    act: u64,
+    level: nix_util.error.Verbosity,
+    kind: ActivityType,
+    text: str,
+    fields: [LogField],
+    parent: u64,
+) {
+    let copied: Vec<LogField> = []
+    for i in 0..fields.len() {
+        copied.push(fields[i].clone())
+    }
+    l.events.push(.StartActivity {
+        act: act,
+        level: level,
+        kind: kind,
+        text: text.clone(),
+        fields: copied,
+        parent: parent,
+    })
+}
+
+/// Records an activity stop event.
+pub fn MemoryLogger.stop_activity(mut l: MemoryLogger, act: u64) {
+    l.events.push(.StopActivity { act: act })
+}
+
+/// Records a structured result event.
+pub fn MemoryLogger.result(mut l: MemoryLogger, act: u64, kind: ResultType, fields: [LogField]) {
+    let copied: Vec<LogField> = []
+    for i in 0..fields.len() {
+        copied.push(fields[i].clone())
+    }
+    l.events.push(.Result { act: act, kind: kind, fields: copied })
+}
+
+/// Records stdout output.
+pub fn MemoryLogger.write_stdout(mut l: MemoryLogger, text: str) {
+    l.events.push(.Stdout { text: text.clone() })
+}
+
+/// Broadcasts log events across multiple `MemoryLogger`s, routing `write_stdout`
+/// exclusively to the first logger (exact port of `src/libutil/tee-logger.cc`).
+@derive(Eq, Show)
+pub struct TeeLogger {
+    loggers: Vec<MemoryLogger>
+}
+
+/// Creates a `TeeLogger` wrapping `main_logger` and `extra_loggers`.
+pub fn make_tee_logger(move main_logger: MemoryLogger, extra_loggers: [MemoryLogger]) -> TeeLogger {
+    let all: Vec<MemoryLogger> = [move main_logger]
+    for i in 0..extra_loggers.len() {
+        all.push(extra_loggers[i].clone())
+    }
+    TeeLogger { loggers: all }
+}
+
+pub fn TeeLogger.pause(mut t: TeeLogger) {
+    for l in mut t.loggers { l.paused = true }
+}
+
+pub fn TeeLogger.resume(mut t: TeeLogger) {
+    for l in mut t.loggers { l.paused = false }
+}
+
+pub fn TeeLogger.stop(mut t: TeeLogger) {
+    for l in mut t.loggers { l.stopped = true }
+}
+
+pub fn TeeLogger.set_print_build_logs(mut t: TeeLogger, enabled: bool) {
+    for l in mut t.loggers { l.print_build_logs = enabled }
+}
+
+pub fn TeeLogger.log(mut t: TeeLogger, level: nix_util.error.Verbosity, text: str) {
+    for l in mut t.loggers { l.log(level, text) }
+}
+
+pub fn TeeLogger.log_ei(mut t: TeeLogger, ei: nix_util.error.ErrorInfo, show_trace: bool) {
+    for l in mut t.loggers { l.log_ei(ei, show_trace) }
+}
+
+pub fn TeeLogger.start_activity(
+    mut t: TeeLogger,
+    act: u64,
+    level: nix_util.error.Verbosity,
+    kind: ActivityType,
+    text: str,
+    fields: [LogField],
+    parent: u64,
+) {
+    for l in mut t.loggers { l.start_activity(act, level, kind, text, fields, parent) }
+}
+
+pub fn TeeLogger.stop_activity(mut t: TeeLogger, act: u64) {
+    for l in mut t.loggers { l.stop_activity(act) }
+}
+
+pub fn TeeLogger.result(mut t: TeeLogger, act: u64, kind: ResultType, fields: [LogField]) {
+    for l in mut t.loggers { l.result(act, kind, fields) }
+}
+
+/// Writes `text` ONLY to the first logger to avoid duplicate stdout (ports `TeeLogger::writeToStdout`).
+pub fn TeeLogger.write_stdout(mut t: TeeLogger, text: str) {
+    if t.loggers.len() > 0 {
+        t.loggers[0].write_stdout(text)
+    }
+}

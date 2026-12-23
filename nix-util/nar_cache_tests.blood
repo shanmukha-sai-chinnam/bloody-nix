@@ -1,0 +1,54 @@
+namespace nix_util.nar_cache
+
+// Tests for in-memory `NarCache` hit/miss behavior and `NarAccessor` integration.
+
+test "nar_cache caches parsed accessor and calls populate only on miss" {
+    let cache = new()
+    let raw = nix_util.nar.dump_string("hello cache")
+    let h = nix_util.hash.hash_bytes(.SHA256, raw.view_of())
+
+    assert cache.len() == 0
+    assert !cache.contains(h)
+
+    let calls: u64 = 0
+    let acc1 = cache.get_or_insert<nix_util.nar.BadArchive>(h) { () -> Vec<u8> =>
+        calls = calls + 1
+        raw.clone()
+    }?
+    assert calls == 1
+    assert cache.len() == 1
+    assert cache.contains(h)
+
+    let acc2 = cache.get_or_insert<nix_util.nar.BadArchive>(h) { () -> Vec<u8> =>
+        calls = calls + 1
+        raw.clone()
+    }?
+    assert calls == 1
+
+    let bytes = acc2.read_file(nix_util.canon_path.root())?
+    assert std.text.from_utf8_slice(bytes.view_of())? == "hello cache"
+    assert acc1 == acc2
+}
+
+test "nar_cache insert_nar_bytes round-trips and rejects invalid NAR" {
+    let cache = new()
+    let h = nix_util.hash.hash_str(.SHA256, "bad")
+    let bad: [u8] = "not-a-nar"
+    let failed = try {
+        let _ = cache.insert_nar_bytes(h, bad)?
+        false
+    } catch {
+        nix_util.nar.BadArchive.InvalidMagic => true
+        nix_util.nar.BadArchive.ExpectedTag { .. } => false
+        nix_util.nar.BadArchive.UnknownNodeType { .. } => false
+        nix_util.nar.BadArchive.ExecutableHasValue => false
+        nix_util.nar.BadArchive.InvalidFilename { .. } => false
+        nix_util.nar.BadArchive.UnsortedDirectory => false
+        nix_util.nar.BadArchive.InvalidSymlinkTarget => false
+        nix_util.nar.BadArchive.MaxDepthExceeded => false
+        nix_util.nar.BadArchive.TrailingBytes { .. } => false
+        nix_util.nar.BadArchive.Serialise { .. } => false
+    }
+    assert failed
+    assert cache.len() == 0
+}

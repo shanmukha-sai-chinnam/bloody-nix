@@ -1,0 +1,52 @@
+namespace nix_util.config_global
+
+// Tests for `GlobalConfig` multi-config dispatch, unknown_settings, reset, and to_key_value.
+
+priv fn mk_cfg(name: str, val: str, excluded: bool) -> nix_util.configuration.Config fails { nix_util.configuration.ConfigError } {
+    let c = nix_util.configuration.new()
+    c.add_setting(nix_util.configuration.SettingEntry {
+        name: name.clone(),
+        description: "desc",
+        aliases: [],
+        value: .Str { value: val.clone() },
+        overridden: false,
+        excluded_from_full_serialisation: excluded,
+        experimental_feature: .None,
+    })?
+    c
+}
+
+test "global_config routes set across configs and records unknown" {
+    let g = new()
+    g.register_config(mk_cfg("alpha", "1", false)?)
+    g.register_config(mk_cfg("beta", "2", false)?)
+
+    assert g.set("alpha", "10")?
+    assert g.set("beta", "20")?
+    assert !(g.set("missing", "99")?)
+    assert g.unknown_settings.len() == 1
+    assert g.unknown_settings[0] == ("missing", "99")
+
+    assert g.to_key_value(false)? == "alpha = 10\nbeta = 20\n"
+    assert g.get_settings(true).len() == 2
+
+    g.reset_overridden()
+    assert g.get_settings(true).len() == 0
+}
+
+test "global_config rejects newline in serialized value and omits excluded" {
+    let g = new()
+    g.register_config(mk_cfg("ok", "clean", false)?)
+    g.register_config(mk_cfg("old", "skip", true)?)
+    assert g.to_key_value(false)? == "ok = clean\n"
+
+    assert g.set("ok", "bad\nline")?
+    let err = try {
+        let _ = g.to_key_value(false)?
+        false
+    } catch {
+        GlobalConfigError.NewlineInValue { name } => name == "ok"
+        GlobalConfigError.Config { .. } => false
+    }
+    assert err
+}

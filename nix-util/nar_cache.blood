@@ -1,0 +1,85 @@
+namespace nix_util.nar_cache
+
+// Port of `src/libutil/nar-cache.cc` and `src/libutil/include/nix/util/nar-cache.hh`.
+//
+// In-memory cache mapping `nix_util.hash.Hash` keys to parsed `NarAccessor`s.
+// Deferred: optional on-disk JSON listing cache (`.ls` / `.nar` files) using
+// `std.sys.Fs` (`nar-cache.cc` disk layer awaits `NarListing` JSON codec).
+
+/// Single cached entry pairing a `Hash` key with its `NarAccessor`.
+@derive(Eq, Show)
+pub struct NarCacheEntry {
+    hash: nix_util.hash.Hash
+    accessor: nix_util.nar_accessor.NarAccessor
+}
+
+/// In-memory cache for NAR accessors (ports `nix::NarCache`).
+@derive(Eq, Show)
+pub struct NarCache {
+    entries: Vec<NarCacheEntry>
+}
+
+/// Creates an empty `NarCache`.
+pub fn new() -> NarCache {
+    NarCache { entries: [] }
+}
+
+/// Returns the number of cached NAR accessors.
+pub fn NarCache.len(c: NarCache) -> u64 {
+    c.entries.len()
+}
+
+/// Returns true if `nar_hash` is already cached.
+pub fn NarCache.contains(c: NarCache, nar_hash: nix_util.hash.Hash) -> bool {
+    for i in 0..c.entries.len() {
+        if c.entries[i].hash == nar_hash {
+            return true
+        }
+    }
+    false
+}
+
+/// Looks up a cached `NarAccessor` by `nar_hash`.
+pub fn NarCache.get(c: NarCache, nar_hash: nix_util.hash.Hash) -> Option<nix_util.nar_accessor.NarAccessor> {
+    for i in 0..c.entries.len() {
+        if c.entries[i].hash == nar_hash {
+            return .Some(c.entries[i].accessor.clone())
+        }
+    }
+    .None
+}
+
+/// Inserts a raw NAR byte buffer into the cache (if not already present) and returns
+/// its `NarAccessor` (ports `NarCache::getOrInsert` without closure side effects).
+pub fn NarCache.insert_nar_bytes(
+    mut c: NarCache,
+    nar_hash: nix_util.hash.Hash,
+    nar: [u8],
+) -> nix_util.nar_accessor.NarAccessor fails { nix_util.nar.BadArchive } {
+    match c.get(nar_hash) {
+        .Some(acc) => acc
+        .None => {
+            let acc = nix_util.nar_accessor.from_nar_bytes(nar)?
+            c.entries.push(NarCacheEntry { hash: nar_hash.clone(), accessor: acc.clone() })
+            acc
+        }
+    }
+}
+
+/// Looks up `nar_hash` or calls `populate()` to supply the raw NAR bytes, parses and
+/// caches the resulting `NarAccessor`, and returns it (ports `NarCache::getOrInsert`).
+pub fn NarCache.get_or_insert<E>(
+    mut c: NarCache,
+    nar_hash: nix_util.hash.Hash,
+    populate: () -> Vec<u8> fails E,
+) -> nix_util.nar_accessor.NarAccessor fails { nix_util.nar.BadArchive, E } {
+    match c.get(nar_hash) {
+        .Some(acc) => acc
+        .None => {
+            let raw = populate()?
+            let acc = nix_util.nar_accessor.from_nar_bytes(raw.view_of())?
+            c.entries.push(NarCacheEntry { hash: nar_hash.clone(), accessor: acc.clone() })
+            acc
+        }
+    }
+}

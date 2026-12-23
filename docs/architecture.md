@@ -41,6 +41,7 @@ bloody-nix/
     ├── canon_path.blood
     ├── checked_arithmetic.blood
     ├── compression_algo.blood
+    ├── config_global.blood
     ├── configuration.blood
     ├── crypto.blood
     ├── english.blood
@@ -54,10 +55,12 @@ bloody-nix/
     ├── hash.blood
     ├── hilite.blood
     ├── json_utils.blood
+    ├── logging.blood
     ├── memory_source_accessor.blood
     ├── merkle_files.blood
     ├── nar.blood
     ├── nar_accessor.blood
+    ├── nar_cache.blood
     ├── nar_listing.blood
     ├── pos_table.blood
     ├── position.blood
@@ -119,6 +122,9 @@ bloody-nix/
 | `configuration` | `config-global.cc` singleton, `Args` bridge, FS `include` expansion, `created == 123` sentinel | `parse_config_directives` emits `Assign`/`Include`; `Config` handles aliases, `extra-` append, `experimental-features` first pass, `NIX_PATH` skip, `to_key_value` |
 | `crypto` | OpenSSL `EVP_PKEY` virtual classes, nlohmann JSON | Blood `std.crypto.ed25519` (zero FFI); preserves seed/public-key mismatch check (arXiv:2308.15009) + named `name:base64` helpers |
 | `fs_nar` / `bloody-nix-hash` | C++ `dumpPath(fs::path)` + `nix hash` | Recursive `std.sys.Fs` traversal + 339 KB pure-Blood CLI (`file`, `path`, `convert`; 13/13 vs `nix 2.35.6`) |
+| `config_global` | Global static `GlobalConfig::Register`, `convertToArgs`, JSON | Explicit `GlobalConfig` multi-config registry; rejects `\n` in `to_key_value` instead of `assert` |
+| `nar_cache` | On-disk `.ls`/`.nar` JSON cache + `Sync` | In-memory `Hash -> NarAccessor` cache (`get_or_insert<E>`, `insert_nar_bytes`) |
+| `logging` / `tee-logger` | Global `logger` ptr, `Activity` RAII, `ProgressBar` TTY, `handleJSONLogMessage` | Exact `ActivityType`/`ResultType` wire IDs, `@nix` JSON encoders, `MemoryLogger`, `TeeLogger` (stdout to first logger only) |
 
 ## Toolchain Notes
 

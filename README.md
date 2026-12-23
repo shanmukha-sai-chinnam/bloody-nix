@@ -25,12 +25,12 @@
 | Phase 2 | Local check runner + GitHub Actions CI | Complete · CI passing |
 | Phase 3 | Hashing + NAR (`hash`, `nar` via `std.crypto` + `std.hash.Blake3`) | Complete · verified vs `nix 2.35.6` |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Complete · see [benchmarks](docs/benchmarks.md) |
-| Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (15 units ported) | In progress · 111 / 111 tests |
+| Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (18 units ported) | In progress · 118 / 118 tests |
 | Phase 6 | High (`processes`, `async`, platforms, `libstore`, `libexpr`, `libcmd`) | Planned |
 
 | Package | Contents | Verification |
 |---|---|---|
-| `nix_util` | 35 modules: `ansicolor`, `base16`, `base64`, `base_nix32`, `canon_path`, `checked_arithmetic`, `compression_algo`, `configuration`, `crypto`, `english`, `environment_variables`, `error`, `experimental_features`, `file_content_address`, `filename`, `fs_nar`, `git`, `hash`, `hilite`, `json_utils`, `memory_source_accessor`, `merkle_files`, `nar`, `nar_accessor`, `nar_listing`, `pos_table`, `position`, `serialise`, `source_accessor`, `strings`, `suggestions`, `table`, `terminal`, `url`, `xml_writer` | 111 / 111 passing (`--guard`, `--ubsan`, `--asan` clean) |
+| `nix_util` | 38 modules: `ansicolor`, `base16`, `base64`, `base_nix32`, `canon_path`, `checked_arithmetic`, `compression_algo`, `config_global`, `configuration`, `crypto`, `english`, `environment_variables`, `error`, `experimental_features`, `file_content_address`, `filename`, `fs_nar`, `git`, `hash`, `hilite`, `json_utils`, `logging`, `memory_source_accessor`, `merkle_files`, `nar`, `nar_accessor`, `nar_cache`, `nar_listing`, `pos_table`, `position`, `serialise`, `source_accessor`, `strings`, `suggestions`, `table`, `terminal`, `url`, `xml_writer` | 118 / 118 passing |
 | `bloody_nix_hash` | Standalone CLI (`file`, `path`, `convert`; 339 KB release binary, zero C FFI) | 13 / 13 exact matches vs `nix 2.35.6` (MD5, SHA-1, SHA-256, SHA-512, BLAKE3) |
 
 Reference C++ commit: `NixOS/nix` `1e58ec10a440517a3ff81decac8d501f369ac3d6`.

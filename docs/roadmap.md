@@ -10,7 +10,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 2 | Local check runner (`scripts/check.sh`) + GitHub Actions CI | Done |
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
-| Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (15 units ported) | In progress (111 / 111 tests) |
+| Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (18 units ported) | In progress (118 / 118 tests) |
 | Phase 6 | High (`processes`, `async`, platform backends, `libstore`, `libexpr`, `libcmd`) | Planned |
 
 ## Easy — Pure Logic (18 / 18 files · 3,136 C++ lines)
@@ -60,13 +60,15 @@ OS FD and Boost.Coroutine2 stream classes from `serialise.cc` are deferred to Me
 | `configuration.cc` | `nix-util/configuration.blood` | 593 | `configuration_tests.blood` |
 | `crypto.cc` | `nix-util/crypto.blood` | 257 | `crypto_tests.blood` (RFC 8032 Ed25519 Test Vector 1 + mismatch guard) |
 | `nix hash` CLI | `bloody-nix-hash/main.blood` | — | 13 / 13 vs `nix 2.35.6` + 8 adversarial CLI checks (339 KB binary) |
+| `config-global.cc` | `nix-util/config_global.blood` | 76 | `config_global_tests.blood` (`GlobalConfig` registry, `unknown_settings`, newline guard) |
+| `nar-cache.cc` | `nix-util/nar_cache.blood` | 85 | `nar_cache_tests.blood` (in-memory `Hash -> NarAccessor` cache) |
+| `logging.cc`, `tee-logger.cc` | `nix-util/logging.blood` | 656 | `logging_tests.blood` (exact wire IDs, `@nix` JSON lines, `MemoryLogger`, `TeeLogger`) |
 
 ### Remaining
 
-- `nar-cache.cc`, `fs-sink.cc`
-- `args.cc`, `config-global.cc`
+- `fs-sink.cc`
+- `args.cc`
 - `file-system.cc`, `file-descriptor.cc`, `posix-source-accessor.cc`
-- `logging.cc`, `tee-logger.cc`
 - `compression.cc` (`std.compress.zstd`), `tarfile.cc`
 
 ## High — OS, Concurrency, Upper Layers

@@ -1,0 +1,53 @@
+namespace nix_util.logging
+
+// Tests for `ActivityType`/`ResultType` wire IDs, `@nix` JSON encoding,
+// `MemoryLogger` verbosity filtering, and `TeeLogger` stdout routing.
+
+test "activity and result wire IDs match upstream enum values" {
+    assert ActivityType.Unknown.id() == 0
+    assert ActivityType.CopyPath.id() == 100
+    assert ActivityType.Build.id() == 105
+    assert ActivityType.FetchToStore.id() == 113
+
+    assert ResultType.FileLinked.id() == 100
+    assert ResultType.Progress.id() == 105
+    assert ResultType.FetchToStore.id() == 109
+}
+
+test "json log lines match Nix internal-json format" {
+    assert format_json_msg(.Error, "hi\n\"world\"", true) ==
+        "@nix {\"action\":\"msg\",\"level\":0,\"msg\":\"hi\\n\\\"world\\\"\"}"
+    assert format_json_msg(.Info, "plain", false) ==
+        "{\"action\":\"msg\",\"level\":3,\"msg\":\"plain\"}"
+
+    let fields: [LogField] = [.Str { value: "src" }, .Int { value: 1 }]
+    assert format_json_start_activity(7, .Info, .FetchToStore, "fetching", fields, 0, true) ==
+        "@nix {\"action\":\"start\",\"fields\":[\"src\",1],\"id\":7,\"level\":3,\"parent\":0,\"text\":\"fetching\",\"type\":113}"
+    assert format_json_stop_activity(7, true) == "@nix {\"action\":\"stop\",\"id\":7}"
+
+    let rfields: [LogField] = [.Int { value: 2 }, .Int { value: 5 }, .Int { value: 1 }, .Int { value: 0 }]
+    assert format_json_result(7, .Progress, rfields, false) ==
+        "{\"action\":\"result\",\"fields\":[2,5,1,0],\"id\":7,\"type\":105}"
+}
+
+test "tee_logger broadcasts events and routes stdout only to main logger" {
+    let main_log = memory_logger(.Info)
+    let extra_log = memory_logger(.Warn)
+    let tee = make_tee_logger(move main_log, [extra_log])
+
+    tee.log(.Error, "fatal")
+    tee.log(.Info, "informational")
+    tee.log(.Debug, "hidden")
+    tee.write_stdout("result line\n")
+    tee.set_print_build_logs(true)
+    tee.pause()
+    tee.resume()
+    tee.stop()
+
+    // Main logger gets Error, Info, Stdout (Debug filtered out)
+    assert tee.loggers[0].events.len() == 3
+    // Extra logger (max Warn) gets only Error, and NO Stdout (first logger only!)
+    assert tee.loggers[1].events.len() == 1
+    assert tee.loggers[0].print_build_logs && tee.loggers[1].print_build_logs
+    assert tee.loggers[0].stopped && tee.loggers[1].stopped
+}
