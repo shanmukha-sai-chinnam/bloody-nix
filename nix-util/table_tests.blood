@@ -1,0 +1,25 @@
+namespace nix_util.table_tests
+
+test "format_table aligns columns and replaces newlines" {
+    let empty: Vec<Vec<str>> = []
+    assert nix_util.table.format_table(empty.view_of())? == ""
+
+    let r0: Vec<str> = ["a", "bb"]
+    let r1: Vec<str> = ["ccc", "d\ne"]
+    let rows: Vec<Vec<str>> = [r0, r1]
+    assert nix_util.table.format_table(rows.view_of())? == "a    bb\nccc  d e\n"
+}
+
+test "format_table rejects ragged rows" {
+    let r0: Vec<str> = ["a", "b"]
+    let r1: Vec<str> = ["only_one"]
+    let rows: Vec<Vec<str>> = [r0, r1]
+    let rejected = try {
+        let _ = nix_util.table.format_table(rows.view_of())?
+        false
+    } catch {
+        nix_util.table.TableError.RaggedRow { row, expected, got } =>
+            row == 1 && expected == 2 && got == 1
+    }
+    assert rejected
+}

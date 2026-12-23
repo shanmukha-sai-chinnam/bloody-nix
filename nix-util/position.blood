@@ -1,0 +1,189 @@
+namespace nix_util.position
+
+// Port of `nix::Pos` and `Pos::LinesIterator` from `src/libutil/position.cc`
+// and `src/libutil/include/nix/util/position.hh`.
+// Note: `SourcePath` origin carries inline content until `source-path.cc` / FS accessors exist.
+// Deferred/C++-only: `Pos::operator std::shared_ptr` and `Pos::operator<=>`.
+
+/// Origin of a source position.
+@derive(Eq, Show)
+pub enum Origin {
+    None
+    Stdin { source: str }
+    String { source: str }
+    File { path: str, content: Option<str> }
+}
+
+/// Surrounding source lines for diagnostic display.
+@derive(Eq, Show)
+pub struct LinesOfCode {
+    prev_line: Option<str>
+    err_line: Option<str>
+    next_line: Option<str>
+}
+
+/// Byte span of a single line within source text (excludes line ending).
+@derive(Copy, Eq, Show)
+pub struct LineSpan {
+    start: u64
+    end: u64
+}
+
+/// 1-based line/column position with an `Origin`. `line == 0` means no position.
+@derive(Eq, Show)
+pub struct Pos {
+    line: u64
+    column: u64
+    origin: Origin
+}
+
+/// Splits source text into line spans, treating `\n`, `\r\n`, and bare `\r` identically
+/// (matching Nix's `Pos::LinesIterator`).
+pub fn split_line_spans(input: str) -> Vec<LineSpan> {
+    let bytes: [u8] = input
+    let n = bytes.len()
+    let out: Vec<LineSpan> = []
+    if n == 0 {
+        return out
+    }
+    let pos: u64 = 0
+    while pos < n {
+        let start = pos
+        while pos < n && bytes[pos] != '\r' && bytes[pos] != '\n' {
+            pos = pos + 1
+        }
+        out.push(LineSpan { start: start, end: pos })
+        if pos < n && bytes[pos] == '\r' {
+            pos = pos + 1
+        }
+        if pos < n && bytes[pos] == '\n' {
+            pos = pos + 1
+        }
+    }
+    out
+}
+
+/// Returns true if `p` represents a valid position (`line > 0`).
+pub fn Pos.is_valid(p: Pos) -> bool {
+    p.line > 0
+}
+
+/// Returns the file path if `p.origin` is `.File`, else `.None` (ports `Pos::getSourcePath`).
+pub fn Pos.get_source_path(p: Pos) -> Option<str> {
+    match p.origin {
+        .File { path, .. } => .Some(path.clone())
+        .None => .None
+        .Stdin { .. } => .None
+        .String { .. } => .None
+    }
+}
+
+/// Returns the origin's source text if available.
+pub fn Pos.get_source(p: Pos) -> Option<str> {
+    match p.origin {
+        .None => .None
+        .Stdin { source } => .Some(source.clone())
+        .String { source } => .Some(source.clone())
+        .File { content, .. } => content.clone()
+    }
+}
+
+/// Formats `Pos` as `<origin>:<line>` or `<origin>:<line>:<col>` (ports `Pos::print`).
+pub fn Pos.format(p: Pos, show_origin: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    if show_origin {
+        match p.origin {
+            .None => out.push_str("«none»")
+            .Stdin { .. } => out.push_str("«stdin»")
+            .String { .. } => out.push_str("«string»")
+            .File { path, .. } => out.push_str(path)
+        }
+        out.push_byte(':')
+    }
+    out.push_u64(p.line)
+    if p.column > 0 {
+        out.push_byte(':')
+        out.push_u64(p.column)
+    }
+    out.into_str_lossy()
+}
+
+/// Returns the previous, error, and next source lines around `p` (ports `Pos::getCodeLines`).
+pub fn Pos.get_code_lines(p: Pos) -> Option<LinesOfCode> {
+    if p.line == 0 {
+        return .None
+    }
+    let .Some(source) = p.get_source() else {
+        return .None
+    }
+    let spans = split_line_spans(source)
+    let prev: Option<str> = .None
+    let err: Option<str> = .None
+    let next: Option<str> = .None
+
+    let idx = if p.line > 1 { p.line - 2 } else { 0 }
+    if p.line > 1 && idx < spans.len() {
+        prev = .Some(source[spans[idx].start..spans[idx].end].clone())
+        idx = idx + 1
+    }
+    if idx < spans.len() {
+        err = .Some(source[spans[idx].start..spans[idx].end].clone())
+        idx = idx + 1
+    }
+    if idx < spans.len() {
+        next = .Some(source[spans[idx].start..spans[idx].end].clone())
+    }
+    .Some(LinesOfCode { prev_line: prev, err_line: err, next_line: next })
+}
+
+/// Extracts the source snippet from `p` up to `end` (ports `Pos::getSnippetUpTo`).
+/// Returns `.None` if `end.line < p.line`, origins differ, or source is unavailable.
+pub fn Pos.get_snippet_up_to(p: Pos, end: Pos) -> Option<str> {
+    if !(p.origin == end.origin) {
+        return .None
+    }
+    if end.line < p.line {
+        return .None
+    }
+    let .Some(source) = p.get_source() else {
+        return .None
+    }
+    let spans = split_line_spans(source)
+    let first_idx = if p.line > 0 { p.line - 1 } else { 0 }
+    let last_idx = if end.line > 0 { end.line - 1 } else { 0 }
+
+    let out = std.bytes.Bytes.new()
+    let i = first_idx
+    while i < spans.len() {
+        let sp = spans[i]
+        let line_len = sp.end - sp.start
+        let first_col = if i == first_idx {
+            if p.column > 0 { p.column - 1 } else { 0 }
+        } else {
+            0
+        }
+        if first_col > line_len {
+            first_col = line_len
+        }
+        let last_col = if i == last_idx {
+            if end.column > 0 { end.column - 1 } else { 0 }
+        } else {
+            line_len
+        }
+        if last_col < first_col {
+            last_col = first_col
+        }
+        if last_col > line_len {
+            last_col = line_len
+        }
+        let slice_start = sp.start + first_col
+        let slice_end = sp.start + last_col
+        out.push_str(source[slice_start..slice_end])
+        if i == last_idx || i + 1 >= spans.len() {
+            break
+        }
+        out.push_byte('\n')
+        i = i + 1
+    }
+    .Some(out.into_str_lossy())
+}

@@ -1,0 +1,201 @@
+namespace nix_util.serialise_tests
+
+// Port of key tests from `src/libutil-tests/serialise.cc`.
+
+test "serialise u64 and negative i64 round trip and bounds" {
+    let w = nix_util.serialise.writer()
+    w.write_i64_le(-1)
+    w.write_i64_le(-2)
+    w.write_u64_le(42)
+    w.write_u64_le(1)
+
+    let r = nix_util.serialise.reader(move w.into_vec())
+    let max_u64 = nix_util.checked_arithmetic.U64_MAX
+    assert r.read_u64_le()? == max_u64
+    assert r.read_u64_le()? == max_u64 - 1
+    assert r.read_u32()? == 42
+    assert r.read_bool()? == true
+    assert r.remaining() == 0
+
+    // int64(-1) serialized as u64::MAX must fail read_u32 (and read_num_max).
+    let w2 = nix_util.serialise.writer()
+    w2.write_i64_le(-1)
+    let r2 = nix_util.serialise.reader(move w2.into_vec())
+    let too_large = try {
+        let _ = r2.read_u32()?
+        false
+    } catch {
+        nix_util.serialise.SerialiseError.IntegerTooLarge { value, max } =>
+            value == max_u64 && max == nix_util.serialise.U32_MAX
+        nix_util.serialise.SerialiseError.UnexpectedEof => false
+        nix_util.serialise.SerialiseError.NonZeroPadding => false
+        nix_util.serialise.SerialiseError.StringTooLong { .. } => false
+        nix_util.serialise.SerialiseError.UnexpectedErrorType { .. } => false
+        nix_util.serialise.SerialiseError.UnsupportedErrorPos => false
+    }
+    assert too_large
+}
+
+test "serialise read_string round trips boundary lengths and strings" {
+    let cases: Vec<str> = ["", "x", "1234567", "12345678", "123456789"]
+    let w = nix_util.serialise.writer()
+    for s in cases {
+        w.write_str(s)
+    }
+    w.write_strings(cases.view_of())
+
+    let r = nix_util.serialise.reader(move w.into_vec())
+    for s in cases {
+        assert r.read_string()? == s
+    }
+    let back = r.read_strings()?
+    assert back.len() == cases.len()
+    for i in 0..cases.len() {
+        assert back[i] == cases[i]
+    }
+    assert r.remaining() == 0
+}
+
+test "serialise bogus length does not preallocate" {
+    let w = nix_util.serialise.writer()
+    let huge: u64 = 1
+    w.write_u64_le(huge << 40)
+    let r = nix_util.serialise.reader(move w.into_vec())
+    let eof_ok = try {
+        let _ = r.read_string()?
+        false
+    } catch {
+        nix_util.serialise.SerialiseError.UnexpectedEof => true
+        nix_util.serialise.SerialiseError.NonZeroPadding => false
+        nix_util.serialise.SerialiseError.StringTooLong { .. } => false
+        nix_util.serialise.SerialiseError.IntegerTooLarge { .. } => false
+        nix_util.serialise.SerialiseError.UnexpectedErrorType { .. } => false
+        nix_util.serialise.SerialiseError.UnsupportedErrorPos => false
+    }
+    assert eof_ok
+}
+
+test "serialise read_padding rejects any non-zero pad byte" {
+    for i in 0..8 {
+        let w = nix_util.serialise.writer()
+        w.write_u64_le(0)
+        let r = nix_util.serialise.reader(move w.into_vec())
+        r.read_padding(i)?
+    }
+
+    for len in 1..8 {
+        let pad_len = 8 - len
+        for b in 0..pad_len {
+            let w = nix_util.serialise.writer()
+            let shift = (8 * b).to_u8()
+            let one: u64 = 1
+            w.write_u64_le(one << shift)
+            let r = nix_util.serialise.reader(move w.into_vec())
+            let rejected = try {
+                r.read_padding(len)?
+                false
+            } catch {
+                nix_util.serialise.SerialiseError.NonZeroPadding => true
+                nix_util.serialise.SerialiseError.UnexpectedEof => false
+                nix_util.serialise.SerialiseError.StringTooLong { .. } => false
+                nix_util.serialise.SerialiseError.IntegerTooLarge { .. } => false
+                nix_util.serialise.SerialiseError.UnexpectedErrorType { .. } => false
+                nix_util.serialise.SerialiseError.UnsupportedErrorPos => false
+            }
+            assert rejected
+        }
+    }
+}
+
+test "serialise error framing clamps level and rejects u64 level" {
+    let traces: Vec<str> = ["while evaluating foo"]
+    let w = nix_util.serialise.writer()
+    w.write_error(1234, "oops", traces.view_of())
+    let r = nix_util.serialise.reader(move w.into_vec())
+    let err = r.read_error()?
+    assert err.level == nix_util.serialise.LVL_VOMIT
+    assert err.message == "oops"
+    assert err.traces.len() == 1
+    assert err.traces[0] == "while evaluating foo"
+
+    let w2 = nix_util.serialise.writer()
+    let empty_t: Vec<str> = []
+    w2.write_error(nix_util.checked_arithmetic.U64_MAX, "oops", empty_t.view_of())
+    let r2 = nix_util.serialise.reader(move w2.into_vec())
+    let rejected = try {
+        let _ = r2.read_error()?
+        false
+    } catch {
+        nix_util.serialise.SerialiseError.IntegerTooLarge { .. } => true
+        nix_util.serialise.SerialiseError.UnexpectedEof => false
+        nix_util.serialise.SerialiseError.NonZeroPadding => false
+        nix_util.serialise.SerialiseError.StringTooLong { .. } => false
+        nix_util.serialise.SerialiseError.UnexpectedErrorType { .. } => false
+        nix_util.serialise.SerialiseError.UnsupportedErrorPos => false
+    }
+    assert rejected
+}
+
+test "serialise framed writer and decoder round trip" {
+    let fw = nix_util.serialise.framed_writer()
+    fw.write_chunk(std.bytes.of_str("hello ").view_of())
+    fw.write_chunk(std.bytes.of_str("").view_of())
+    fw.write_chunk(std.bytes.of_str("world!").view_of())
+    let framed = fw.finish()
+    let decoded = nix_util.serialise.decode_framed(framed.view_of())?
+    assert std.text.from_utf8(decoded)? == "hello world!"
+
+    // Truncated framed stream without terminating 0 returns UnexpectedEof.
+    let w_trunc = nix_util.serialise.writer()
+    w_trunc.write_u64_le(5)
+    w_trunc.write_bytes(std.bytes.of_str("hi").view_of())
+    let trunc_ok = try {
+        let _ = nix_util.serialise.decode_framed(w_trunc.into_vec().view_of())?
+        false
+    } catch {
+        nix_util.serialise.SerialiseError.UnexpectedEof => true
+        nix_util.serialise.SerialiseError.NonZeroPadding => false
+        nix_util.serialise.SerialiseError.StringTooLong { .. } => false
+        nix_util.serialise.SerialiseError.IntegerTooLarge { .. } => false
+        nix_util.serialise.SerialiseError.UnexpectedErrorType { .. } => false
+        nix_util.serialise.SerialiseError.UnsupportedErrorPos => false
+    }
+    assert trunc_ok
+
+    // Non-zero error position and unexpected error type are rejected.
+    let w_pos = nix_util.serialise.writer()
+    w_pos.write_str("Error")
+    w_pos.write_u64_le(0)
+    w_pos.write_str("Error")
+    w_pos.write_str("oops")
+    w_pos.write_u64_le(1)
+    let r_pos = nix_util.serialise.reader(move w_pos.into_vec())
+    let pos_err = try {
+        let _ = r_pos.read_error()?
+        false
+    } catch {
+        nix_util.serialise.SerialiseError.UnsupportedErrorPos => true
+        nix_util.serialise.SerialiseError.UnexpectedEof => false
+        nix_util.serialise.SerialiseError.NonZeroPadding => false
+        nix_util.serialise.SerialiseError.StringTooLong { .. } => false
+        nix_util.serialise.SerialiseError.IntegerTooLarge { .. } => false
+        nix_util.serialise.SerialiseError.UnexpectedErrorType { .. } => false
+    }
+    assert pos_err
+
+    let w_kind = nix_util.serialise.writer()
+    w_kind.write_str("NotError")
+    let r_kind = nix_util.serialise.reader(move w_kind.into_vec())
+    let kind_err = try {
+        let _ = r_kind.read_error()?
+        false
+    } catch {
+        nix_util.serialise.SerialiseError.UnexpectedErrorType { got } => got == "NotError"
+        nix_util.serialise.SerialiseError.UnexpectedEof => false
+        nix_util.serialise.SerialiseError.NonZeroPadding => false
+        nix_util.serialise.SerialiseError.StringTooLong { .. } => false
+        nix_util.serialise.SerialiseError.IntegerTooLarge { .. } => false
+        nix_util.serialise.SerialiseError.UnsupportedErrorPos => false
+    }
+    assert kind_err
+}

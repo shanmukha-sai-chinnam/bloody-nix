@@ -1,0 +1,45 @@
+<p align="center">
+  <img src="docs/assets/bnix-logo.svg" alt="bnix logo" width="180" />
+</p>
+
+<h1 align="center">bnix</h1>
+
+<p align="center">
+  An incremental port of <a href="https://github.com/NixOS/nix">Nix</a> (C++) to <a href="https://github.com/anomalyco/blood">Blood</a>.
+</p>
+
+<p align="center">
+  <a href="https://github.com/shanmukha-sai-chinnam/bnix/actions/workflows/ci.yml">
+    <img src="https://github.com/shanmukha-sai-chinnam/bnix/actions/workflows/ci.yml/badge.svg" alt="CI" />
+  </a>
+</p>
+
+## Status
+
+| Phase | Scope | Status |
+|---|---|---|
+| Phase 1 | Easy `libutil` (18 / 18 files · 3,136 C++ lines) | Complete · 61 / 61 tests passing |
+| Phase 2 | Local check script + GitHub Actions CI | Complete |
+| Phase 3 | Hashing + NAR serialization (`bnix-hash`) | Planned |
+
+| Package | Ported Modules | Tests |
+|---|---|---:|
+| `nix_util` | `base16`, `base64`, `base_nix32`, `canon_path`, `checked_arithmetic`, `compression_algo`, `english`, `experimental_features`, `filename`, `hilite`, `json_utils`, `pos_table`, `position`, `serialise`, `strings`, `suggestions`, `table`, `url`, `xml_writer` | 61 / 61 passing |
+
+Reference C++ commit: `NixOS/nix` `1e58ec10a440517a3ff81decac8d501f369ac3d6` (local sparse checkout at `upstream/nix`, git-ignored).
+
+## Quick Start
+
+```sh
+./scripts/check.sh
+```
+
+Runs `blood check`, `blood lint`, `blood test --engine vm`, and `blood test --engine native --release`.
+
+> On NixOS-WSL with `binutils 2.46` (`ld.bfd`) + `clang 21`, default `--engine native --dev` hits a TLS link mismatch in `libblood_std`. Use `--engine vm` or `--engine native --release`.
+
+## Docs
+
+- [Roadmap](docs/roadmap.md) — Easy / Medium / High porting plan and line-count progress
+- [Architecture](docs/architecture.md) — layout, error conventions, and intentional C++ differences
+- [Benchmarks](docs/benchmarks.md) — `BaseNix32` throughput, binary size, and build speed vs `clang++ -O3`

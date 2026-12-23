@@ -1,0 +1,11 @@
+namespace nix_util.english
+
+// Port of `nix::pluralize` from `src/libutil/english.cc` and `english.hh`.
+
+/// Formats `count` with `single` when `count == 1`, otherwise `plural`.
+pub fn pluralize(count: u64, single: str, plural: str) -> str {
+    if count == 1 {
+        return "1 ${single}"
+    }
+    "${count} ${plural}"
+}

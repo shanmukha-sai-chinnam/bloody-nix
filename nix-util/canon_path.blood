@@ -1,0 +1,378 @@
+namespace nix_util.canon_path
+
+// Port of `nix::CanonPath` and Unix `canonPathInner` from `src/libutil/canon-path.cc`,
+// `src/libutil/include/nix/util/canon-path.hh`, and `src/libutil/include/nix/util/file-path-impl.hh`.
+// Note: `pop()` and `remove_prefix()` return `BadCanonPath` instead of `assert`-crashing.
+// Deferred/C++-only: `c_str`/`rel_c_str`, `hookComponent`, `WindowsPathTrait`, raw-string `Show`.
+
+/// Error raised when constructing or manipulating an invalid `CanonPath`.
+@derive(Copy, Eq, Show)
+pub struct BadCanonPath {
+    kind: BadCanonPathKind
+}
+
+/// Specific reason a `BadCanonPath` was raised.
+@derive(Copy, Eq, Show)
+pub enum BadCanonPathKind {
+    NullByte { at: u64 }
+    InvalidFilename
+    NotWithin
+    IsRoot
+}
+
+/// Canonical virtual Unix-style Nix path:
+/// - Always starts with `/`
+/// - Never ends with `/` (except `/`)
+/// - No `//`, `.`, or `..` components
+/// - No NUL bytes
+@derive(Eq, Hash, Show)
+pub struct CanonPath {
+    priv path: str
+}
+
+priv fn rfind_slash(s: [u8]) -> Option<u64> {
+    let i = s.len()
+    while i > 0 {
+        i = i - 1
+        if s[i] == '/' {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn find_slash(s: [u8], from: u64) -> Option<u64> {
+    for i in from..s.len() {
+        if s[i] == '/' {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn ensure_no_null_bytes(s: [u8]) fails { BadCanonPath } {
+    for i in 0..s.len() {
+        if s[i] == 0 {
+            fail BadCanonPath { kind: .NullByte { at: i } }
+        }
+    }
+}
+
+priv fn canon_bytes(raw: [u8]) -> str fails { BadCanonPath } {
+    ensure_no_null_bytes(raw)?
+
+    let segs: Vec<(u64, u64)> = []
+    let pos: u64 = 0
+    let n = raw.len()
+
+    while pos < n {
+        // Skip slashes.
+        while pos < n && raw[pos] == '/' {
+            pos = pos + 1
+        }
+        if pos >= n {
+            break
+        }
+
+        let end = find_slash(raw, pos) ?? n
+        let comp_len = end - pos
+
+        if comp_len == 1 && raw[pos] == '.' {
+            // Ignore "."
+            pos = end
+        } else if comp_len == 2 && raw[pos] == '.' && raw[pos + 1] == '.' {
+            // Pop last component if any (O(1)).
+            if segs.len() > 0 {
+                let _: (u64, u64) = segs.pop() catch { NotFound => (0, 0) }
+            }
+            pos = end
+        } else {
+            segs.push((pos, end))
+            pos = end
+        }
+    }
+
+    if segs.len() == 0 {
+        return "/"
+    }
+
+    let out_len: u64 = 0
+    for (s, e) in segs {
+        out_len = out_len + 1 + (e - s)
+    }
+    let out = std.bytes.Bytes.with_capacity(out_len)
+    for (s, e) in segs {
+        out.push_byte('/')
+        out.push_bytes(raw[s..e])
+    }
+    // Inputs are valid UTF-8 (or raw ASCII) and only split on ASCII '/'.
+    out.into_str_lossy()
+}
+
+/// Lexicographical ordering with `/` mapped to `0` (unsigned byte comparison),
+/// so a directory is always followed immediately by its children before siblings
+/// like `foo!` or non-ASCII bytes like `foo\xc3\xbc`.
+impl std.Ord for CanonPath {
+    fn cmp(a: CanonPath, b: CanonPath) -> std.Ordering {
+        let ab: [u8] = a.path
+        let bb: [u8] = b.path
+        let min_len = if ab.len() < bb.len() { ab.len() } else { bb.len() }
+        for i in 0..min_len {
+            let ca: u8 = if ab[i] == '/' { 0 } else { ab[i] }
+            let cb: u8 = if bb[i] == '/' { 0 } else { bb[i] }
+            if ca < cb { return .Less }
+            if ca > cb { return .Greater }
+        }
+        if ab.len() < bb.len() { return .Less }
+        if ab.len() > bb.len() { return .Greater }
+        .Equal
+    }
+
+    fn unordered(v: CanonPath) -> bool {
+        let _ = v
+        false
+    }
+}
+
+/// Returns the canonical root path `/`.
+pub fn root() -> CanonPath {
+    CanonPath { path: "/" }
+}
+
+/// Parses and canonicalizes a raw path string relative to `/`.
+pub fn parse(raw: str) -> CanonPath fails { BadCanonPath } {
+    let bytes: [u8] = raw
+    let path = canon_bytes(bytes)?
+    CanonPath { path: path }
+}
+
+/// Parses and canonicalizes `raw` against `base`:
+/// if `raw` starts with `/`, canonicalizes `raw` from root;
+/// otherwise canonicalizes `base + "/" + raw`.
+pub fn parse_from(raw: str, base: CanonPath) -> CanonPath fails { BadCanonPath } {
+    let rb: [u8] = raw
+    ensure_no_null_bytes(rb)?
+    if rb.len() > 0 && rb[0] == '/' {
+        let path = canon_bytes(rb)?
+        return CanonPath { path: path }
+    }
+    let combined = std.bytes.Bytes.with_capacity(base.path.len() + 1 + rb.len())
+    combined.push_str(base.path)
+    combined.push_byte('/')
+    combined.push_bytes(rb)
+    let path = canon_bytes(combined.view_of())?
+    CanonPath { path: path }
+}
+
+/// Constructs a `CanonPath` from a slice of validated filename segments.
+/// Ports `CanonPath(const std::vector<std::string> & elems)`.
+pub fn from_components(elems: [str]) -> CanonPath fails { BadCanonPath } {
+    let p = root()
+    for seg in elems {
+        p.push(seg)?
+    }
+    p
+}
+
+/// Constructs a `CanonPath` from a single filename segment.
+/// Rejects empty strings, `.`, `..`, NUL bytes, and any string containing `/`.
+pub fn from_filename(segment: str) -> CanonPath fails { BadCanonPath } {
+    let sb: [u8] = segment
+    ensure_no_null_bytes(sb)?
+    if sb.len() == 0 {
+        fail BadCanonPath { kind: .InvalidFilename }
+    }
+    if (sb.len() == 1 && sb[0] == '.') || (sb.len() == 2 && sb[0] == '.' && sb[1] == '.') {
+        fail BadCanonPath { kind: .InvalidFilename }
+    }
+    if find_slash(sb, 0).is_some() {
+        fail BadCanonPath { kind: .InvalidFilename }
+    }
+    let out = std.bytes.Bytes.with_capacity(sb.len() + 1)
+    out.push_byte('/')
+    out.push_bytes(sb)
+    CanonPath { path: out.into_str_lossy() }
+}
+
+/// Returns true if this path is `/`.
+pub fn CanonPath.is_root(p: CanonPath) -> bool {
+    p.path.len() <= 1
+}
+
+/// Returns the absolute canonical path (always starts with `/`).
+pub fn CanonPath.abs(p: CanonPath) -> str {
+    p.path.clone()
+}
+
+/// Returns the canonical path, or `""` if this path is `/`.
+pub fn CanonPath.abs_or_empty(p: CanonPath) -> str {
+    if p.is_root() { "" } else { p.path.clone() }
+}
+
+/// Returns the path without its leading `/` (`""` for `/`).
+pub fn CanonPath.rel(p: CanonPath) -> str {
+    p.path[1..p.path.len()].clone()
+}
+
+/// Returns the parent directory as a `CanonPath`, or `.None` for `/`.
+pub fn CanonPath.parent(p: CanonPath) -> Option<CanonPath> {
+    if p.is_root() {
+        return .None
+    }
+    let pb: [u8] = p.path
+    let last = rfind_slash(pb) ?? 0
+    let end = if last == 0 { 1 } else { last }
+    .Some(CanonPath { path: p.path[0..end].clone() })
+}
+
+/// Removes the last path component in place. Fails with `IsRoot` on `/`.
+pub fn CanonPath.pop(mut p: CanonPath) fails { BadCanonPath } {
+    if p.is_root() {
+        fail BadCanonPath { kind: .IsRoot }
+    }
+    let pb: [u8] = p.path
+    let last = rfind_slash(pb) ?? 0
+    let end = if last == 0 { 1 } else { last }
+    p.path = p.path[0..end].clone()
+}
+
+/// Returns the directory prefix before the last `/`, matching C++ `CanonPath::dirOf()`
+/// (`"/foo"` -> `""`, `"/foo/bar"` -> `"/foo"`, `"/"` -> `.None`).
+pub fn CanonPath.dir_of(p: CanonPath) -> Option<str> {
+    if p.is_root() {
+        return .None
+    }
+    let pb: [u8] = p.path
+    let last = rfind_slash(pb) ?? 0
+    .Some(p.path[0..last].clone())
+}
+
+/// Returns the final path component, or `.None` for `/`.
+pub fn CanonPath.base_name(p: CanonPath) -> Option<str> {
+    if p.is_root() {
+        return .None
+    }
+    let pb: [u8] = p.path
+    let last = rfind_slash(pb) ?? 0
+    .Some(p.path[(last + 1)..p.path.len()].clone())
+}
+
+/// Returns the individual path components (empty for `/`).
+pub fn CanonPath.components(p: CanonPath) -> Vec<str> {
+    let out: Vec<str> = []
+    if p.is_root() {
+        return out
+    }
+    let pb: [u8] = p.path
+    let pos: u64 = 1
+    while pos < pb.len() {
+        let end = find_slash(pb, pos) ?? pb.len()
+        out.push(p.path[pos..end].clone())
+        pos = end + 1
+    }
+    out
+}
+
+/// Returns true if `p` equals `ancestor` or is a descendant of `ancestor`.
+pub fn CanonPath.is_within(p: CanonPath, ancestor: CanonPath) -> bool {
+    let pb: [u8] = p.path
+    let ab: [u8] = ancestor.path
+    if pb.len() < ab.len() {
+        return false
+    }
+    for i in 0..ab.len() {
+        if pb[i] != ab[i] {
+            return false
+        }
+    }
+    if ab.len() > 1 && pb.len() > ab.len() && pb[ab.len()] != '/' {
+        return false
+    }
+    true
+}
+
+/// Removes `prefix` from `p`. Fails with `NotWithin` if `p` is not within `prefix`.
+pub fn CanonPath.remove_prefix(p: CanonPath, prefix: CanonPath) -> CanonPath fails { BadCanonPath } {
+    if !p.is_within(prefix) {
+        fail BadCanonPath { kind: .NotWithin }
+    }
+    if prefix.is_root() {
+        return p.clone()
+    }
+    if p.path.len() == prefix.path.len() {
+        return root()
+    }
+    CanonPath { path: p.path[prefix.path.len()..p.path.len()].clone() }
+}
+
+/// Joins `other` onto `p` (matches C++ `CanonPath::operator/`).
+pub fn CanonPath.join(p: CanonPath, other: CanonPath) -> CanonPath {
+    if other.is_root() {
+        return p.clone()
+    }
+    if p.is_root() {
+        return other.clone()
+    }
+    let out = std.bytes.Bytes.with_capacity(p.path.len() + other.path.len())
+    out.push_str(p.path)
+    out.push_str(other.path)
+    CanonPath { path: out.into_str_lossy() }
+}
+
+/// Appends `other` onto `p` in place (ports `CanonPath::extend`).
+pub fn CanonPath.extend(mut p: CanonPath, other: CanonPath) {
+    if other.is_root() {
+        return
+    }
+    let joined = p.join(other)
+    p.path = joined.path
+}
+
+/// Appends a single validated filename component onto `p`.
+pub fn CanonPath.push(mut p: CanonPath, segment: str) fails { BadCanonPath } {
+    let child = from_filename(segment)?
+    let joined = p.join(child)
+    p.path = joined.path
+}
+
+/// Returns true if access to `p` is allowed under `allowed`:
+/// either `p` is within some path in `allowed`, or some path in `allowed` is within `p`.
+pub fn CanonPath.is_allowed(p: CanonPath, allowed: [CanonPath]) -> bool {
+    for a in allowed {
+        if p.is_within(a) || a.is_within(p) {
+            return true
+        }
+    }
+    false
+}
+
+/// Returns a relative representation of `target` relative to `p`, such that
+/// `parse_from(p.make_relative(target), p) == target`.
+pub fn CanonPath.make_relative(p: CanonPath, target: CanonPath) -> str {
+    let c1 = p.components()
+    let c2 = target.components()
+    let i: u64 = 0
+    while i < c1.len() && i < c2.len() && c1[i] == c2[i] {
+        i = i + 1
+    }
+    if i == c1.len() && i == c2.len() {
+        return "."
+    }
+    let out = std.bytes.Bytes.new()
+    let first = true
+    for _ in i..c1.len() {
+        if !first {
+            out.push_byte('/')
+        }
+        out.push_str("..")
+        first = false
+    }
+    for j in i..c2.len() {
+        if !first {
+            out.push_byte('/')
+        }
+        out.push_str(c2[j])
+        first = false
+    }
+    out.into_str_lossy()
+}

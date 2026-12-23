@@ -1,0 +1,100 @@
+namespace nix_util.filename
+
+// Port of `nix::BadFilename` and `nix::Filename` from `src/libutil/filename.cc`
+// and `src/libutil/include/nix/util/filename.hh`.
+// C++-only/omitted: `FilenameView`, `operator""_filename`, `fromStringAsserting` (Blood `str` borrows natively; `parse` returns typed `BadFilename`).
+
+/// Reason a string is not a valid portable Nix filename.
+@derive(Copy, Eq, Show)
+pub enum Problem {
+    Empty
+    Dot
+    DotDot
+    Slash
+    ParentPath
+    Nul
+}
+
+/// Human-readable description matching `BadFilename::describe`.
+pub fn describe(problem: Problem) -> str {
+    match problem {
+        .Empty => "cannot be empty"
+        .Dot => "cannot be '.'"
+        .DotDot => "cannot be '..'"
+        .Slash => "cannot contain '/'"
+        .ParentPath => "cannot have a parent path"
+        .Nul => "cannot contain a NUL byte"
+    }
+}
+
+/// Error returned when constructing an invalid `Filename`.
+@derive(Eq, Show)
+pub struct BadFilename {
+    name: str
+    problem: Problem
+}
+
+/// Returns `.Some(problem)` if `s` is not a valid portable Nix filename, else `.None`.
+pub fn why_invalid(s: str) -> Option<Problem> {
+    let bytes: [u8] = s
+    if bytes.len() == 0 {
+        return .Some(.Empty)
+    }
+    if bytes.len() == 1 && bytes[0] == '.' {
+        return .Some(.Dot)
+    }
+    if bytes.len() == 2 && bytes[0] == '.' && bytes[1] == '.' {
+        return .Some(.DotDot)
+    }
+    for i in 0..bytes.len() {
+        if bytes[i] == '/' {
+            return .Some(.Slash)
+        }
+    }
+    for i in 0..bytes.len() {
+        if bytes[i] == 0 {
+            return .Some(.Nul)
+        }
+    }
+    .None
+}
+
+/// A validated, non-empty portable single path segment (no `/`, NUL, `.`, or `..`).
+@derive(Eq, Hash, Show)
+pub struct Filename {
+    priv name: str
+}
+
+impl std.Ord for Filename {
+    fn cmp(a: Filename, b: Filename) -> std.Ordering {
+        a.name.cmp(b.name)
+    }
+
+    fn unordered(v: Filename) -> bool {
+        let _ = v
+        false
+    }
+}
+
+/// Constructs a validated `Filename`, failing with `BadFilename` on invalid input.
+pub fn parse(s: str) -> Filename fails { BadFilename } {
+    if why_invalid(s) is .Some(problem) {
+        fail BadFilename { name: s.clone(), problem: problem }
+    }
+    Filename { name: s.clone() }
+}
+
+/// Constructs a `Filename` without validation (only for already-validated names).
+pub fn from_unchecked(s: str) -> Filename {
+    Filename { name: s.clone() }
+}
+
+/// Returns the underlying string name.
+pub fn Filename.as_str(f: Filename) -> str {
+    f.name.clone()
+}
+
+/// Formats `BadFilename` matching Nix's error message (`invalid file name '<name>': <reason>`).
+pub fn BadFilename.message(err: BadFilename) -> str {
+    "invalid file name '${err.name}': ${describe(err.problem)}"
+}

@@ -1,0 +1,162 @@
+namespace nix_util.url_tests
+
+// Port of key tests from `src/libutil-tests/url.cc`.
+
+test "url percent_encode and percent_decode" {
+    assert nix_util.url.percent_encode("==@==", "") == "%3D%3D%40%3D%3D"
+    assert nix_util.url.percent_decode("%3D%3D%40%3D%3D")? == "==@=="
+    assert nix_util.url.percent_encode("abd / def", "") == "abd%20%2F%20def"
+    assert nix_util.url.percent_encode("abd / def", "/") == "abd%20/%20def"
+    assert nix_util.url.percent_encode("==@==%", "") == "%3D%3D%40%3D%3D%25"
+    assert nix_util.url.percent_decode("%3D%3D%40%3D%3D%25")? == "==@==%"
+
+    // Multi-byte UTF-8 ("円")
+    assert nix_util.url.percent_encode("円", "") == "%E5%86%86"
+    assert nix_util.url.percent_decode("%E5%86%86")? == "円"
+
+    let bad = try {
+        let _ = nix_util.url.percent_decode("%1")?
+        false
+    } catch {
+        nix_util.url.BadURL { kind } => kind is .InvalidPercentEncoding { .. }
+    }
+    assert bad
+}
+
+test "url is_valid_scheme_name and parse_url_scheme" {
+    let valid: Vec<str> = ["http", "https", "file", "file+https", "fi.le", "file-ssh", "file+", "file.", "file1"]
+    for s in valid {
+        assert nix_util.url.is_valid_scheme_name(s)
+    }
+    let invalid: Vec<str> = ["", "file:", "file/", "+file", ".file", "-file", "1file", "\nhttp", "http\n", "http "]
+    for s in invalid {
+        assert !nix_util.url.is_valid_scheme_name(s)
+    }
+
+    let s1 = nix_util.url.parse_url_scheme("http")
+    assert s1.application.is_none() && s1.transport == "http"
+    let s2 = nix_util.url.parse_url_scheme("tarball+http")
+    assert s2.application == .Some("tarball") && s2.transport == "http"
+}
+
+test "url parse_url round trips standard, ipv4, ipv6, file, and lenient urls" {
+    let cases: Vec<str> = [
+        "http://www.example.org/file.tar.gz",
+        "https://www.example.org/file.tar.gz?download=fast&when=now#hello",
+        "file+https://www.example.org/video.mp4",
+        "http://127.0.0.1:8080/file.tar.gz?download=fast&when=now#hello",
+        "http://[fe80::818c:da4d:8975:415c%25enp0s25]:8080",
+        "http://user:pass@www.example.org:8080/file.tar.gz",
+        "file:///none/of//your/business",
+        "file:/none/of/your/business/",
+        "file:none/of/your/business/",
+        "https://gitlab.example.com/api/v4/projects/group%2Fsubgroup%2Fproject/repository/archive.tar.gz",
+    ]
+    for raw in cases {
+        let parsed = nix_util.url.parse_url(raw, false)?
+        assert parsed.to_str()? == raw
+    }
+
+    // Reject file:// with non-empty host authority
+    let bad_file = try {
+        let _ = nix_util.url.parse_url("file://www.example.org/video.mp4", false)?
+        false
+    } catch {
+        nix_util.url.BadURL { kind } => kind is .UnexpectedFileAuthority { .. }
+    }
+    assert bad_file
+
+    // Lenient mode allows unescaped space, '"', and '^'
+    let tricky = "http://www.example.org/file.tar.gz?query \"= 123\"#shevron^quote\"space "
+    let strict_failed = try {
+        let _ = nix_util.url.parse_url(tricky, false)?
+        false
+    } catch {
+        nix_util.url.BadURL { .. } => true
+    }
+    assert strict_failed
+
+    let lenient_ok = nix_util.url.parse_url(tricky, true)?
+    assert lenient_ok.fragment == "shevron^quote\"space "
+    assert lenient_ok.query.lookup("query \"") == .Some(" 123\"")
+
+    // Duplicate query keys keep the first value (matches C++ std::map::emplace).
+    let dup = nix_util.url.decode_query("k=first&k=second&flagonly", false)?
+    assert dup.len() == 1
+    assert dup.lookup("k") == .Some("first")
+
+    // Path invariant: no authority + leading "//" must fail.
+    let bad_path_url = nix_util.url.ParsedURL {
+        scheme: "https",
+        authority: .None,
+        path: ["", "", "bad"],
+        query: Map.new<str, str>(),
+        fragment: "",
+    }
+    let inv_failed = try {
+        let _ = bad_path_url.to_str()?
+        false
+    } catch {
+        nix_util.url.BadURL { kind } => kind is .PathInvariant
+    }
+    assert inv_failed
+}
+
+test "url parse_url_relative resolves RFC 3986 references" {
+    let base = nix_util.url.parse_url("http://example.org:234/dir%2Ffirst-trick/another-dir%2Fsecond-trick/page.html", false)?
+    let up = nix_util.url.parse_url_relative("../up.txt", base)?
+    assert up.path.len() == 3
+    assert up.path[1] == "dir/first-trick"
+    assert up.path[2] == "up.txt"
+
+    let b2 = nix_util.url.parse_url("https://www.example.org/path/index.html?a%20b=5%206#frag", false)?
+    assert nix_util.url.parse_url_relative("#frag2", b2)?.fragment == "frag2"
+    assert nix_util.url.parse_url_relative("?", b2)?.query.len() == 0
+    assert nix_util.url.parse_url_relative("/rooted.txt", b2)?.render_path(false) == "/rooted.txt"
+    assert nix_util.url.parse_url_relative("https://127.0.0.1.org/secure", b2)?.scheme == "https"
+}
+
+test "url fix_git_url handles paths, scp, ipv6, and git+ schemes" {
+    assert nix_util.url.fix_git_url("git+ssh://user@domain:1234/path")?.to_str()? == "ssh://user@domain:1234/path"
+    assert nix_util.url.fix_git_url("git@github.com:owner/repo.git")?.to_str()? == "ssh://git@github.com/owner/repo.git"
+    assert nix_util.url.fix_git_url("github.com:owner/repo.git")?.to_str()? == "ssh://github.com/owner/repo.git"
+    assert nix_util.url.fix_git_url("user@[2001:db8:1::2]:/home/file")?.to_str()? == "ssh://user@[2001:db8:1::2]/home/file"
+    assert nix_util.url.fix_git_url("/repos/git repo")?.to_str()? == "file:///repos/git%20repo"
+    assert nix_util.url.fix_git_url("/a/b/%20")?.to_str()? == "file:///a/b/%2520"
+    assert nix_util.url.fix_git_url("file:/var/repos/x")?.to_str()? == "file:/var/repos/x"
+    assert nix_util.url.fix_git_url("git+https:/codeberg.org/forgejo/forgejo")?.to_str()? == "https:/codeberg.org/forgejo/forgejo"
+    assert nix_util.url.fix_git_url("host[1]:repo")?.to_str()? == "ssh://host%5B1%5D/repo"
+
+    let empty_scp = try {
+        let _ = nix_util.url.fix_git_url("host:")?
+        false
+    } catch {
+        nix_util.url.BadURL { kind } => kind is .EmptyScpPath
+    }
+    assert empty_scp
+}
+
+test "url VerbatimURL and path conversion" {
+    let v1: nix_util.url.VerbatimURL = .Raw { url: "https://example.org/foo/bar.tar.gz" }
+    assert v1.last_path_segment() == .Some("bar.tar.gz")
+    let v2: nix_util.url.VerbatimURL = .Raw { url: "https://example.org/foo/bar/" }
+    assert v2.last_path_segment() == .Some("bar")
+    let v3: nix_util.url.VerbatimURL = .Raw { url: "https://example.org" }
+    assert v3.last_path_segment().is_none()
+    let v4: nix_util.url.VerbatimURL = .Raw { url: "some/relative/link-656" }
+    assert v4.last_path_segment() == .Some("link-656")
+
+    let up = nix_util.url.path_to_url_path("/foo/bar/baz")
+    assert nix_util.url.url_path_to_path(up.view_of())? == "/foo/bar/baz"
+    let root_p = nix_util.url.path_to_url_path("/")
+    assert nix_util.url.url_path_to_path(root_p.view_of())? == "/"
+
+    let bad_comp: Vec<str> = ["a/b"]
+    let comp_rejected = try {
+        let _ = nix_util.url.url_path_to_path(bad_comp.view_of())?
+        false
+    } catch {
+        nix_util.url.BadURL { kind } => kind is .InvalidPathComponent { .. }
+    }
+    assert comp_rejected
+}

@@ -1,0 +1,146 @@
+namespace nix_util.pos_table
+
+// Port of `nix::PosTable` from `src/libutil/pos-table.cc` and `pos-table.hh`.
+// Deferred/C++-only: `Sync` mutex wrapping and `LRUCache` eviction (uses `Map<u64, Vec<u64>>`).
+// Improvement: empty origins (`size == 0`) advance offset by 1 so adjacent origins never collide.
+
+/// Opaque index into a `PosTable`. `id == 0` represents "no position".
+@derive(Copy, Eq, Hash, Show)
+pub struct PosIdx {
+    id: u64
+}
+
+/// Returns the empty `PosIdx`.
+pub fn no_pos() -> PosIdx {
+    PosIdx { id: 0 }
+}
+
+/// Registered origin slice in a `PosTable`'s virtual address space.
+@derive(Eq, Show)
+pub struct OriginEntry {
+    offset: u64
+    size: u64
+    origin: nix_util.position.Origin
+}
+
+/// Maps compact `PosIdx` handles back to 1-based line/column `Pos` values,
+/// caching computed line-start byte offsets per origin.
+pub struct PosTable {
+    priv origins: Vec<OriginEntry>
+    priv line_starts: std.Map<u64, Vec<u64>>
+}
+
+/// Creates an empty `PosTable`.
+pub fn new() -> PosTable {
+    PosTable {
+        origins: [],
+        line_starts: Map.new<u64, Vec<u64>>(),
+    }
+}
+
+priv fn find_origin_idx(origins: [OriginEntry], pos: PosIdx) -> Option<u64> {
+    if pos.id == 0 || origins.len() == 0 {
+        return .None
+    }
+    let target = pos.id - 1
+    // Upper-bound binary search: find first entry with offset > target, return previous.
+    let lo: u64 = 0
+    let hi = origins.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if origins[mid].offset <= target {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    if lo == 0 {
+        return .None
+    }
+    .Some(lo - 1)
+}
+
+priv fn compute_line_starts(content: str) -> Vec<u64> {
+    let spans = nix_util.position.split_line_spans(content)
+    let starts = Vec.with_capacity<u64>(if spans.len() == 0 { 1 } else { spans.len() })
+    for sp in spans {
+        starts.push(sp.start)
+    }
+    if starts.len() == 0 {
+        starts.push(0)
+    }
+    starts
+}
+
+/// Registers an origin spanning `size` bytes and returns its `OriginEntry`.
+pub fn PosTable.add_origin(mut t: PosTable, origin: nix_util.position.Origin, size: u64) -> OriginEntry {
+    let offset: u64 = 0
+    if t.origins.len() > 0 {
+        let last = t.origins[t.origins.len() - 1]
+        let step: u64 = if last.size == 0 { 1 } else { last.size }
+        if step > nix_util.checked_arithmetic.U64_MAX - last.offset {
+            return OriginEntry { offset: last.offset, size: 0, origin: origin.clone() }
+        }
+        offset = last.offset + step
+    }
+    if size > nix_util.checked_arithmetic.U64_MAX - offset || offset + size > nix_util.checked_arithmetic.U64_MAX - 2 {
+        return OriginEntry { offset: offset, size: 0, origin: origin.clone() }
+    }
+    let entry = OriginEntry { offset: offset, size: size, origin: origin.clone() }
+    t.origins.push(entry.clone())
+    entry
+}
+
+/// Creates a `PosIdx` for `byte_offset` inside `entry` (returns `no_pos()` if out of range).
+pub fn add(entry: OriginEntry, byte_offset: u64) -> PosIdx {
+    if byte_offset > entry.size {
+        return no_pos()
+    }
+    PosIdx { id: 1 + entry.offset + byte_offset }
+}
+
+/// Returns the `Origin` for `pos`, or `.None` if invalid.
+pub fn PosTable.origin_of(t: PosTable, pos: PosIdx) -> nix_util.position.Origin {
+    if find_origin_idx(t.origins.view_of(), pos) is .Some(idx) {
+        return t.origins[idx].origin.clone()
+    }
+    .None
+}
+
+/// Resolves `pos` to a 1-based line/column `Pos` (caching line offsets per origin).
+pub fn PosTable.lookup(mut t: PosTable, pos: PosIdx) -> nix_util.position.Pos {
+    let .Some(origin_idx) = find_origin_idx(t.origins.view_of(), pos) else {
+        return nix_util.position.Pos { line: 0, column: 0, origin: .None }
+    }
+    let entry = t.origins[origin_idx].clone()
+    let byte_offset = pos.id - 1 - entry.offset
+    let result = nix_util.position.Pos { line: 0, column: 0, origin: entry.origin.clone() }
+
+    if !t.line_starts.contains(entry.offset) {
+        let src = result.get_source() ?? ""
+        t.line_starts.insert(entry.offset, compute_line_starts(src))
+    }
+
+    let starts: Vec<u64> = t.line_starts.get(entry.offset) catch { NotFound => [0] }
+    // Upper-bound binary search over sorted line starts (starts[0] == 0 always).
+    let lo: u64 = 0
+    let hi = starts.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if starts[mid] <= byte_offset {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    let line_idx = if lo > 0 { lo - 1 } else { 0 }
+    result.line = 1 + line_idx
+    result.column = 1 + (byte_offset - starts[line_idx])
+    result
+}
+
+/// Clears all registered origins and cached line tables.
+pub fn PosTable.clear(mut t: PosTable) {
+    t.origins.clear()
+    t.line_starts = Map.new<u64, Vec<u64>>()
+}

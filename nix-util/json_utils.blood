@@ -1,0 +1,208 @@
+namespace nix_util.json_utils
+
+// Port of `src/libutil/json-utils.cc` on top of Blood's `std.json.Value`.
+// C++-only/omitted: `ptrToOwned`, rvalue `= delete` overloads, `adl_serializer<std::optional<T>>`.
+
+/// Error raised when a JSON value does not match the expected structure or type.
+@derive(Eq, Show)
+pub enum JsonError {
+    MissingKey { key: str }
+    TypeMismatch { expected: str, got: str }
+    OutOfRange { value: str, bits: u64 }
+}
+
+priv fn kind_name(v: std.json.Value) -> str {
+    match v {
+        .Null => "null"
+        .Bool { .. } => "boolean"
+        .Number { .. } => "number"
+        .Str { .. } => "string"
+        .List { .. } => "array"
+        .Object { .. } => "object"
+    }
+}
+
+/// Returns `.Some(value)` if `obj` is a JSON object containing `key`, else `.None`.
+pub fn optional_value_at(obj: std.json.Value, key: str) -> Option<std.json.Value> fails { JsonError } {
+    if !obj.is_object() {
+        fail JsonError.TypeMismatch { expected: "object", got: kind_name(obj) }
+    }
+    if obj.get_view(key) is .Some(v) {
+        return .Some(v.to_owned())
+    }
+    .None
+}
+
+/// Returns the value for `key` in JSON object `obj`, or fails with `MissingKey`.
+pub fn value_at(obj: std.json.Value, key: str) -> std.json.Value fails { JsonError } {
+    if !obj.is_object() {
+        fail JsonError.TypeMismatch { expected: "object", got: kind_name(obj) }
+    }
+    if obj.get_view(key) is .Some(v) {
+        return v.to_owned()
+    }
+    fail JsonError.MissingKey { key: key.clone() }
+}
+
+/// Returns `.None` if `v` is JSON `null`, else `.Some(v)`.
+pub fn get_nullable(v: std.json.Value) -> Option<std.json.Value> {
+    if v.is_null() {
+        return .None
+    }
+    .Some(v.clone())
+}
+
+/// Ensures `v` is a JSON object.
+pub fn get_object(v: std.json.Value) -> std.json.Value fails { JsonError } {
+    if !v.is_object() {
+        fail JsonError.TypeMismatch { expected: "object", got: kind_name(v) }
+    }
+    v.clone()
+}
+
+/// Ensures `v` is a JSON array and returns its elements.
+pub fn get_array(v: std.json.Value) -> Vec<std.json.Value> fails { JsonError } {
+    match v {
+        .List { items } => {
+            let out = Vec.with_capacity<std.json.Value>(items.len())
+            for i in 0..items.len() {
+                out.push(items[i].clone())
+            }
+            out
+        }
+        other => {
+            fail JsonError.TypeMismatch { expected: "array", got: kind_name(other) }
+        }
+    }
+}
+
+/// Extracts a JSON string value.
+pub fn get_string(v: std.json.Value) -> str fails { JsonError } {
+    if v.as_str() is .Some(s) {
+        return s
+    }
+    fail JsonError.TypeMismatch { expected: "string", got: kind_name(v) }
+}
+
+/// Extracts a JSON unsigned integer value (`u64`).
+pub fn get_unsigned(v: std.json.Value) -> u64 fails { JsonError } {
+    if v.as_u64() is .Some(n) {
+        return n
+    }
+    let got = match v {
+        .Number { value } => {
+            if value.text.contains(".") || value.text.contains("e") || value.text.contains("E") {
+                "floating point number"
+            } else {
+                "signed integral number"
+            }
+        }
+        other => kind_name(other)
+    }
+    fail JsonError.TypeMismatch { expected: "unsigned integral number", got: got }
+}
+
+/// Extracts a JSON signed integer value (`i64`).
+pub fn get_signed(v: std.json.Value) -> i64 fails { JsonError } {
+    if v.as_i64() is .Some(n) {
+        return n
+    }
+    let got = match v {
+        .Number { value } => {
+            if value.text.contains(".") || value.text.contains("e") || value.text.contains("E") {
+                "floating point number"
+            } else {
+                fail JsonError.OutOfRange { value: value.text.clone(), bits: 64 }
+            }
+        }
+        other => kind_name(other)
+    }
+    fail JsonError.TypeMismatch { expected: "signed integral number", got: got }
+}
+
+/// Extracts a bounded signed integer checking `[min, max]` (ports `getInteger<T>`).
+pub fn get_integer_bounded(v: std.json.Value, min: i64, max: i64, bits: u64) -> i64 fails { JsonError } {
+    let n = get_signed(v)?
+    if n < min || n > max {
+        fail JsonError.OutOfRange { value: "${n}", bits: bits }
+    }
+    n
+}
+
+/// Extracts a JSON signed 8-bit integer (`getInteger<int8_t>`).
+pub fn get_i8(v: std.json.Value) -> i8 fails { JsonError } {
+    let n = get_integer_bounded(v, -128, 127, 8)?
+    n.to_i8()
+}
+
+/// Extracts a JSON signed 16-bit integer (`getInteger<int16_t>`).
+pub fn get_i16(v: std.json.Value) -> i16 fails { JsonError } {
+    let n = get_integer_bounded(v, -32768, 32767, 16)?
+    n.to_i16()
+}
+
+/// Extracts a JSON signed 32-bit integer (`getInteger<int32_t>`).
+pub fn get_i32(v: std.json.Value) -> i32 fails { JsonError } {
+    let n = get_integer_bounded(v, -2147483648, 2147483647, 32)?
+    n.to_i32()
+}
+
+/// Transforms every value in a JSON object with `f` (ports `getMap`).
+pub fn get_map<V, E>(v: std.json.Value, f: std.json.Value -> V fails E) -> std.Map<str, V> fails { JsonError, E } {
+    match v {
+        .Object { keys, values } => {
+            let out = Map.new<str, V>()
+            for i in 0..keys.len() {
+                out.insert(keys[i].clone(), f(values[i])?)
+            }
+            out
+        }
+        other => {
+            fail JsonError.TypeMismatch { expected: "object", got: kind_name(other) }
+        }
+    }
+}
+
+/// Extracts a JSON boolean value.
+pub fn get_bool(v: std.json.Value) -> bool fails { JsonError } {
+    if v.as_bool() is .Some(b) {
+        return b
+    }
+    fail JsonError.TypeMismatch { expected: "boolean", got: kind_name(v) }
+}
+
+/// Extracts a JSON array of strings.
+pub fn get_string_list(v: std.json.Value) -> Vec<str> fails { JsonError } {
+    let arr = get_array(v)?
+    let out = Vec.with_capacity<str>(arr.len())
+    for item in arr {
+        out.push(get_string(item)?)
+    }
+    out
+}
+
+/// Extracts a JSON object mapping string keys to string values.
+pub fn get_string_map(v: std.json.Value) -> std.Map<str, str> fails { JsonError } {
+    match v {
+        .Object { keys, values } => {
+            let out = Map.new<str, str>()
+            for i in 0..keys.len() {
+                out.insert(keys[i].clone(), get_string(values[i])?)
+            }
+            out
+        }
+        other => {
+            fail JsonError.TypeMismatch { expected: "object", got: kind_name(other) }
+        }
+    }
+}
+
+/// Extracts a JSON array of strings as a deduplicated set.
+pub fn get_string_set(v: std.json.Value) -> std.Set<str> fails { JsonError } {
+    let arr = get_array(v)?
+    let out = Set.new<str>()
+    for item in arr {
+        let _ = out.insert(get_string(item)?)
+    }
+    out
+}

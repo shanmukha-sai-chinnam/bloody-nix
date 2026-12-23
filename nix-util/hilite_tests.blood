@@ -1,0 +1,49 @@
+namespace nix_util.hilite_tests
+
+// Port of tests from `src/libutil-tests/hilite.cc`.
+
+test "hilite_matches empty, single, and multiple" {
+    let empty: Vec<nix_util.hilite.Span> = []
+    assert nix_util.hilite.hilite_matches("Hello, world!", empty.view_of(), "(", ")") == "Hello, world!"
+
+    let single: Vec<nix_util.hilite.Span> = [nix_util.hilite.Span { start: 7, len: 5 }]
+    assert nix_util.hilite.hilite_matches("Hello, world!", single.view_of(), "(", ")") == "Hello, (world)!"
+
+    let multi: Vec<nix_util.hilite.Span> = [
+        nix_util.hilite.Span { start: 7, len: 5 },
+        nix_util.hilite.Span { start: 14, len: 5 },
+    ]
+    assert nix_util.hilite.hilite_matches("Hello, world, world!", multi.view_of(), "(", ")") == "Hello, (world), (world)!"
+}
+
+test "hilite_matches merges overlapping and unsorted spans" {
+    let s = "legacyPackages.x86_64-linux.git-crypt"
+    // Matches from upstream complexOverlappingMatches:
+    // "t-cry" (30,5), "ux.git-cry" (25,10), "git-c" (28,5), "pt" (35,2)
+    let spans: Vec<nix_util.hilite.Span> = [
+        nix_util.hilite.Span { start: 30, len: 5 },
+        nix_util.hilite.Span { start: 25, len: 10 },
+        nix_util.hilite.Span { start: 28, len: 5 },
+        nix_util.hilite.Span { start: 35, len: 2 },
+    ]
+    assert nix_util.hilite.hilite_matches(s, spans.view_of(), "(", ")") == "legacyPackages.x86_64-lin(ux.git-crypt)"
+
+    // Upstream overlappingMatches: alternating "world, Hello" / "Hello, world"
+    let chain = "world, Hello, world, Hello, world, Hello, world, Hello, world!"
+    let chain_spans: Vec<nix_util.hilite.Span> = [
+        nix_util.hilite.Span { start: 0, len: 12 },
+        nix_util.hilite.Span { start: 7, len: 12 },
+        nix_util.hilite.Span { start: 14, len: 12 },
+        nix_util.hilite.Span { start: 21, len: 12 },
+        nix_util.hilite.Span { start: 28, len: 12 },
+        nix_util.hilite.Span { start: 35, len: 12 },
+        nix_util.hilite.Span { start: 42, len: 12 },
+        nix_util.hilite.Span { start: 49, len: 12 },
+    ]
+    assert nix_util.hilite.hilite_matches(chain, chain_spans.view_of(), "(", ")") ==
+        "(world, Hello, world, Hello, world, Hello, world, Hello, world)!"
+
+    // Huge len must clamp without u64 overflow trap.
+    let huge: Vec<nix_util.hilite.Span> = [nix_util.hilite.Span { start: 2, len: 18446744073709551615 }]
+    assert nix_util.hilite.hilite_matches("abcd", huge.view_of(), "[", "]") == "ab[cd]"
+}

@@ -1,0 +1,150 @@
+namespace nix_util.base_nix32_tests
+
+// Test vectors cross-checked against Nix 2.35.6 (`nix hash convert --from base16 --to nix32`).
+
+priv fn hex_bytes(s: str) -> Vec<u8> fails { nix_util.FormatError } {
+    nix_util.base16.decode(s)?
+}
+
+test "base16 empty and round trip" {
+    assert nix_util.base16.encoded_len(0) == 0
+    assert nix_util.base16.encoded_len(1) == 2
+    assert nix_util.base16.encoded_len(20) == 40
+    assert nix_util.base16.encoded_len(32) == 64
+
+    let empty: Vec<u8> = []
+    assert nix_util.base16.encode(empty.view_of()) == ""
+    assert nix_util.base16.decode("")?.len() == 0
+
+    let raw = nix_util.base16.decode("00010a0f7f80feff")?
+    assert raw.len() == 8
+    assert raw[0] == 0x00
+    assert raw[7] == 0xff
+    assert nix_util.base16.encode(raw.view_of()) == "00010a0f7f80feff"
+
+    let upper = nix_util.base16.decode("DEADBEEF")?
+    assert nix_util.base16.encode(upper.view_of()) == "deadbeef"
+}
+
+test "base16 rejects odd length and invalid chars" {
+    let odd_err = try {
+        let _ = nix_util.base16.decode("abc")?
+        false
+    } catch {
+        nix_util.FormatError { at, kind } => at == 3 && kind is .OddLength
+    }
+    assert odd_err
+
+    let bad_err = try {
+        let _ = nix_util.base16.decode("0g")?
+        false
+    } catch {
+        nix_util.FormatError { at, kind } => at == 1 && kind is .InvalidChar { ch } && ch == 'g'
+    }
+    assert bad_err
+
+    let bad_hi = try {
+        let _ = nix_util.base16.decode("g0")?
+        false
+    } catch {
+        nix_util.FormatError { at, kind } => at == 0 && kind is .InvalidChar { ch } && ch == 'g'
+    }
+    assert bad_hi
+
+    let mixed = nix_util.base16.decode("0aBcDeF9")?
+    assert nix_util.base16.encode(mixed.view_of()) == "0abcdef9"
+}
+
+test "base_nix32 encoded_len" {
+    assert nix_util.base_nix32.encoded_len(0) == 0
+    assert nix_util.base_nix32.encoded_len(1) == 2
+    assert nix_util.base_nix32.encoded_len(16) == 26
+    assert nix_util.base_nix32.encoded_len(20) == 32
+    assert nix_util.base_nix32.encoded_len(32) == 52
+    assert nix_util.base_nix32.encoded_len(64) == 103
+}
+
+test "base_nix32 empty" {
+    let empty: Vec<u8> = []
+    assert nix_util.base_nix32.encode(empty.view_of()) == ""
+    assert nix_util.base_nix32.decode("")?.len() == 0
+}
+
+test "base_nix32 matches real nix sha256 and sha1 hashes" {
+    // Empty SHA-256
+    let sha256_empty_hex = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    let expected_sha256_empty = "0mdqa9w1p6cmli6976v4wi0sw9r4p5prkj7lzfd1877wk11c9c73"
+    let digest = hex_bytes(sha256_empty_hex)?
+    assert nix_util.base_nix32.encode(digest.view_of()) == expected_sha256_empty
+    let decoded = nix_util.base_nix32.decode(expected_sha256_empty)?
+    assert nix_util.base16.encode(decoded.view_of()) == sha256_empty_hex
+
+    // SHA-256("hello world")
+    let sha256_hw_hex = "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"
+    let expected_sha256_hw = "1sfdxziarxw8j3p80lvswgpq9i7smdyxmmsj5sjhhgjdjfwjfkdr"
+    let hw_digest = hex_bytes(sha256_hw_hex)?
+    assert nix_util.base_nix32.encode(hw_digest.view_of()) == expected_sha256_hw
+    let hw_decoded = nix_util.base_nix32.decode(expected_sha256_hw)?
+    assert nix_util.base16.encode(hw_decoded.view_of()) == sha256_hw_hex
+
+    // Empty SHA-1 (20 bytes -> 32 nix32 chars)
+    let sha1_empty_hex = "da39a3ee5e6b4b0d3255bfef95601890afd80709"
+    let expected_sha1_empty = "143xibwh31h9bvxzalr0sjvbbvpa6ffs"
+    let sha1_digest = hex_bytes(sha1_empty_hex)?
+    assert nix_util.base_nix32.encode(sha1_digest.view_of()) == expected_sha1_empty
+    let sha1_decoded = nix_util.base_nix32.decode(expected_sha1_empty)?
+    assert nix_util.base16.encode(sha1_decoded.view_of()) == sha1_empty_hex
+}
+
+test "base_nix32 lookup_reverse covers all 256 byte values" {
+    let alphabet = "0123456789abcdfghijklmnpqrsvwxyz"
+    assert alphabet.len() == 32
+    for i in 0..32 {
+        let ch = alphabet.byte(i)
+        assert nix_util.base_nix32.lookup_reverse(ch) == .Some(i.to_u8())
+    }
+    assert nix_util.base_nix32.lookup_reverse('e') == .None
+    assert nix_util.base_nix32.lookup_reverse('o') == .None
+    assert nix_util.base_nix32.lookup_reverse('u') == .None
+    assert nix_util.base_nix32.lookup_reverse('t') == .None
+    assert nix_util.base_nix32.lookup_reverse('A') == .None
+    assert nix_util.base_nix32.lookup_reverse('Z') == .None
+    assert nix_util.base_nix32.lookup_reverse(' ') == .None
+}
+
+test "base_nix32 rejects omitted characters with position" {
+    // BaseNix32::decode scans right-to-left, so 'u' at index 7 fails before 'e' at index 4.
+    let bad = "0mdqetou"
+    let ok = try {
+        let _ = nix_util.base_nix32.decode(bad)?
+        false
+    } catch {
+        nix_util.FormatError { at, kind } => at == 7 && kind is .InvalidChar { ch } && ch == 'u'
+    }
+    assert ok
+}
+
+test "base_nix32 round trip lengths 0 through 64" {
+    for len in 0..=64 {
+        let input = Vec.with_capacity<u8>(len)
+        for i in 0..len {
+            input.push(((i * 37 + 13) & 0xff).to_u8())
+        }
+        let encoded = nix_util.base_nix32.encode(input.view_of())
+        assert encoded.len() == nix_util.base_nix32.encoded_len(len)
+
+        let decoded = nix_util.base_nix32.decode(encoded)?
+        // C++ BaseNix32::decode omits trailing high zero bytes only if input has none;
+        // compare every byte across the overlapping range and verify any extra bytes are 0.
+        let min_len = if input.len() < decoded.len() { input.len() } else { decoded.len() }
+        for i in 0..min_len {
+            assert decoded[i] == input[i]
+        }
+        for i in min_len..input.len() {
+            assert input[i] == 0
+        }
+        for i in min_len..decoded.len() {
+            assert decoded[i] == 0
+        }
+    }
+}

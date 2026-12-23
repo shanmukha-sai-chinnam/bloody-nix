@@ -1,0 +1,148 @@
+namespace nix_util.xml_writer
+
+// Port of `nix::XMLWriter` from `src/libutil/xml-writer.cc` and `xml-writer.hh`.
+// Note: returns `XmlError` instead of `assert`-crashing when used after close or on empty stack.
+// C++-only/omitted: `XMLOpenElement` RAII guard (use `defer` in Blood).
+
+/// Error raised when `XMLWriter` methods are called in an invalid state.
+@derive(Copy, Eq, Show)
+pub enum XmlError {
+    AlreadyClosed
+    NoOpenElement
+}
+
+/// Single XML attribute key/value pair.
+@derive(Eq, Show)
+pub struct XmlAttr {
+    key: str
+    value: str
+}
+
+/// Streaming XML writer matching `nix::XMLWriter`.
+pub struct XmlWriter {
+    priv out: std.bytes.Bytes
+    priv indent: bool
+    priv closed: bool
+    priv pending: Vec<str>
+}
+
+/// Creates a new `XmlWriter` with the XML declaration header already emitted.
+pub fn new(indent: bool) -> XmlWriter {
+    let out = std.bytes.Bytes.new()
+    out.push_str("<?xml version='1.0' encoding='utf-8'?>\n")
+    XmlWriter {
+        out: out,
+        indent: indent,
+        closed: false,
+        pending: [],
+    }
+}
+
+priv fn write_indent(mut w: XmlWriter, depth: u64) {
+    if !w.indent {
+        return
+    }
+    for _ in 0..(depth * 2) {
+        w.out.push_byte(' ')
+    }
+}
+
+priv fn write_attrs(mut w: XmlWriter, attrs: [XmlAttr]) {
+    for attr in attrs {
+        w.out.push_byte(' ')
+        w.out.push_str(attr.key)
+        w.out.push_str("=\"")
+        let vb: [u8] = attr.value
+        for i in 0..vb.len() {
+            let c = vb[i]
+            if c == '"' {
+                w.out.push_str("&quot;")
+            } else if c == '<' {
+                w.out.push_str("&lt;")
+            } else if c == '>' {
+                w.out.push_str("&gt;")
+            } else if c == '&' {
+                w.out.push_str("&amp;")
+            } else if c == '\n' {
+                // Escape newlines to prevent XML attribute normalization (spec 3.3.3).
+                w.out.push_str("&#xA;")
+            } else {
+                w.out.push_byte(c)
+            }
+        }
+        w.out.push_byte('"')
+    }
+}
+
+/// Opens an XML element with attributes.
+pub fn XmlWriter.open_element(mut w: XmlWriter, name: str, attrs: [XmlAttr]) fails { XmlError } {
+    if w.closed {
+        fail XmlError.AlreadyClosed
+    }
+    write_indent(mut w, w.pending.len())
+    w.out.push_byte('<')
+    w.out.push_str(name)
+    write_attrs(mut w, attrs)
+    w.out.push_byte('>')
+    if w.indent {
+        w.out.push_byte('\n')
+    }
+    w.pending.push(name.clone())
+}
+
+/// Closes the most recently opened XML element.
+pub fn XmlWriter.close_element(mut w: XmlWriter) fails { XmlError } {
+    if w.pending.len() == 0 {
+        fail XmlError.NoOpenElement
+    }
+    let name = w.pending.pop() catch { NotFound => { fail XmlError.NoOpenElement } }
+    write_indent(mut w, w.pending.len())
+    w.out.push_str("</")
+    w.out.push_str(name)
+    w.out.push_byte('>')
+    if w.indent {
+        w.out.push_byte('\n')
+    }
+    if w.pending.len() == 0 {
+        w.closed = true
+    }
+}
+
+/// Writes a self-closing XML element `<name ... />`.
+pub fn XmlWriter.write_empty_element(mut w: XmlWriter, name: str, attrs: [XmlAttr]) fails { XmlError } {
+    if w.closed {
+        fail XmlError.AlreadyClosed
+    }
+    write_indent(mut w, w.pending.len())
+    w.out.push_byte('<')
+    w.out.push_str(name)
+    write_attrs(mut w, attrs)
+    w.out.push_str(" />")
+    if w.indent {
+        w.out.push_byte('\n')
+    }
+}
+
+/// Closes all remaining open elements. Safe to call repeatedly.
+pub fn XmlWriter.close(mut w: XmlWriter) {
+    if w.closed {
+        return
+    }
+    while w.pending.len() > 0 {
+        let name = w.pending.pop() catch { NotFound => { break } }
+        write_indent(mut w, w.pending.len())
+        w.out.push_str("</")
+        w.out.push_str(name)
+        w.out.push_byte('>')
+        if w.indent {
+            w.out.push_byte('\n')
+        }
+    }
+    w.closed = true
+}
+
+/// Closes remaining elements and returns the completed XML string.
+pub fn XmlWriter.finish(move w: XmlWriter) -> str {
+    w.close()
+    w.out.into_str_lossy()
+}

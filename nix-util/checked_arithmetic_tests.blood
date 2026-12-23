@@ -1,0 +1,91 @@
+namespace nix_util.checked_arithmetic_tests
+
+// Port of key edge cases from `src/libutil-tests/checked-arithmetic.cc`.
+
+test "checked_arithmetic i64 add sub mul overflow boundaries" {
+    let max = nix_util.checked_arithmetic.I64_MAX
+    let min = nix_util.checked_arithmetic.I64_MIN
+
+    let ok_add = nix_util.checked_arithmetic.add_i64(40, 2)
+    assert !ok_add.overflowed()
+    assert ok_add.value_checked() == .Some(42)
+    assert ok_add.value_wrapping()? == 42
+
+    let ov_add = nix_util.checked_arithmetic.add_i64(max, 1)
+    assert ov_add.overflowed()
+    assert ov_add.value_checked().is_none()
+    assert ov_add.value_wrapping()? == min
+
+    let uv_add = nix_util.checked_arithmetic.add_i64(min, -1)
+    assert uv_add.overflowed()
+    assert uv_add.value_wrapping()? == max
+
+    let ov_sub = nix_util.checked_arithmetic.sub_i64(min, 1)
+    assert ov_sub.overflowed()
+    assert ov_sub.value_wrapping()? == max
+
+    let ov_mul = nix_util.checked_arithmetic.mul_i64(max, 2)
+    assert ov_mul.overflowed()
+    assert ov_mul.value_checked().is_none()
+
+    let ov_mul_min = nix_util.checked_arithmetic.mul_i64(min, -1)
+    assert ov_mul_min.overflowed()
+    assert ov_mul_min.value_wrapping()? == min
+
+    let ov_mul_min_r = nix_util.checked_arithmetic.mul_i64(-1, min)
+    assert ov_mul_min_r.overflowed()
+    assert ov_mul_min_r.value_wrapping()? == min
+
+    assert nix_util.checked_arithmetic.sub_i64(0, min).overflowed()
+    assert !nix_util.checked_arithmetic.sub_i64(-1, min).overflowed()
+    assert nix_util.checked_arithmetic.sub_i64(-1, min).value_checked() == .Some(max)
+    assert !nix_util.checked_arithmetic.add_i64(0, min).overflowed()
+    assert nix_util.checked_arithmetic.add_i64(0, min).value_checked() == .Some(min)
+
+    assert nix_util.checked_arithmetic.mul_i64(0, max).value_checked() == .Some(0)
+}
+
+test "checked_arithmetic i64 div special cases" {
+    let min = nix_util.checked_arithmetic.I64_MIN
+
+    let ov = nix_util.checked_arithmetic.div_i64(min, -1)
+    assert ov.overflowed()
+    assert !ov.divide_by_zero()
+    assert ov.value_wrapping()? == min
+
+    let dz = nix_util.checked_arithmetic.div_i64(min, 0)
+    assert dz.divide_by_zero()
+    assert dz.value_checked().is_none()
+    let failed = try {
+        let _ = dz.value_wrapping()?
+        false
+    } catch {
+        nix_util.checked_arithmetic.DivideByZero {} => true
+    }
+    assert failed
+
+    let dz0 = nix_util.checked_arithmetic.div_i64(0, 0)
+    assert dz0.divide_by_zero()
+
+    assert nix_util.checked_arithmetic.div_i64(21, 3).value_checked() == .Some(7)
+}
+
+test "checked_arithmetic u64 operations" {
+    let max = nix_util.checked_arithmetic.U64_MAX
+
+    let ov_add = nix_util.checked_arithmetic.add_u64(max, 1)
+    assert ov_add.overflowed()
+    assert ov_add.value_wrapping()? == 0
+
+    let uv_sub = nix_util.checked_arithmetic.sub_u64(0, 1)
+    assert uv_sub.overflowed()
+    assert uv_sub.value_wrapping()? == max
+
+    let ov_mul = nix_util.checked_arithmetic.mul_u64(max, 2)
+    assert ov_mul.overflowed()
+    assert ov_mul.value_checked().is_none()
+
+    assert nix_util.checked_arithmetic.mul_u64(0, max).value_checked() == .Some(0)
+    assert nix_util.checked_arithmetic.div_u64(42, 0).divide_by_zero()
+    assert nix_util.checked_arithmetic.div_u64(42, 6).value_checked() == .Some(7)
+}

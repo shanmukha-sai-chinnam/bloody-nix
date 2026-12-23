@@ -1,0 +1,244 @@
+namespace nix_util.canon_path_tests
+
+// Port of tests from `src/libutil-tests/canon-path.cc` and `src/libutil-tests/canon-path-shared.cc`.
+
+test "canon_path basic normalization" {
+    let r = nix_util.canon_path.parse("/")?
+    assert r.is_root()
+    assert r.abs() == "/"
+    assert r.abs_or_empty() == ""
+    assert r.rel() == ""
+    assert r.base_name().is_none()
+    assert r.dir_of().is_none()
+    assert r.parent().is_none()
+
+    let p1 = nix_util.canon_path.parse("/foo//")?
+    assert p1.abs() == "/foo"
+    assert p1.rel() == "foo"
+    assert p1.base_name() == .Some("foo")
+    assert p1.dir_of() == .Some("")
+    assert p1.parent() == .Some(nix_util.canon_path.root())
+
+    let p2 = nix_util.canon_path.parse("foo/bar")?
+    assert p2.abs() == "/foo/bar"
+    assert p2.rel() == "foo/bar"
+    assert p2.base_name() == .Some("bar")
+    assert p2.dir_of() == .Some("/foo")
+    assert p2.parent() == .Some(nix_util.canon_path.parse("/foo")?)
+
+    let p3 = nix_util.canon_path.parse("foo//bar/")?
+    assert p3.abs() == "/foo/bar"
+
+    let p4 = nix_util.canon_path.parse("/a/./b/../c/../../..")?
+    assert p4.is_root()
+    assert p4.abs() == "/"
+
+    let roots: Vec<str> = ["", "///", ".", "..", "/././"]
+    for raw in roots {
+        assert nix_util.canon_path.parse(raw)?.is_root()
+    }
+
+    let deep = nix_util.canon_path.parse("a/b/c/d/../../../../..")?
+    assert deep.is_root()
+}
+
+test "canon_path rejects null bytes" {
+    let with_nul = "/hello/w\0rld"
+    let ok1 = try {
+        let _ = nix_util.canon_path.parse(with_nul)?
+        false
+    } catch {
+        nix_util.canon_path.BadCanonPath { kind } => kind is .NullByte { at } && at == 8
+    }
+    assert ok1
+
+    let ok2 = try {
+        let _ = nix_util.canon_path.parse_from(with_nul, nix_util.canon_path.root())?
+        false
+    } catch {
+        nix_util.canon_path.BadCanonPath { kind } => kind is .NullByte { at } && at == 8
+    }
+    assert ok2
+}
+
+test "canon_path from_filename validation" {
+    let bad: Vec<str> = [".", "..", "", "/..", "/.", "/abc", "abc/d", "/abc/d"]
+    for s in bad {
+        let rejected = try {
+            let _ = nix_util.canon_path.from_filename(s)?
+            false
+        } catch {
+            nix_util.canon_path.BadCanonPath { kind } => kind is .InvalidFilename
+        }
+        assert rejected
+    }
+    assert nix_util.canon_path.from_filename("abc")?.rel() == "abc"
+    assert nix_util.canon_path.from_filename("...")?.rel() == "..."
+
+    let trailing_slash = try {
+        let _ = nix_util.canon_path.from_filename("a/")?
+        false
+    } catch {
+        nix_util.canon_path.BadCanonPath { kind } => kind is .InvalidFilename
+    }
+    assert trailing_slash
+
+    let nul_seg = try {
+        let _ = nix_util.canon_path.from_filename("a\0b")?
+        false
+    } catch {
+        nix_util.canon_path.BadCanonPath { kind } => kind is .NullByte { at } && at == 1
+    }
+    assert nul_seg
+}
+
+test "canon_path parse_from existing" {
+    let p0 = nix_util.canon_path.parse("foo//bar/")?
+    let abs_p = nix_util.canon_path.parse_from("/baz//quux/", p0)?
+    assert abs_p.abs() == "/baz/quux"
+    assert abs_p.base_name() == .Some("quux")
+    assert abs_p.dir_of() == .Some("/baz")
+
+    let rel_p = nix_util.canon_path.parse_from("baz//quux/", p0)?
+    assert rel_p.abs() == "/foo/bar/baz/quux"
+    assert rel_p.base_name() == .Some("quux")
+    assert rel_p.dir_of() == .Some("/foo/bar/baz")
+
+    assert nix_util.canon_path.parse_from("", p0)? == p0
+    assert nix_util.canon_path.parse_from("..", p0)?.abs() == "/foo"
+    assert nix_util.canon_path.parse_from("..", nix_util.canon_path.root())?.is_root()
+    assert nix_util.canon_path.parse_from("a/b", nix_util.canon_path.root())?.abs() == "/a/b"
+}
+
+test "canon_path components, join, push, pop" {
+    let p = nix_util.canon_path.parse("a//foo/bar//")?
+    let comps = p.components()
+    assert comps.len() == 3
+    assert comps[0] == "a"
+    assert comps[1] == "foo"
+    assert comps[2] == "bar"
+    assert nix_util.canon_path.root().components().len() == 0
+
+    let joined = nix_util.canon_path.parse("a/b")?.join(nix_util.canon_path.parse("c/d")?)
+    assert joined.abs() == "/a/b/c/d"
+    assert nix_util.canon_path.root().join(joined) == joined
+    assert joined.join(nix_util.canon_path.root()) == joined
+
+    joined.push("e")?
+    assert joined.abs() == "/a/b/c/d/e"
+    joined.pop()?
+    assert joined.abs() == "/a/b/c/d"
+
+    let r = nix_util.canon_path.root()
+    let pop_root_failed = try {
+        r.pop()?
+        false
+    } catch {
+        nix_util.canon_path.BadCanonPath { kind } => kind is .IsRoot
+    }
+    assert pop_root_failed
+
+    // from_components and extend
+    let built = nix_util.canon_path.from_components(comps.view_of())?
+    assert built == p
+
+    let ext = nix_util.canon_path.parse("a/b")?
+    ext.extend(nix_util.canon_path.root())
+    assert ext.abs() == "/a/b"
+    ext.extend(nix_util.canon_path.parse("c/d")?)
+    assert ext.abs() == "/a/b/c/d"
+
+    // Associativity, pop to root, and parent agrees with pop
+    let a = nix_util.canon_path.parse("a/b")?
+    let b = nix_util.canon_path.parse("c")?
+    let c = nix_util.canon_path.parse("d/e")?
+    assert a.join(b).join(c) == a.join(b.join(c))
+
+    let q = nix_util.canon_path.parse("foo/bar/x")?
+    let q_parent = q.parent()
+    q.pop()?
+    assert q_parent == .Some(q.clone())
+    assert q.abs() == "/foo/bar"
+    q.pop()?
+    assert q.abs() == "/foo"
+    q.pop()?
+    assert q.is_root()
+}
+
+test "canon_path is_within, remove_prefix, ordering" {
+    let foo = nix_util.canon_path.parse("foo")?
+    let foobar = nix_util.canon_path.parse("foobar")?
+    let foo_bar = nix_util.canon_path.parse("foo/bar")?
+    let foo_bang = nix_util.canon_path.parse("foo!")?
+    let foo_utf8 = nix_util.canon_path.parse("fooü")?
+
+    assert foo_bar.is_within(foo)
+    assert foo_bar.is_within(foo_bar)
+    assert foo_bar.is_within(nix_util.canon_path.root())
+    assert !foobar.is_within(foo)
+    assert !foo.is_within(foo_bar)
+    assert !foo_bar.is_within(nix_util.canon_path.parse("foo/ba")?)
+
+    assert foo_bar.remove_prefix(foo)?.abs() == "/bar"
+    assert foo.remove_prefix(foo)?.is_root()
+    assert foo.remove_prefix(nix_util.canon_path.root())? == foo
+
+    let bad_prefix = try {
+        let _ = foobar.remove_prefix(foo)?
+        false
+    } catch {
+        nix_util.canon_path.BadCanonPath { kind } => kind is .NotWithin
+    }
+    assert bad_prefix
+
+    // '/' sorts before every other byte, including '!' and multi-byte UTF-8.
+    assert nix_util.canon_path.root() < foo
+    assert foo < foo_bar
+    assert foo_bar < foo_bang
+    assert foo_bar < foo_utf8
+}
+
+test "canon_path is_allowed and make_relative" {
+    let allowed: Vec<nix_util.canon_path.CanonPath> = [
+        nix_util.canon_path.parse("foo/bar")?,
+        nix_util.canon_path.parse("foo!")?,
+        nix_util.canon_path.parse("xyzzy")?,
+        nix_util.canon_path.parse("a/b/c")?,
+    ]
+    assert nix_util.canon_path.parse("foo/bar")?.is_allowed(allowed.view_of())
+    assert nix_util.canon_path.parse("foo/bar/bla")?.is_allowed(allowed.view_of())
+    assert nix_util.canon_path.parse("foo")?.is_allowed(allowed.view_of())
+    assert !nix_util.canon_path.parse("bar")?.is_allowed(allowed.view_of())
+    assert !nix_util.canon_path.parse("bar/a")?.is_allowed(allowed.view_of())
+    assert nix_util.canon_path.parse("a/b")?.is_allowed(allowed.view_of())
+    assert nix_util.canon_path.parse("a/b/c/d/e")?.is_allowed(allowed.view_of())
+    assert !nix_util.canon_path.parse("a/b/a")?.is_allowed(allowed.view_of())
+    assert !nix_util.canon_path.parse("a/b/d")?.is_allowed(allowed.view_of())
+    assert !nix_util.canon_path.parse("aaa")?.is_allowed(allowed.view_of())
+    assert !nix_util.canon_path.parse("zzz")?.is_allowed(allowed.view_of())
+    assert nix_util.canon_path.root().is_allowed(allowed.view_of())
+
+    let d = nix_util.canon_path.parse("/foo/bar")?
+    assert d.make_relative(nix_util.canon_path.parse("/foo/bar")?) == "."
+    assert d.make_relative(nix_util.canon_path.parse("/foo")?) == ".."
+    assert d.make_relative(nix_util.canon_path.parse("/")?) == "../.."
+    assert d.make_relative(nix_util.canon_path.parse("/foo/bar/xyzzy")?) == "xyzzy"
+    assert d.make_relative(nix_util.canon_path.parse("/foo/bar/xyzzy/bla")?) == "xyzzy/bla"
+    assert d.make_relative(nix_util.canon_path.parse("/foo/xyzzy/bla")?) == "../xyzzy/bla"
+    assert d.make_relative(nix_util.canon_path.parse("/xyzzy/bla")?) == "../../xyzzy/bla"
+
+    let r = nix_util.canon_path.root()
+    assert r.make_relative(nix_util.canon_path.root()) == "."
+    assert r.make_relative(nix_util.canon_path.parse("/a/b")?) == "a/b"
+    assert nix_util.canon_path.parse("/a/b")?.make_relative(r) == "../.."
+
+    let unchanged = nix_util.canon_path.parse("/keep")?
+    let bad_push = try {
+        unchanged.push("a/b")?
+        false
+    } catch {
+        nix_util.canon_path.BadCanonPath { kind } => kind is .InvalidFilename
+    }
+    assert bad_push
+    assert unchanged.abs() == "/keep"
+}

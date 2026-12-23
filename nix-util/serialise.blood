@@ -1,0 +1,358 @@
+namespace nix_util.serialise
+
+// Port of pure wire framing & in-memory sources/sinks from `src/libutil/serialise.cc`
+// and `src/libutil/include/nix/util/serialise.hh`.
+// Deferred/OS/C++-only: `FdSink`, `FdSource`, `BufferedSink`, `BufferedSource`, `TeeSink`,
+// `TeeSource`, `SizedSource`, `LengthSource`, `LambdaSink`, `LambdaSource`, `ChainSource`,
+// `EnsureRead`, `sourceToSink`, `sinkToSource` (require OS FDs / Boost.Coroutine2).
+
+pub const U32_MAX: u64 = 4294967295
+pub const LVL_VOMIT: u64 = 7
+
+/// Errors returned while deserialising Nix wire-format data.
+@derive(Eq, Show)
+pub enum SerialiseError {
+    UnexpectedEof
+    NonZeroPadding
+    StringTooLong { len: u64, max: u64 }
+    IntegerTooLarge { value: u64, max: u64 }
+    UnexpectedErrorType { got: str }
+    UnsupportedErrorPos
+}
+
+/// Deserialised Nix wire `Error` record.
+@derive(Eq, Show)
+pub struct WireError {
+    level: u64
+    message: str
+    traces: Vec<str>
+}
+
+/// In-memory Nix wire writer (ports `StringSink` + `writePadding` + `writeString` + `operator<<`).
+pub struct WireWriter {
+    priv buf: std.bytes.Bytes
+}
+
+/// Creates a new empty `WireWriter`.
+pub fn writer() -> WireWriter {
+    WireWriter { buf: std.bytes.Bytes.new() }
+}
+
+/// Creates a `WireWriter` pre-allocated for `cap` bytes.
+pub fn writer_with_capacity(cap: u64) -> WireWriter {
+    WireWriter { buf: std.bytes.Bytes.with_capacity(cap) }
+}
+
+/// Writes raw bytes without framing.
+pub fn WireWriter.write_bytes(mut w: WireWriter, data: [u8]) {
+    w.buf.push_bytes(data)
+}
+
+/// Writes a `u64` in little-endian wire format (8 bytes).
+pub fn WireWriter.write_u64_le(mut w: WireWriter, n: u64) {
+    w.buf.push_u64_le(n)
+}
+
+/// Writes a signed `i64` in two's-complement little-endian wire format (8 bytes).
+pub fn WireWriter.write_i64_le(mut w: WireWriter, n: i64) {
+    for k in 0..8 {
+        let shift: i64 = (k * 8).to_i64()
+        w.buf.push_byte(((n >> shift) & 0xff).to_u8())
+    }
+}
+
+/// Writes zero bytes to align `len` up to the next multiple of 8.
+pub fn WireWriter.write_padding(mut w: WireWriter, len: u64) {
+    let rem = len % 8
+    if rem != 0 {
+        let pad = 8 - rem
+        for _ in 0..pad {
+            w.buf.push_byte(0)
+        }
+    }
+}
+
+/// Writes a length-prefixed, 8-byte zero-padded byte slice.
+pub fn WireWriter.write_bytes_framed(mut w: WireWriter, data: [u8]) {
+    w.write_u64_le(data.len())
+    w.write_bytes(data)
+    w.write_padding(data.len())
+}
+
+/// Writes a length-prefixed, 8-byte zero-padded UTF-8 string.
+pub fn WireWriter.write_str(mut w: WireWriter, s: str) {
+    let bytes: [u8] = s
+    w.write_bytes_framed(bytes)
+}
+
+/// Writes a count-prefixed sequence of framed strings.
+pub fn WireWriter.write_strings(mut w: WireWriter, items: [str]) {
+    w.write_u64_le(items.len())
+    for item in items {
+        w.write_str(item)
+    }
+}
+
+/// Writes a Nix wire `Error` frame (`"Error"`, level, `"Error"`, msg, 0, trace count, traces).
+pub fn WireWriter.write_error(mut w: WireWriter, level: u64, msg: str, traces: [str]) {
+    w.write_str("Error")
+    w.write_u64_le(level)
+    w.write_str("Error")
+    w.write_str(msg)
+    w.write_u64_le(0)
+    w.write_u64_le(traces.len())
+    for hint in traces {
+        w.write_u64_le(0)
+        w.write_str(hint)
+    }
+}
+
+/// Returns the number of bytes written so far.
+pub fn WireWriter.len(w: WireWriter) -> u64 {
+    w.buf.len()
+}
+
+/// Copies written bytes into a `Vec<u8>`.
+pub fn WireWriter.to_vec(w: WireWriter) -> Vec<u8> {
+    let view = w.buf.view_of()
+    let out = Vec.with_capacity<u8>(view.len())
+    for i in 0..view.len() {
+        out.push(view[i])
+    }
+    out
+}
+
+/// Consumes `w` and returns its backing `Vec<u8>` without copying.
+pub fn WireWriter.into_vec(move w: WireWriter) -> Vec<u8> {
+    std.bytes.Bytes.into_vec(move w.buf)
+}
+
+/// In-memory Nix wire reader (ports `StringSource` + `readNum` + `readPadding` + `readString` + `readError`).
+pub struct WireReader {
+    priv data: Vec<u8>
+    priv pos: u64
+}
+
+/// Creates a `WireReader` owning a copy of `data`.
+pub fn reader_from_slice(data: [u8]) -> WireReader {
+    let copy = Vec.with_capacity<u8>(data.len())
+    for i in 0..data.len() {
+        copy.push(data[i])
+    }
+    WireReader { data: copy, pos: 0 }
+}
+
+/// Creates a `WireReader` taking ownership of `data`.
+pub fn reader(move data: Vec<u8>) -> WireReader {
+    WireReader { data: data, pos: 0 }
+}
+
+/// Returns the current byte offset.
+pub fn WireReader.pos(r: WireReader) -> u64 {
+    r.pos
+}
+
+/// Returns the number of unread bytes remaining.
+pub fn WireReader.remaining(r: WireReader) -> u64 {
+    r.data.len() - r.pos
+}
+
+/// Resets the read cursor to byte 0 (ports `StringSource::restart`).
+pub fn WireReader.restart(mut r: WireReader) {
+    r.pos = 0
+}
+
+/// Skips exactly `len` bytes, failing with `UnexpectedEof` if insufficient bytes remain.
+pub fn WireReader.skip(mut r: WireReader, len: u64) fails { SerialiseError } {
+    let rem = r.remaining()
+    if len > rem {
+        r.pos = r.data.len()
+        fail SerialiseError.UnexpectedEof
+    }
+    r.pos = r.pos + len
+}
+
+/// Reads exactly `len` bytes into a new `Vec<u8>`.
+pub fn WireReader.read_exact(mut r: WireReader, len: u64) -> Vec<u8> fails { SerialiseError } {
+    if len > r.remaining() {
+        fail SerialiseError.UnexpectedEof
+    }
+    let out = Vec.with_capacity<u8>(len)
+    for i in 0..len {
+        out.push(r.data[r.pos + i])
+    }
+    r.pos = r.pos + len
+    out
+}
+
+/// Reads an 8-byte little-endian `u64`.
+pub fn WireReader.read_u64_le(mut r: WireReader) -> u64 fails { SerialiseError } {
+    if r.remaining() < 8 {
+        fail SerialiseError.UnexpectedEof
+    }
+    let p = r.pos
+    let n: u64 = 0
+    for k in 0..8 {
+        let byte = r.data[p + k].to_u64()
+        let shift = (k * 8).to_u8()
+        n = n | (byte << shift)
+    }
+    r.pos = p + 8
+    n
+}
+
+/// Reads a `u64` LE integer and verifies `n <= max` (ports `readNum<T>`).
+pub fn WireReader.read_num_max(mut r: WireReader, max: u64) -> u64 fails { SerialiseError } {
+    let n = r.read_u64_le()?
+    if n > max {
+        fail SerialiseError.IntegerTooLarge { value: n, max: max }
+    }
+    n
+}
+
+/// Reads a `u32` (ports `readInt`).
+pub fn WireReader.read_u32(mut r: WireReader) -> u32 fails { SerialiseError } {
+    let n = r.read_num_max(U32_MAX)?
+    n.to_u32()
+}
+
+/// Reads a boolean from a `u64` LE word (`0` = false, non-zero = true).
+pub fn WireReader.read_bool(mut r: WireReader) -> bool fails { SerialiseError } {
+    r.read_u64_le()? != 0
+}
+
+/// Reads and verifies 8-byte zero padding after `len` bytes.
+pub fn WireReader.read_padding(mut r: WireReader, len: u64) fails { SerialiseError } {
+    let rem = len % 8
+    if rem == 0 {
+        return
+    }
+    let pad = 8 - rem
+    if pad > r.remaining() {
+        fail SerialiseError.UnexpectedEof
+    }
+    let non_zero = false
+    for i in 0..pad {
+        if r.data[r.pos + i] != 0 {
+            non_zero = true
+        }
+    }
+    r.pos = r.pos + pad
+    if non_zero {
+        fail SerialiseError.NonZeroPadding
+    }
+}
+
+/// Reads a length-prefixed, 8-byte padded byte string without trusting `len` for pre-allocation.
+pub fn WireReader.read_bytes_framed(mut r: WireReader, max: u64) -> Vec<u8> fails { SerialiseError } {
+    let len = r.read_u64_le()?
+    if len > max {
+        fail SerialiseError.StringTooLong { len: len, max: max }
+    }
+    // Never allocate `len` up-front if the source doesn't actually contain `len` bytes.
+    if len > r.remaining() {
+        fail SerialiseError.UnexpectedEof
+    }
+    let bytes = r.read_exact(len)?
+    r.read_padding(len)?
+    bytes
+}
+
+/// Reads a length-prefixed, 8-byte padded UTF-8 string up to `max` bytes.
+pub fn WireReader.read_string_max(mut r: WireReader, max: u64) -> str fails { SerialiseError } {
+    let bytes = r.read_bytes_framed(max)?
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    out.push_bytes(bytes.view_of())
+    out.into_str_lossy()
+}
+
+/// Reads a length-prefixed, 8-byte padded string (`readString`).
+pub fn WireReader.read_string(mut r: WireReader) -> str fails { SerialiseError } {
+    r.read_string_max(nix_util.checked_arithmetic.U64_MAX)?
+}
+
+/// Reads a count-prefixed sequence of strings (`readStrings`).
+pub fn WireReader.read_strings(mut r: WireReader) -> Vec<str> fails { SerialiseError } {
+    let count = r.read_u64_le()?
+    if count > r.remaining() / 8 {
+        fail SerialiseError.UnexpectedEof
+    }
+    let out = Vec.with_capacity<str>(count)
+    for _ in 0..count {
+        out.push(r.read_string()?)
+    }
+    out
+}
+
+/// Reads a Nix wire `Error` frame (`readError`), clamping verbosity level to `LVL_VOMIT` (7).
+pub fn WireReader.read_error(mut r: WireReader) -> WireError fails { SerialiseError } {
+    let kind = r.read_string()?
+    if kind != "Error" {
+        fail SerialiseError.UnexpectedErrorType { got: kind }
+    }
+    let raw_level = r.read_u32()?.to_u64()
+    let level = if raw_level > LVL_VOMIT { LVL_VOMIT } else { raw_level }
+    let _ = r.read_string()? // legacy removed error name
+    let msg = r.read_string()?
+    let have_pos = r.read_u64_le()?
+    if have_pos != 0 {
+        fail SerialiseError.UnsupportedErrorPos
+    }
+    let nr_traces = r.read_u64_le()?
+    if nr_traces > r.remaining() / 16 {
+        fail SerialiseError.UnexpectedEof
+    }
+    let traces = Vec.with_capacity<str>(nr_traces)
+    for _ in 0..nr_traces {
+        let trace_pos = r.read_u64_le()?
+        if trace_pos != 0 {
+            fail SerialiseError.UnsupportedErrorPos
+        }
+        traces.push(r.read_string()?)
+    }
+    WireError { level: level, message: msg, traces: traces }
+}
+
+/// Writes raw chunks using Nix's `FramedSink` framing (`u64` LE chunk length + bytes, `0` terminator).
+pub struct FramedWriter {
+    priv inner: WireWriter
+    priv finished: bool
+}
+
+/// Creates a new `FramedWriter`.
+pub fn framed_writer() -> FramedWriter {
+    FramedWriter { inner: writer(), finished: false }
+}
+
+/// Writes a non-empty chunk frame (`u64` LE length + bytes).
+pub fn FramedWriter.write_chunk(mut fw: FramedWriter, data: [u8]) {
+    if fw.finished || data.len() == 0 {
+        return
+    }
+    fw.inner.write_u64_le(data.len())
+    fw.inner.write_bytes(data)
+}
+
+/// Appends the terminating zero-length frame and returns the framed bytes.
+pub fn FramedWriter.finish(move fw: FramedWriter) -> Vec<u8> {
+    if !fw.finished {
+        fw.inner.write_u64_le(0)
+        fw.finished = true
+    }
+    fw.inner.into_vec()
+}
+
+/// Decodes a `FramedSink`-framed byte stream (ports `FramedSource`).
+pub fn decode_framed(data: [u8]) -> Vec<u8> fails { SerialiseError } {
+    let r = reader_from_slice(data)
+    let out = std.bytes.Bytes.new()
+    while true {
+        let len = r.read_u64_le()?
+        if len == 0 {
+            break
+        }
+        let chunk = r.read_exact(len)?
+        out.push_bytes(chunk.view_of())
+    }
+    std.bytes.Bytes.into_vec(move out)
+}

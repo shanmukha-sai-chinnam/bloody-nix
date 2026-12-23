@@ -1,0 +1,99 @@
+namespace nix_util.json_utils_tests
+
+// Port of tests from `src/libutil-tests/json-utils.cc`.
+
+test "json_utils value_at, optional_value_at, and get_nullable" {
+    let doc = std.json.Value.parse("{\"hello\":{\"world\":\"\"},\"empty\":null,\"n\":0,\"neg\":-1,\"flag\":false}")?
+    let inner = nix_util.json_utils.value_at(doc, "hello")?
+    assert nix_util.json_utils.get_string(nix_util.json_utils.value_at(inner, "world")?)? == ""
+
+    assert nix_util.json_utils.optional_value_at(doc, "missing")?.is_none()
+    assert nix_util.json_utils.optional_value_at(doc, "flag")?.is_some()
+
+    let null_val = nix_util.json_utils.value_at(doc, "empty")?
+    assert nix_util.json_utils.get_nullable(null_val).is_none()
+    assert nix_util.json_utils.get_nullable(inner).is_some()
+
+    let missing_ok = try {
+        let _ = nix_util.json_utils.value_at(doc, "nope")?
+        false
+    } catch {
+        nix_util.json_utils.JsonError.MissingKey { key } => key == "nope"
+        nix_util.json_utils.JsonError.TypeMismatch { .. } => false
+        nix_util.json_utils.JsonError.OutOfRange { .. } => false
+    }
+    assert missing_ok
+}
+
+test "json_utils typed getters and mismatch errors" {
+    let doc = std.json.Value.parse("{\"obj\":{},\"arr\":[\"a\",\"b\",\"a\"],\"map\":{\"k\":\"v\"},\"imap\":{\"x\":1,\"y\":2},\"s\":\"hi\",\"u\":42,\"neg\":-7,\"i8_big\":128,\"i8_low\":-129,\"flt\":1.5,\"b\":true}")?
+
+    let _ = nix_util.json_utils.get_object(nix_util.json_utils.value_at(doc, "obj")?)?
+    assert nix_util.json_utils.get_array(nix_util.json_utils.value_at(doc, "arr")?)?.len() == 3
+    assert nix_util.json_utils.get_string(nix_util.json_utils.value_at(doc, "s")?)? == "hi"
+    assert nix_util.json_utils.get_unsigned(nix_util.json_utils.value_at(doc, "u")?)? == 42
+    assert nix_util.json_utils.get_signed(nix_util.json_utils.value_at(doc, "neg")?)? == -7
+    assert nix_util.json_utils.get_i8(nix_util.json_utils.value_at(doc, "neg")?)? == -7
+    assert nix_util.json_utils.get_i16(nix_util.json_utils.value_at(doc, "u")?)? == 42
+    assert nix_util.json_utils.get_i32(nix_util.json_utils.value_at(doc, "neg")?)? == -7
+    assert nix_util.json_utils.get_bool(nix_util.json_utils.value_at(doc, "b")?)? == true
+
+    let i8_ov = try {
+        let _ = nix_util.json_utils.get_i8(nix_util.json_utils.value_at(doc, "i8_big")?)?
+        false
+    } catch {
+        nix_util.json_utils.JsonError.OutOfRange { bits, .. } => bits == 8
+        nix_util.json_utils.JsonError.MissingKey { .. } => false
+        nix_util.json_utils.JsonError.TypeMismatch { .. } => false
+    }
+    assert i8_ov
+
+    let i8_uv = try {
+        let _ = nix_util.json_utils.get_i8(nix_util.json_utils.value_at(doc, "i8_low")?)?
+        false
+    } catch {
+        nix_util.json_utils.JsonError.OutOfRange { bits, .. } => bits == 8
+        nix_util.json_utils.JsonError.MissingKey { .. } => false
+        nix_util.json_utils.JsonError.TypeMismatch { .. } => false
+    }
+    assert i8_uv
+
+    let imap = nix_util.json_utils.get_map<u64, nix_util.json_utils.JsonError>(nix_util.json_utils.value_at(doc, "imap")?) {
+        (v: std.json.Value) -> u64 => nix_util.json_utils.get_unsigned(v)?
+    }?
+    assert imap.lookup("x") == .Some(1)
+    assert imap.lookup("y") == .Some(2)
+
+    let list = nix_util.json_utils.get_string_list(nix_util.json_utils.value_at(doc, "arr")?)?
+    assert list.len() == 3
+    assert list[1] == "b"
+
+    let set = nix_util.json_utils.get_string_set(nix_util.json_utils.value_at(doc, "arr")?)?
+    assert set.len() == 2
+    assert set.contains("a")
+    assert set.contains("b")
+
+    let mp = nix_util.json_utils.get_string_map(nix_util.json_utils.value_at(doc, "map")?)?
+    assert mp.len() == 1
+    assert mp.lookup("k") == .Some("v")
+
+    let neg_as_u64 = try {
+        let _ = nix_util.json_utils.get_unsigned(nix_util.json_utils.value_at(doc, "neg")?)?
+        false
+    } catch {
+        nix_util.json_utils.JsonError.TypeMismatch { got, .. } => got == "signed integral number"
+        nix_util.json_utils.JsonError.MissingKey { .. } => false
+        nix_util.json_utils.JsonError.OutOfRange { .. } => false
+    }
+    assert neg_as_u64
+
+    let flt_as_u64 = try {
+        let _ = nix_util.json_utils.get_unsigned(nix_util.json_utils.value_at(doc, "flt")?)?
+        false
+    } catch {
+        nix_util.json_utils.JsonError.TypeMismatch { got, .. } => got == "floating point number"
+        nix_util.json_utils.JsonError.MissingKey { .. } => false
+        nix_util.json_utils.JsonError.OutOfRange { .. } => false
+    }
+    assert flt_as_u64
+}

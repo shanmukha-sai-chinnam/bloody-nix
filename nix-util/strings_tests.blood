@@ -1,0 +1,144 @@
+namespace nix_util.strings_tests
+
+// Port of tests from `src/libutil-tests/strings.cc`.
+
+test "concat_sep and drop_empty_init_then_concat_sep" {
+    let empty: Vec<str> = []
+    assert nix_util.strings.concat_sep(",", empty.view_of()) == ""
+    assert nix_util.strings.drop_empty_init_then_concat_sep(",", empty.view_of()) == ""
+
+    let one: Vec<str> = ["this"]
+    assert nix_util.strings.concat_sep(",", one.view_of()) == "this"
+
+    let two_empty: Vec<str> = ["", ""]
+    assert nix_util.strings.concat_sep(",", two_empty.view_of()) == ","
+    assert nix_util.strings.drop_empty_init_then_concat_sep(",", two_empty.view_of()) == ""
+
+    let three_empty: Vec<str> = ["", "", ""]
+    assert nix_util.strings.concat_sep(",", three_empty.view_of()) == ",,"
+
+    let words: Vec<str> = ["this", "is", "great"]
+    assert nix_util.strings.concat_sep(",", words.view_of()) == "this,is,great"
+    assert nix_util.strings.concat_sep("", words.view_of()) == "thisisgreat"
+    assert nix_util.strings.drop_empty_init_then_concat_sep(",", words.view_of()) == "this,is,great"
+
+    let trailing_empty: Vec<str> = ["this", ""]
+    assert nix_util.strings.drop_empty_init_then_concat_sep(",", trailing_empty.view_of()) == "this,"
+}
+
+test "tokenize and split match upstream cases" {
+    let ws = " \t\n\r"
+    assert nix_util.strings.tokenize("", ws).len() == 0
+    assert nix_util.strings.tokenize(" ", ws).len() == 0
+    assert nix_util.strings.tokenize(" \n", ws).len() == 0
+
+    let tok = nix_util.strings.tokenize("foo \t\n\r bar \t\n\r baz", ws)
+    assert tok.len() == 3
+    assert tok[0] == "foo"
+    assert tok[1] == "bar"
+    assert tok[2] == "baz"
+
+    let tok_ws = nix_util.strings.tokenize_ws("a\t\n b\r c")
+    assert tok_ws.len() == 3
+    assert nix_util.strings.concat_map_sep(", ", tok_ws.view_of()) { (s: str) -> str => "[${s}]" } == "[a], [b], [c]"
+
+    let tok_custom = nix_util.strings.tokenize(",foo,,baz,", ",")
+    assert tok_custom.len() == 2
+    assert tok_custom[0] == "foo"
+    assert tok_custom[1] == "baz"
+
+    let sp_empty = nix_util.strings.split("", ws)
+    assert sp_empty.len() == 1
+    assert sp_empty[0] == ""
+
+    let sp_one = nix_util.strings.split(" ", ws)
+    assert sp_one.len() == 2
+    assert sp_one[0] == ""
+    assert sp_one[1] == ""
+
+    let sp_comma = nix_util.strings.split(",foo,,baz,", ",")
+    assert sp_comma.len() == 5
+    assert sp_comma[0] == ""
+    assert sp_comma[1] == "foo"
+    assert sp_comma[2] == ""
+    assert sp_comma[3] == "baz"
+    assert sp_comma[4] == ""
+
+    // concat_sep(sep, split(s, sep)) == s for single-char separator
+    let sample = "/a/b//c/"
+    assert nix_util.strings.concat_sep("/", nix_util.strings.split(sample, "/").view_of()) == sample
+}
+
+test "shell_split handles quotes, escapes, and errors" {
+    assert nix_util.strings.shell_split("")?.len() == 0
+
+    let r1 = nix_util.strings.shell_split("\"foo bar'\" 'baz\"'")?
+    assert r1.len() == 2
+    assert r1[0] == "foo bar'"
+    assert r1[1] == "baz\""
+
+    let r2 = nix_util.strings.shell_split("foo '' bar baz \"\"")?
+    assert r2.len() == 5
+    assert r2[1] == ""
+    assert r2[4] == ""
+
+    let r3 = nix_util.strings.shell_split("'foo\\\"bar'")?
+    assert r3.len() == 1
+    assert r3[0] == "foo\\\"bar"
+
+    let r4 = nix_util.strings.shell_split("\"foo\\\"bar\"")?
+    assert r4.len() == 1
+    assert r4[0] == "foo\"bar"
+
+    let r5 = nix_util.strings.shell_split("foo\\ bar baz qux\\ quux")?
+    assert r5.len() == 3
+    assert r5[0] == "foo bar"
+    assert r5[2] == "qux quux"
+
+    // Non-special escape inside double quotes keeps backslash.
+    let r6 = nix_util.strings.shell_split("\"\\n\"")?
+    assert r6.len() == 1
+    assert r6[0] == "\\n"
+
+    let bad_single = try {
+        let _ = nix_util.strings.shell_split("foo'bar")?
+        false
+    } catch {
+        nix_util.strings.StringError.UnterminatedSingleQuote => true
+        nix_util.strings.StringError.UnterminatedDoubleQuote => false
+        nix_util.strings.StringError.NullByte { .. } => false
+    }
+    assert bad_single
+
+    let bad_double = try {
+        let _ = nix_util.strings.shell_split("foo\"bar\\\"")?
+        false
+    } catch {
+        nix_util.strings.StringError.UnterminatedDoubleQuote => true
+        nix_util.strings.StringError.UnterminatedSingleQuote => false
+        nix_util.strings.StringError.NullByte { .. } => false
+    }
+    assert bad_double
+}
+
+test "optional_bracket and require_no_nul" {
+    assert nix_util.strings.optional_bracket(" (", "", ")") == ""
+    assert nix_util.strings.optional_bracket(" (", "foo", ")") == " (foo)"
+    assert nix_util.strings.optional_bracket("", "foo", "") == "foo"
+    assert nix_util.strings.optional_bracket("prefix", "content", "") == "prefixcontent"
+    assert nix_util.strings.optional_bracket("", "content", "suffix") == "contentsuffix"
+    assert nix_util.strings.optional_bracket_opt(" (", .Some("bar"), ")") == " (bar)"
+    assert nix_util.strings.optional_bracket_opt(" (", .Some(""), ")") == ""
+    assert nix_util.strings.optional_bracket_opt(" (", .None, ")") == ""
+
+    assert nix_util.strings.require_no_nul("hello")? == "hello"
+    let nul_err = try {
+        let _ = nix_util.strings.require_no_nul("hi\0there")?
+        false
+    } catch {
+        nix_util.strings.StringError.NullByte { at } => at == 2
+        nix_util.strings.StringError.UnterminatedSingleQuote => false
+        nix_util.strings.StringError.UnterminatedDoubleQuote => false
+    }
+    assert nul_err
+}

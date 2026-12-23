@@ -1,0 +1,72 @@
+namespace nix_util.xml_writer_tests
+
+// Port of tests from `src/libutil-tests/xml-writer.cc`.
+
+test "xml_writer empty, open/close, and indentation" {
+    let empty = nix_util.xml_writer.new(false)
+    assert empty.finish() == "<?xml version='1.0' encoding='utf-8'?>\n"
+
+    let no_attrs: Vec<nix_util.xml_writer.XmlAttr> = []
+    let w1 = nix_util.xml_writer.new(false)
+    w1.open_element("foobar", no_attrs.view_of())?
+    assert w1.finish() == "<?xml version='1.0' encoding='utf-8'?>\n<foobar></foobar>"
+
+    let foo_bar: Vec<nix_util.xml_writer.XmlAttr> = [nix_util.xml_writer.XmlAttr { key: "foo", value: "bar" }]
+    let w2 = nix_util.xml_writer.new(true)
+    w2.open_element("foobar", foo_bar.view_of())?
+    assert w2.finish() == "<?xml version='1.0' encoding='utf-8'?>\n<foobar foo=\"bar\">\n</foobar>\n"
+
+    let w3 = nix_util.xml_writer.new(false)
+    w3.write_empty_element("foobar", no_attrs.view_of())?
+    assert w3.finish() == "<?xml version='1.0' encoding='utf-8'?>\n<foobar />"
+
+    let w4 = nix_util.xml_writer.new(false)
+    w4.write_empty_element("foobar", foo_bar.view_of())?
+    assert w4.finish() == "<?xml version='1.0' encoding='utf-8'?>\n<foobar foo=\"bar\" />"
+}
+
+test "xml_writer escapes attribute values and rejects invalid states" {
+    let esc_attrs: Vec<nix_util.xml_writer.XmlAttr> = [
+        nix_util.xml_writer.XmlAttr { key: "k", value: "\"<>&\n" }
+    ]
+    let w = nix_util.xml_writer.new(false)
+    w.open_element("e", esc_attrs.view_of())?
+    assert w.finish() == "<?xml version='1.0' encoding='utf-8'?>\n<e k=\"&quot;&lt;&gt;&amp;&#xA;\"></e>"
+
+    // Matches upstream quirk: attribute keys are not escaped, only values.
+    let key_attrs: Vec<nix_util.xml_writer.XmlAttr> = [
+        nix_util.xml_writer.XmlAttr { key: "<key>", value: "<value>" }
+    ]
+    let wk = nix_util.xml_writer.new(false)
+    wk.open_element("foobar", key_attrs.view_of())?
+    assert wk.finish() == "<?xml version='1.0' encoding='utf-8'?>\n<foobar <key>=\"&lt;value&gt;\"></foobar>"
+
+    // Nested elements with indentation and auto-close on finish.
+    let no_a: Vec<nix_util.xml_writer.XmlAttr> = []
+    let wn = nix_util.xml_writer.new(true)
+    wn.open_element("outer", no_a.view_of())?
+    wn.write_empty_element("inner", no_a.view_of())?
+    assert wn.finish() == "<?xml version='1.0' encoding='utf-8'?>\n<outer>\n  <inner />\n</outer>\n"
+
+    let closed_w = nix_util.xml_writer.new(false)
+    let no_attrs: Vec<nix_util.xml_writer.XmlAttr> = []
+    closed_w.open_element("a", no_attrs.view_of())?
+    closed_w.close_element()?
+    let after_close = try {
+        closed_w.open_element("b", no_attrs.view_of())?
+        false
+    } catch {
+        nix_util.xml_writer.XmlError.AlreadyClosed => true
+        nix_util.xml_writer.XmlError.NoOpenElement => false
+    }
+    assert after_close
+
+    let empty_pop = try {
+        closed_w.close_element()?
+        false
+    } catch {
+        nix_util.xml_writer.XmlError.NoOpenElement => true
+        nix_util.xml_writer.XmlError.AlreadyClosed => false
+    }
+    assert empty_pop
+}

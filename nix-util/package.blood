@@ -1,0 +1,4 @@
+Package {
+    name: "nix_util"
+    version: "0.1.0"
+}

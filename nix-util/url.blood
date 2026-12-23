@@ -1,0 +1,1075 @@
+namespace nix_util.url
+
+// Port of `nix::ParsedURL`, `Authority`, `VerbatimURL`, `parseURL`, `parseURLRelative`,
+// `fixGitURL`, `percentEncode`/`Decode`, `decodeQuery`/`encodeQuery`, `parseUrlScheme`,
+// `isValidSchemeName`, `pathToUrlPath`, and `urlPathToPath` from `src/libutil/url.cc`
+// and `src/libutil/include/nix/util/url.hh`.
+// Deferred/C++-only: `operator<<`, Boost.URL error message text, Windows drive-letter
+// path conversion (`_WIN32`), and warning log emission on dubious queries / relative SCP paths.
+
+priv const HEX_UPPER: [u8; 16] = [
+    '0', '1', '2', '3', '4', '5', '6', '7',
+    '8', '9', 'A', 'B', 'C', 'D', 'E', 'F',
+]
+
+priv const ALLOWED_IN_QUERY: str = ":@/?"
+priv const ALLOWED_IN_PATH: str = ":@"
+
+/// Specific reason a URL failed validation or parsing.
+@derive(Eq, Show)
+pub enum BadUrlKind {
+    NoScheme
+    InvalidScheme { scheme: str }
+    InvalidAuthority { raw: str }
+    InvalidPort { raw: str }
+    UnexpectedFileAuthority { authority: str }
+    InvalidPercentEncoding { raw: str }
+    InvalidIpv6 { host: str }
+    EmptyScpPath
+    InvalidPathComponent { component: str }
+    PathInvariant
+}
+
+/// Error returned on malformed URLs (ports `nix::BadURL`).
+@derive(Eq, Show)
+pub struct BadURL {
+    kind: BadUrlKind
+}
+
+/// RFC 3986 host classification.
+@derive(Copy, Eq, Hash, Show)
+pub enum HostType {
+    Name
+    IPv4
+    IPv6
+    IPvFuture
+}
+
+/// Parsed URL authority (user, optional password, host, optional port).
+@derive(Eq, Show)
+pub struct Authority {
+    host_type: HostType
+    host: str
+    user: Option<str>
+    password: Option<str>
+    port: Option<u16>
+}
+
+/// Parsed RFC 3986 URL (all fields percent-decoded except query/path separation).
+@derive(Eq, Show)
+pub struct ParsedURL {
+    scheme: str
+    authority: Option<Authority>
+    path: Vec<str>
+    query: std.Map<str, str>
+    fragment: str
+}
+
+/// Split representation of `application+transport` URL schemes.
+@derive(Eq, Show)
+pub struct ParsedUrlScheme {
+    application: Option<str>
+    transport: str
+}
+
+/// Either a verbatim URL string or an already-parsed URL (ports `nix::VerbatimURL`).
+@derive(Eq, Show)
+pub enum VerbatimURL {
+    Raw { url: str }
+    Parsed { url: ParsedURL }
+}
+
+priv fn contains_byte(bytes: [u8], ch: u8) -> bool {
+    for i in 0..bytes.len() {
+        if bytes[i] == ch {
+            return true
+        }
+    }
+    false
+}
+
+priv fn find_byte(bytes: [u8], from: u64, ch: u8) -> Option<u64> {
+    for i in from..bytes.len() {
+        if bytes[i] == ch {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn find_str(hay: [u8], needle: [u8]) -> Option<u64> {
+    let nlen = needle.len()
+    if nlen == 0 {
+        return .Some(0)
+    }
+    if nlen > hay.len() {
+        return .None
+    }
+    let limit = hay.len() - nlen
+    for i in 0..=limit {
+        let matched = for j in 0..nlen {
+            if hay[i + j] != needle[j] {
+                break false
+            }
+        } else {
+            true
+        }
+        if matched {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn is_hex(c: u8) -> bool {
+    (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+priv fn hex_val(c: u8) -> u8 {
+    if c >= '0' && c <= '9' { return c - '0' }
+    if c >= 'a' && c <= 'f' { return 10 + (c - 'a') }
+    10 + (c - 'A')
+}
+
+priv fn is_unreserved(c: u8) -> bool {
+    (c >= 'A' && c <= 'Z')
+        || (c >= 'a' && c <= 'z')
+        || (c >= '0' && c <= '9')
+        || c == '-'
+        || c == '.'
+        || c == '_'
+        || c == '~'
+}
+
+/// Percent-encodes every byte in `s` except RFC 3986 unreserved bytes and bytes in `keep`.
+pub fn percent_encode(s: str, keep: str) -> str {
+    let sb: [u8] = s
+    let kb: [u8] = keep
+    let out = std.bytes.Bytes.with_capacity(sb.len())
+    for i in 0..sb.len() {
+        let c = sb[i]
+        if is_unreserved(c) || contains_byte(kb, c) {
+            out.push_byte(c)
+        } else {
+            out.push_byte('%')
+            out.push_byte(HEX_UPPER[(c >> 4).to_u64()])
+            out.push_byte(HEX_UPPER[(c & 0x0f).to_u64()])
+        }
+    }
+    out.into_str_lossy()
+}
+
+/// Percent-decodes `input`, failing with `InvalidPercentEncoding` on incomplete or non-hex `%`.
+pub fn percent_decode(input: str) -> str fails { BadURL } {
+    let sb: [u8] = input
+    let n = sb.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0
+    while i < n {
+        let c = sb[i]
+        if c == '%' {
+            if 2 >= n - i || !is_hex(sb[i + 1]) || !is_hex(sb[i + 2]) {
+                fail BadURL { kind: .InvalidPercentEncoding { raw: input.clone() } }
+            }
+            let b = (hex_val(sb[i + 1]) << 4) | hex_val(sb[i + 2])
+            out.push_byte(b)
+            i = i + 3
+        } else {
+            out.push_byte(c)
+            i = i + 1
+        }
+    }
+    out.into_str_lossy()
+}
+
+priv fn percent_encode_chars(s: str, chars: str) -> str {
+    let sb: [u8] = s
+    let cb: [u8] = chars
+    let out = std.bytes.Bytes.with_capacity(sb.len())
+    for i in 0..sb.len() {
+        let c = sb[i]
+        if contains_byte(cb, c) {
+            out.push_byte('%')
+            out.push_byte(HEX_UPPER[(c >> 4).to_u64()])
+            out.push_byte(HEX_UPPER[(c & 0x0f).to_u64()])
+        } else {
+            out.push_byte(c)
+        }
+    }
+    out.into_str_lossy()
+}
+
+/// Checks whether `s` is a valid RFC 3986 scheme name (`[a-z][a-z0-9+.-]*`).
+pub fn is_valid_scheme_name(s: str) -> bool {
+    let sb: [u8] = s
+    if sb.len() == 0 {
+        return false
+    }
+    let first = sb[0]
+    if !(first >= 'a' && first <= 'z') {
+        return false
+    }
+    for i in 1..sb.len() {
+        let c = sb[i]
+        let ok = (c >= 'a' && c <= 'z')
+            || (c >= '0' && c <= '9')
+            || c == '+'
+            || c == '.'
+            || c == '-'
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+/// Splits a scheme of form `(application+)?transport` (`parseUrlScheme`).
+pub fn parse_url_scheme(scheme: str) -> ParsedUrlScheme {
+    let sb: [u8] = scheme
+    if find_byte(sb, 0, '+') is .Some(idx) {
+        return ParsedUrlScheme {
+            application: .Some(scheme[0..idx].clone()),
+            transport: scheme[(idx + 1)..sb.len()].clone(),
+        }
+    }
+    ParsedUrlScheme { application: .None, transport: scheme.clone() }
+}
+
+priv fn is_ipv4(s: str) -> bool {
+    let parts = nix_util.strings.split(s, ".")
+    if parts.len() != 4 {
+        return false
+    }
+    for part in parts {
+        let pb: [u8] = part
+        if pb.len() == 0 || pb.len() > 3 {
+            return false
+        }
+        if pb.len() > 1 && pb[0] == '0' {
+            return false
+        }
+        let val: u64 = 0
+        for i in 0..pb.len() {
+            let c = pb[i]
+            if c < '0' || c > '9' {
+                return false
+            }
+            val = val * 10 + (c - '0').to_u64()
+        }
+        if val > 255 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn is_valid_ipv6_addr(s: str) -> bool {
+    let sb: [u8] = s
+    if sb.len() == 0 {
+        return false
+    }
+    // Strip optional zone id (%zone)
+    let addr = if find_byte(sb, 0, '%') is .Some(z) {
+        if z == 0 || z + 1 >= sb.len() {
+            return false
+        }
+        s[0..z].clone()
+    } else {
+        s.clone()
+    }
+    let ab: [u8] = addr
+    let has_dc = find_str(ab, "::").is_some()
+    let groups: u64 = 0
+    if has_dc {
+        let dc_pos = find_str(ab, "::") ?? 0
+        // Reject more than one '::'
+        let tail = addr[(dc_pos + 2)..ab.len()].clone()
+        let tb: [u8] = tail
+        if find_str(tb, "::").is_some() {
+            return false
+        }
+        let left = addr[0..dc_pos].clone()
+        let sides: Vec<str> = [left, tail]
+        for side in sides {
+            if side.len() == 0 {
+                continue
+            }
+            let parts = nix_util.strings.split(side, ":")
+            for idx in 0..parts.len() {
+                let pt = parts[idx]
+                if pt.len() == 0 {
+                    return false
+                }
+                if idx + 1 == parts.len() && pt.contains(".") && is_ipv4(pt) {
+                    groups = groups + 2
+                    continue
+                }
+                let ptb: [u8] = pt
+                if ptb.len() > 4 {
+                    return false
+                }
+                for k in 0..ptb.len() {
+                    if !is_hex(ptb[k]) {
+                        return false
+                    }
+                }
+                groups = groups + 1
+            }
+        }
+        return groups < 8
+    }
+
+    let parts = nix_util.strings.split(addr, ":")
+    for idx in 0..parts.len() {
+        let pt = parts[idx]
+        if pt.len() == 0 {
+            return false
+        }
+        if idx + 1 == parts.len() && pt.contains(".") && is_ipv4(pt) {
+            groups = groups + 2
+            continue
+        }
+        let ptb: [u8] = pt
+        if ptb.len() > 4 {
+            return false
+        }
+        for k in 0..ptb.len() {
+            if !is_hex(ptb[k]) {
+                return false
+            }
+        }
+        groups = groups + 1
+    }
+    groups == 8
+}
+
+priv fn is_ipvfuture(s: str) -> bool {
+    let sb: [u8] = s
+    if sb.len() < 4 || (sb[0] != 'v' && sb[0] != 'V') {
+        return false
+    }
+    let dot_opt = find_byte(sb, 1, '.')
+    let .Some(dot) = dot_opt else {
+        return false
+    }
+    if dot <= 1 || dot + 1 >= sb.len() {
+        return false
+    }
+    for i in 1..dot {
+        if !is_hex(sb[i]) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn parse_port(s: str) -> Option<u16> fails { BadURL } {
+    if s.len() == 0 {
+        return .None
+    }
+    let sb: [u8] = s
+    let val: u64 = 0
+    for i in 0..sb.len() {
+        let c = sb[i]
+        if c < '0' || c > '9' {
+            fail BadURL { kind: .InvalidPort { raw: s.clone() } }
+        }
+        val = val * 10 + (c - '0').to_u64()
+        if val > 65535 {
+            fail BadURL { kind: .InvalidPort { raw: s.clone() } }
+        }
+    }
+    if val == 0 {
+        fail BadURL { kind: .InvalidPort { raw: s.clone() } }
+    }
+    .Some(val.to_u16())
+}
+
+/// Parses an RFC 3986 authority component (`[user[:password]@]host[:port]`).
+pub fn parse_authority(encoded: str) -> Authority fails { BadURL } {
+    let eb: [u8] = encoded
+    let user: Option<str> = .None
+    let password: Option<str> = .None
+
+    let host_port = if find_byte(eb, 0, '@') is .Some(at) {
+        let ui = encoded[0..at].clone()
+        let uib: [u8] = ui
+        if find_byte(uib, 0, ':') is .Some(colon) {
+            user = .Some(percent_decode(ui[0..colon].clone())?)
+            password = .Some(percent_decode(ui[(colon + 1)..uib.len()].clone())?)
+        } else {
+            user = .Some(percent_decode(ui)?)
+        }
+        encoded[(at + 1)..eb.len()].clone()
+    } else {
+        encoded.clone()
+    }
+
+    let hpb: [u8] = host_port
+    if hpb.len() > 0 && hpb[0] == '[' {
+        let .Some(close) = find_byte(hpb, 1, ']') else {
+            fail BadURL { kind: .InvalidAuthority { raw: encoded.clone() } }
+        }
+        let inner_raw = host_port[1..close].clone()
+        let inner_decoded = percent_decode(inner_raw)?
+        let host_type: HostType = if is_ipvfuture(inner_decoded) {
+            .IPvFuture
+        } else if is_valid_ipv6_addr(inner_decoded) {
+            .IPv6
+        } else {
+            fail BadURL { kind: .InvalidIpv6 { host: inner_decoded } }
+        }
+        let rest = host_port[(close + 1)..hpb.len()].clone()
+        let port: Option<u16> = if rest.len() == 0 {
+            .None
+        } else if rest.starts_with(":") {
+            parse_port(rest[1..rest.len()].clone())?
+        } else {
+            fail BadURL { kind: .InvalidAuthority { raw: encoded.clone() } }
+        }
+        return Authority {
+            host_type: host_type,
+            host: inner_decoded,
+            user: user,
+            password: password,
+            port: port,
+        }
+    }
+
+    let host_raw = host_port.clone()
+    let port: Option<u16> = .None
+    if find_byte(hpb, 0, ':') is .Some(colon) {
+        host_raw = host_port[0..colon].clone()
+        port = parse_port(host_port[(colon + 1)..hpb.len()].clone())?
+    }
+    let hb: [u8] = host_raw
+    if contains_byte(hb, '[') || contains_byte(hb, ']') {
+        fail BadURL { kind: .InvalidAuthority { raw: encoded.clone() } }
+    }
+    let host_dec = percent_decode(host_raw)?
+    let host_type: HostType = if is_ipv4(host_dec) { .IPv4 } else { .Name }
+
+    Authority {
+        host_type: host_type,
+        host: host_dec,
+        user: user,
+        password: password,
+        port: port,
+    }
+}
+
+/// Formats an `Authority` back to RFC 3986 form.
+pub fn Authority.to_str(a: Authority) -> str {
+    let out = std.bytes.Bytes.new()
+    if a.user is .Some(u) {
+        out.push_str(percent_encode(u, ""))
+        if a.password is .Some(pw) {
+            out.push_byte(':')
+            out.push_str(percent_encode(pw, ""))
+        }
+        out.push_byte('@')
+    }
+    match a.host_type {
+        .Name => out.push_str(percent_encode(a.host, ""))
+        .IPv4 => out.push_str(a.host)
+        .IPv6 => {
+            out.push_byte('[')
+            out.push_str(percent_encode(a.host, ":"))
+            out.push_byte(']')
+        }
+        .IPvFuture => {
+            out.push_byte('[')
+            out.push_str(percent_encode(a.host, ":"))
+            out.push_byte(']')
+        }
+    }
+    if a.port is .Some(p) {
+        out.push_byte(':')
+        out.push_u64(p.to_u64())
+    }
+    out.into_str_lossy()
+}
+
+/// Creates an empty default `Authority` (`host = ""`, `HostType.Name`).
+pub fn empty_authority() -> Authority {
+    Authority {
+        host_type: .Name,
+        host: "",
+        user: .None,
+        password: .None,
+        port: .None,
+    }
+}
+
+/// Joins URL path segments with `/` without percent-encoding.
+pub fn render_url_path_no_pct_encoding(url_path: [str]) -> str {
+    nix_util.strings.concat_sep("/", url_path)
+}
+
+/// Percent-encodes each path segment (keeping `:@`) and joins with `/`.
+pub fn encode_url_path(url_path: [str]) -> str {
+    let encoded = Vec.with_capacity<str>(url_path.len())
+    for seg in url_path {
+        encoded.push(percent_encode(seg, ALLOWED_IN_PATH))
+    }
+    nix_util.strings.concat_sep("/", encoded.view_of())
+}
+
+/// Decodes a URL query string into a map (entries without `=` are ignored, matching Nix).
+pub fn decode_query(query: str, lenient: bool) -> std.Map<str, str> fails { BadURL } {
+    let fixed = if lenient {
+        percent_encode_chars(query, " \"")
+    } else {
+        query.clone()
+    }
+    let result = Map.new<str, str>()
+    if fixed.len() == 0 {
+        return result
+    }
+    let pairs = nix_util.strings.split(fixed, "&")
+    for pair in pairs {
+        if pair.len() == 0 {
+            continue
+        }
+        let pb: [u8] = pair
+        if find_byte(pb, 0, '=') is .Some(eq) {
+            let k = percent_decode(pair[0..eq].clone())?
+            let v = percent_decode(pair[(eq + 1)..pb.len()].clone())?
+            // Match C++ `std::map::emplace`: keep the first value for duplicate keys.
+            if !result.contains(k) {
+                result.insert(k, v)
+            }
+        }
+    }
+    result
+}
+
+/// Encodes a query parameter map into `k=v&...` form (keeping `:@/?`).
+pub fn encode_query(query: std.Map<str, str>) -> str {
+    let keys = query.keys_view()
+    let out = std.bytes.Bytes.new()
+    for i in 0..keys.len() {
+        if i > 0 {
+            out.push_byte('&')
+        }
+        let k = keys[i]
+        let v = query.lookup(k) ?? ""
+        out.push_str(percent_encode(k, ALLOWED_IN_QUERY))
+        out.push_byte('=')
+        out.push_str(percent_encode(v, ALLOWED_IN_QUERY))
+    }
+    out.into_str_lossy()
+}
+
+priv fn validate_strict_chars(s: str, raw_url: str) fails { BadURL } {
+    let sb: [u8] = s
+    for i in 0..sb.len() {
+        let c = sb[i]
+        if c == ' ' || c == '"' || c == '^' || c < 0x20 || c == 0x7f {
+            fail BadURL { kind: .InvalidAuthority { raw: raw_url.clone() } }
+        }
+    }
+}
+
+/// Parses an RFC 3986 URL string (`parseURL`).
+/// When `lenient` is true, allows unescaped spaces/`"` in queries and spaces/`"`/`^` in fragments.
+pub fn parse_url(raw: str, lenient: bool) -> ParsedURL fails { BadURL } {
+    if raw.len() == 0 {
+        fail BadURL { kind: .NoScheme }
+    }
+    let rb: [u8] = raw
+    let colon_opt = find_byte(rb, 0, ':')
+    let .Some(colon) = colon_opt else {
+        fail BadURL { kind: .NoScheme }
+    }
+    let scheme = raw[0..colon].clone()
+    if !is_valid_scheme_name(scheme) {
+        fail BadURL { kind: .InvalidScheme { scheme: scheme } }
+    }
+
+    let after_scheme = raw[(colon + 1)..rb.len()].clone()
+    let asb: [u8] = after_scheme
+
+    // Split fragment first
+    let without_frag = after_scheme.clone()
+    let raw_frag = ""
+    if find_byte(asb, 0, '#') is .Some(hash) {
+        without_frag = after_scheme[0..hash].clone()
+        raw_frag = after_scheme[(hash + 1)..asb.len()].clone()
+    }
+    if !lenient {
+        validate_strict_chars(raw_frag, raw)?
+    }
+    let frag_fixed = if lenient { percent_encode_chars(raw_frag, " \"^") } else { raw_frag }
+    let fragment = percent_decode(frag_fixed)?
+
+    // Split query
+    let wfb: [u8] = without_frag
+    let auth_and_path = without_frag.clone()
+    let raw_query = ""
+    if find_byte(wfb, 0, '?') is .Some(qmark) {
+        auth_and_path = without_frag[0..qmark].clone()
+        raw_query = without_frag[(qmark + 1)..wfb.len()].clone()
+    }
+    if !lenient {
+        validate_strict_chars(raw_query, raw)?
+    }
+    let query = decode_query(raw_query, lenient)?
+
+    // Parse optional authority (`//`) and path
+    let authority: Option<Authority> = .None
+    let encoded_path = auth_and_path.clone()
+    if auth_and_path.starts_with("//") {
+        let rest = auth_and_path[2..auth_and_path.len()].clone()
+        let restb: [u8] = rest
+        let slash_opt = find_byte(restb, 0, '/')
+        if slash_opt is .Some(slash) {
+            let auth_raw = rest[0..slash].clone()
+            authority = .Some(parse_authority(auth_raw)?)
+            encoded_path = rest[slash..restb.len()].clone()
+        } else {
+            authority = .Some(parse_authority(rest)?)
+            encoded_path = ""
+        }
+    }
+
+    let transport_is_file = parse_url_scheme(scheme).transport == "file"
+    if authority is .Some(auth) {
+        if auth.host.len() > 0 && transport_is_file {
+            fail BadURL { kind: .UnexpectedFileAuthority { authority: auth.to_str() } }
+        }
+    }
+    if transport_is_file && encoded_path.len() == 0 {
+        encoded_path = "/"
+    }
+
+    let raw_segs = nix_util.strings.split(encoded_path, "/")
+    let path = Vec.with_capacity<str>(raw_segs.len())
+    for seg in raw_segs {
+        path.push(percent_decode(seg)?)
+    }
+
+    ParsedURL {
+        scheme: scheme,
+        authority: authority,
+        path: path,
+        query: query,
+        fragment: fragment,
+    }
+}
+
+/// Renders the path component of a `ParsedURL`, optionally percent-encoding segments.
+pub fn ParsedURL.render_path(u: ParsedURL, encode: bool) -> str {
+    if encode {
+        return encode_url_path(u.path.view_of())
+    }
+    render_url_path_no_pct_encoding(u.path.view_of())
+}
+
+/// Returns path segments, optionally skipping empty ones (`ParsedURL::pathSegments`).
+pub fn ParsedURL.path_segments(u: ParsedURL, skip_empty: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    for seg in u.path {
+        if skip_empty && seg.len() == 0 {
+            continue
+        }
+        out.push(seg.clone())
+    }
+    out
+}
+
+/// Renders authority + encoded path without the `//` marker (`renderAuthorityAndPath`).
+pub fn ParsedURL.render_authority_and_path(u: ParsedURL) -> str fails { BadURL } {
+    let out = std.bytes.Bytes.new()
+    if u.authority is .Some(auth) {
+        if u.path.len() > 0 && u.path[0].len() != 0 {
+            fail BadURL { kind: .PathInvariant }
+        }
+        out.push_str(auth.to_str())
+    } else if u.path.len() >= 3 && u.path[0].len() == 0 && u.path[1].len() == 0 {
+        fail BadURL { kind: .PathInvariant }
+    }
+    out.push_str(encode_url_path(u.path.view_of()))
+    out.into_str_lossy()
+}
+
+/// Formats a `ParsedURL` back to RFC 3986 string form.
+pub fn ParsedURL.to_str(u: ParsedURL) -> str fails { BadURL } {
+    let out = std.bytes.Bytes.new()
+    out.push_str(u.scheme)
+    out.push_byte(':')
+    if u.authority.is_some() {
+        out.push_str("//")
+    }
+    out.push_str(u.render_authority_and_path()?)
+    if u.query.len() > 0 {
+        out.push_byte('?')
+        out.push_str(encode_query(u.query))
+    }
+    if u.fragment.len() > 0 {
+        out.push_byte('#')
+        out.push_str(percent_encode(u.fragment, ""))
+    }
+    out.into_str_lossy()
+}
+
+/// Canonicalises `.` and `..` path segments using `nix_util.canon_path`.
+pub fn ParsedURL.canonicalise(u: ParsedURL) -> ParsedURL fails { BadURL } {
+    let rendered = u.render_path(false)
+    let cp = nix_util.canon_path.parse(rendered) catch {
+        nix_util.canon_path.BadCanonPath { .. } => { fail BadURL { kind: .PathInvariant } }
+    }
+    ParsedURL {
+        scheme: u.scheme.clone(),
+        authority: u.authority.clone(),
+        path: nix_util.strings.split(cp.abs(), "/"),
+        query: u.query.clone(),
+        fragment: u.fragment.clone(),
+    }
+}
+
+priv fn remove_dot_segments(encoded_path: str) -> str {
+    let input = encoded_path.clone()
+    let out: Vec<str> = []
+    while input.len() > 0 {
+        if input.starts_with("../") {
+            input = input[3..input.len()].clone()
+        } else if input.starts_with("./") {
+            input = input[2..input.len()].clone()
+        } else if input.starts_with("/./") {
+            input = input[2..input.len()].clone()
+        } else if input == "/." {
+            input = "/"
+        } else if input.starts_with("/../") {
+            input = input[3..input.len()].clone()
+            if out.len() > 0 {
+                let _: str = out.pop() catch { NotFound => { continue } }
+            }
+        } else if input == "/.." {
+            input = "/"
+            if out.len() > 0 {
+                let _: str = out.pop() catch { NotFound => { continue } }
+            }
+        } else if input == "." || input == ".." {
+            input = ""
+        } else {
+            let ib: [u8] = input
+            let start: u64 = if ib[0] == '/' { 1 } else { 0 }
+            let end = find_byte(ib, start, '/') ?? ib.len()
+            out.push(input[0..end].clone())
+            input = input[end..ib.len()].clone()
+        }
+    }
+    let buf = std.bytes.Bytes.new()
+    for seg in out {
+        buf.push_str(seg)
+    }
+    buf.into_str_lossy()
+}
+
+/// Resolves a possibly-relative URL reference against `base` (RFC 3986 section 5).
+pub fn parse_url_relative(rel: str, base: ParsedURL) -> ParsedURL fails { BadURL } {
+    let rb: [u8] = rel
+    // If `rel` starts with a valid scheme followed by `:`, treat as absolute URL.
+    if find_byte(rb, 0, ':') is .Some(c) {
+        let maybe_scheme = rel[0..c].clone()
+        let before_colon: [u8] = maybe_scheme
+        let is_before_delim = !contains_byte(before_colon, '/')
+            && !contains_byte(before_colon, '?')
+            && !contains_byte(before_colon, '#')
+        if is_before_delim && is_valid_scheme_name(maybe_scheme) {
+            return parse_url(rel, false)?
+        }
+    }
+
+    if rel.starts_with("//") {
+        let combined = "${base.scheme}:${rel}"
+        return parse_url(combined, false)?
+    }
+
+    // Split fragment & query from `rel`
+    let r_without_frag = rel.clone()
+    let r_frag = ""
+    let has_frag = false
+    if find_byte(rb, 0, '#') is .Some(h) {
+        r_without_frag = rel[0..h].clone()
+        r_frag = rel[(h + 1)..rb.len()].clone()
+        has_frag = true
+    }
+
+    let rwb: [u8] = r_without_frag
+    let r_path = r_without_frag.clone()
+    let r_query = ""
+    let has_query = false
+    if find_byte(rwb, 0, '?') is .Some(q) {
+        r_path = r_without_frag[0..q].clone()
+        r_query = r_without_frag[(q + 1)..rwb.len()].clone()
+        has_query = true
+    }
+
+    let base_encoded_path = encode_url_path(base.path.view_of())
+    let resolved_path: str = if r_path.len() == 0 {
+        base_encoded_path
+    } else if r_path.starts_with("/") {
+        remove_dot_segments(r_path)
+    } else {
+        let merged = if base.authority.is_some() && base_encoded_path.len() == 0 {
+            "/${r_path}"
+        } else {
+            let bpb: [u8] = base_encoded_path
+            let last_slash: Option<u64> = .None
+            let i = bpb.len()
+            while i > 0 {
+                i = i - 1
+                if bpb[i] == '/' {
+                    last_slash = .Some(i)
+                    break
+                }
+            }
+            if last_slash is .Some(ls) {
+                "${base_encoded_path[0..(ls + 1)]}${r_path}"
+            } else {
+                r_path
+            }
+        }
+        remove_dot_segments(merged)
+    }
+
+    let query = if r_path.len() == 0 && !has_query {
+        base.query.clone()
+    } else if has_query {
+        decode_query(r_query, false)?
+    } else {
+        Map.new<str, str>()
+    }
+
+    let fragment = if has_frag {
+        percent_decode(r_frag)?
+    } else {
+        ""
+    }
+
+    let raw_segs = nix_util.strings.split(resolved_path, "/")
+    let path = Vec.with_capacity<str>(raw_segs.len())
+    for seg in raw_segs {
+        path.push(percent_decode(seg)?)
+    }
+
+    ParsedURL {
+        scheme: base.scheme.clone(),
+        authority: base.authority.clone(),
+        path: path,
+        query: query,
+        fragment: fragment,
+    }
+}
+
+priv fn is_git_scheme(s: str) -> bool {
+    let base: [str; 7] = ["ssh", "http", "https", "file", "ftp", "ftps", "git"]
+    for i in 0..7 {
+        if s == base[i] || s == "git+${base[i]}" {
+            return true
+        }
+    }
+    false
+}
+
+priv fn try_parse_scp_style(url: str) -> Option<ParsedURL> fails { BadURL } {
+    let ub: [u8] = url
+    if find_str(ub, "://").is_some() {
+        return .None
+    }
+    let .Some(first_colon) = find_byte(ub, 0, ':') else {
+        return .None
+    }
+    let scheme_or_host = url[0..first_colon].clone()
+    let sohb: [u8] = scheme_or_host
+    if contains_byte(sohb, '/') {
+        return .None
+    }
+    if is_git_scheme(scheme_or_host) {
+        return .None
+    }
+
+    let bracket_start: Option<u64> = if find_str(ub, "@[") is .Some(at_b) {
+        .Some(at_b + 1)
+    } else if url.starts_with("[") {
+        .Some(0)
+    } else {
+        .None
+    }
+
+    if bracket_start is .Some(bs) {
+        if find_byte(ub, bs + 1, ']') is .Some(close_b) {
+            if close_b + 1 < ub.len() && ub[close_b + 1] == ':' {
+                scheme_or_host = url[0..(close_b + 1)].clone()
+            } else {
+                return .None
+            }
+        }
+    }
+
+    let path_view = url[(scheme_or_host.len() + 1)..ub.len()].clone()
+    let shb: [u8] = scheme_or_host
+    let user: Option<str> = .None
+    let host_part = scheme_or_host.clone()
+    if find_byte(shb, 0, '@') is .Some(at) {
+        user = .Some(scheme_or_host[0..at].clone())
+        host_part = scheme_or_host[(at + 1)..shb.len()].clone()
+    }
+
+    let authority: Authority = if host_part.starts_with("[") && host_part.ends_with("]") {
+        let inner = host_part[1..(host_part.len() - 1)].clone()
+        if !is_valid_ipv6_addr(inner) {
+            fail BadURL { kind: .InvalidIpv6 { host: inner } }
+        }
+        Authority { host_type: .IPv6, host: inner, user: user, password: .None, port: .None }
+    } else if is_ipv4(host_part) {
+        Authority { host_type: .IPv4, host: host_part, user: user, password: .None, port: .None }
+    } else {
+        Authority { host_type: .Name, host: host_part, user: user, password: .None, port: .None }
+    }
+
+    if path_view.len() == 0 {
+        fail BadURL { kind: .EmptyScpPath }
+    }
+
+    let path = nix_util.strings.split(path_view, "/")
+    if path.len() > 0 && path[0].len() != 0 {
+        let abs_path = Vec.with_capacity<str>(path.len() + 1)
+        abs_path.push("")
+        for seg in path {
+            abs_path.push(seg.clone())
+        }
+        path = abs_path
+    }
+
+    .Some(ParsedURL {
+        scheme: "ssh",
+        authority: .Some(authority),
+        path: path,
+        query: Map.new<str, str>(),
+        fragment: "",
+    })
+}
+
+/// Converts a Unix filesystem path into URL path segments (`pathToUrlPath`).
+pub fn path_to_url_path(path: str) -> Vec<str> {
+    if path.len() == 0 {
+        return []
+    }
+    nix_util.strings.split(path, "/")
+}
+
+/// Converts URL path segments back into a Unix filesystem path (`urlPathToPath`).
+pub fn url_path_to_path(url_path: [str]) -> str fails { BadURL } {
+    for comp in url_path {
+        let cb: [u8] = comp
+        if contains_byte(cb, '/') || contains_byte(cb, 0) {
+            fail BadURL { kind: .InvalidPathComponent { component: comp.clone() } }
+        }
+    }
+    if url_path.len() == 0 {
+        return ""
+    }
+    let out = std.bytes.Bytes.new()
+    let start: u64 = 0
+    if url_path[0].len() == 0 {
+        out.push_byte('/')
+        start = 1
+    }
+    let first = true
+    for i in start..url_path.len() {
+        if url_path[i].len() == 0 {
+            continue
+        }
+        if !first {
+            out.push_byte('/')
+        }
+        out.push_str(url_path[i])
+        first = false
+    }
+    out.into_str_lossy()
+}
+
+/// Normalizes git URLs (absolute paths → `file://`, SCP-style → `ssh://`, drops `git+`).
+pub fn fix_git_url(url: str) -> ParsedURL fails { BadURL } {
+    if url.starts_with("/") {
+        return ParsedURL {
+            scheme: "file",
+            authority: .Some(empty_authority()),
+            path: path_to_url_path(url),
+            query: Map.new<str, str>(),
+            fragment: "",
+        }
+    }
+    if try_parse_scp_style(url)? is .Some(scp) {
+        return scp
+    }
+    let parsed = parse_url(url, false)?
+    let sc = parse_url_scheme(parsed.scheme)
+    if sc.application == .Some("git") {
+        parsed.scheme = sc.transport
+    }
+    parsed
+}
+
+/// Returns the string representation of a `VerbatimURL`.
+pub fn VerbatimURL.to_str(v: VerbatimURL) -> str fails { BadURL } {
+    match v {
+        .Raw { url } => url.clone()
+        .Parsed { url } => url.to_str()?
+    }
+}
+
+/// Returns the parsed form of a `VerbatimURL`.
+pub fn VerbatimURL.parsed(v: VerbatimURL) -> ParsedURL fails { BadURL } {
+    match v {
+        .Raw { url } => parse_url(url, false)?
+        .Parsed { url } => url.clone()
+    }
+}
+
+/// Returns the scheme name of a `VerbatimURL`.
+pub fn VerbatimURL.scheme(v: VerbatimURL) -> str fails { BadURL } {
+    match v {
+        .Parsed { url } => url.scheme.clone()
+        .Raw { url } => {
+            let ub: [u8] = url
+            let .Some(colon) = find_byte(ub, 0, ':') else {
+                fail BadURL { kind: .NoScheme }
+            }
+            url[0..colon].clone()
+        }
+    }
+}
+
+/// Returns the last non-empty path segment, falling back to basename on unparsable URLs.
+pub fn VerbatimURL.last_path_segment(v: VerbatimURL) -> Option<str> {
+    let parsed_opt: Option<ParsedURL> = try {
+        .Some(v.parsed()?)
+    } catch {
+        BadURL { .. } => .None
+    }
+    if parsed_opt is .Some(p) {
+        let segs = p.path_segments(true)
+        if segs.len() == 0 {
+            return .None
+        }
+        return .Some(segs[segs.len() - 1].clone())
+    }
+    let raw = match v {
+        .Raw { url } => url.clone()
+        .Parsed { .. } => ""
+    }
+    let rb: [u8] = raw
+    let i = rb.len()
+    while i > 0 {
+        i = i - 1
+        if rb[i] == '/' {
+            let name = raw[(i + 1)..rb.len()].clone()
+            return if name.len() == 0 { .None } else { .Some(name) }
+        }
+    }
+    if raw.len() == 0 { .None } else { .Some(raw) }
+}

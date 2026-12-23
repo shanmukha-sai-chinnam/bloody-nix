@@ -1,0 +1,72 @@
+namespace nix_util.suggestions_tests
+
+// Port of tests from `src/libutil-tests/suggestions.cc`.
+
+test "levenshtein_distance matches upstream cases symmetrically" {
+    let cases: Vec<(str, str, u64)> = [
+        ("foo", "foo", 0),
+        ("foo", "", 3),
+        ("", "", 0),
+        ("foo", "fo", 1),
+        ("foo", "oo", 1),
+        ("foo", "fao", 1),
+        ("foo", "abc", 3),
+    ]
+    for (s1, s2, dist) in cases {
+        assert nix_util.suggestions.levenshtein_distance(s1, s2) == dist
+        assert nix_util.suggestions.levenshtein_distance(s2, s1) == dist
+    }
+}
+
+test "suggestions best_matches, trim, merge, and deduplication" {
+    let candidates: Vec<str> = ["foooo", "bar", "fo", "gao", "fo"]
+    let suggs = nix_util.suggestions.best_matches(candidates.view_of(), "foo")
+    // Duplicate "fo" is deduplicated.
+    assert suggs.len() == 4
+
+    let only_one = suggs.trim(1, 2)
+    assert only_one.len() == 1
+    assert only_one.format_plain() == "fo"
+
+    let closest = suggs.trim(999, 2)
+    assert closest.len() == 3
+    // "foooo" and "gao" both have distance 2; lexicographic tie-break puts "foooo" first.
+    assert closest.format_plain() == "one of fo, foooo or gao"
+
+    let extra_cands: Vec<str> = ["fo", "baz"]
+    let extra = nix_util.suggestions.best_matches(extra_cands.view_of(), "foo")
+    let merged = only_one.merge(extra)
+    assert merged.len() == 2
+    assert merged.format_plain() == "one of fo or baz"
+
+    let extended = only_one.clone()
+    extended.extend(extra)
+    assert extended == merged
+
+    let trimmed_def = suggs.trim_default()
+    assert trimmed_def.len() == 3
+
+    assert suggs.trim(0, 2).is_empty()
+    assert suggs.trim(5, 0).is_empty()
+    assert suggs.trim(5, 1).len() == 1
+
+    let empty_cands: Vec<str> = []
+    let no_matches = nix_util.suggestions.best_matches(empty_cands.view_of(), "foo")
+    assert no_matches.is_empty()
+    assert no_matches.format_plain() == ""
+
+    let ok_val: nix_util.suggestions.OrSuggestions<u64> = .Value { value: 42 }
+    assert ok_val.is_ok()
+    assert ok_val.get_suggestions().is_empty()
+
+    let bad_val: nix_util.suggestions.OrSuggestions<u64> = .Failed { suggestions: merged.clone() }
+    assert !bad_val.is_ok()
+    assert bad_val.get_suggestions() == merged
+
+    let bad_empty: nix_util.suggestions.OrSuggestions<u64> = nix_util.suggestions.or_failed_empty<u64>()
+    assert !bad_empty.is_ok()
+    assert bad_empty.get_suggestions().is_empty()
+
+    assert nix_util.suggestions.empty().is_empty()
+    assert nix_util.suggestions.empty().format_plain() == ""
+}

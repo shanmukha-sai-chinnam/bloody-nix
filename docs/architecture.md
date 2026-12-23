@@ -1,0 +1,77 @@
+# Architecture
+
+## Layout
+
+```text
+bnix/
+├── workspace.blood
+├── README.md
+├── .github/workflows/ci.yml
+├── scripts/check.sh
+├── docs/
+│   ├── assets/bnix-logo.svg
+│   ├── architecture.md
+│   ├── benchmarks.md
+│   └── roadmap.md
+└── nix-util/
+    ├── package.blood
+    ├── lib.blood
+    ├── base16.blood
+    ├── base64.blood
+    ├── base_nix32.blood
+    ├── canon_path.blood
+    ├── checked_arithmetic.blood
+    ├── compression_algo.blood
+    ├── english.blood
+    ├── experimental_features.blood
+    ├── filename.blood
+    ├── hilite.blood
+    ├── json_utils.blood
+    ├── pos_table.blood
+    ├── position.blood
+    ├── serialise.blood
+    ├── strings.blood
+    ├── suggestions.blood
+    ├── table.blood
+    ├── url.blood
+    ├── xml_writer.blood
+    └── *_tests.blood
+```
+
+## Conventions
+
+- One upstream unit maps to one snake_case `.blood` module with a sibling `*_tests.blood`.
+- Every module cites its upstream `src/libutil/` source in a header comment.
+- Malformed input returns typed Blood errors (`FormatError`, `BadCanonPath`) instead of throwing exceptions or hitting `assert`.
+- Unit tests port assertions from `src/libutil-tests/` and cross-check hash encodings against `nix hash convert`.
+
+## Intentional Differences from C++
+
+| Module | C++ Behavior | Blood Behavior |
+|---|---|---|
+| `base16.decode` | `assert`s even length | Fails with `FormatErrorKind.OddLength` |
+| `base_nix32.encoded_len(0)` | `size_t` underflow on `0 * 8 - 1` | Returns `0` |
+| `base_nix32.encode` / `decode` | Unchecked `8 - j` shift when `j == 0` | Guards `j == 0` to prevent `u8` shift-by-8 trap |
+| `canon_path.pop` / `remove_prefix` | `assert` on root / non-prefix | Fails with `BadCanonPathKind.IsRoot` / `.NotWithin` |
+| `canon_path.parse` / `parse_from` | Checks NUL bytes after canonicalizing | Checks NUL bytes first; reports exact byte index `at` |
+| `canon_path` `canon_bytes` | Erases from `std::string` buffer | Tracks `(start, end)` slice stack (`O(1)` pop, single output alloc) |
+| `suggestions.format_plain` | Wraps in ANSI codes + `filterANSIEscapes` | Plain text until `terminal` / `ansicolor` are ported |
+| `table.format_table` | `assert`s uniform row widths | Fails with `TableError.RaggedRow` |
+| `hilite.hilite_matches` | Takes `boost::smatch` regex matches | Takes byte `Span { start, len }` ranges |
+| `xml_writer.XmlWriter` | `assert`s open/unclosed state | Fails with `XmlError.AlreadyClosed` / `.NoOpenElement` |
+| `position.Origin.File` | Reads via `SourcePath::readFile()` | Carries optional inline content until FS accessors exist |
+| `pos_table.PosTable` | Uses `Sync<...>` mutex + `LRUCache`; empty origins collide on `emplace` | Single-threaded `Map<u64, Vec<u64>>`; empty origins advance offset by 1 with overflow guards |
+| `strings` | `StringViewHash`, `basic*` container templates | Omitted (C++-only) |
+| `json_utils` | `ptrToOwned`, rvalue `= delete`, `adl_serializer<optional>` | Omitted (`std.Json` handles `Option<T>`) |
+| `filename` | `FilenameView`, `""_filename`, `fromStringAsserting` | Omitted (`str` borrows natively; `parse` returns `BadFilename`) |
+| `xml_writer` | `XMLOpenElement` RAII guard | Omitted (use `defer` in Blood) |
+| `checked_arithmetic` | `Checked<T>` template wrapper | Free functions for `i64` / `u64` |
+| `experimental_features` | `operator<<`, `json_avoids_null` specialization | Omitted (C++-only; use `show_feature`); concise descriptions |
+| `serialise` | `FdSink`/`FdSource`/`Buffered*`/`Tee*`/`SizedSource`/`LengthSource`/`Lambda*`/`ChainSource`/`EnsureRead`/`sourceToSink`/`sinkToSource` | Deferred (OS FDs / Boost.Coroutine2); wire framing + `FramedWriter`/`decode_framed` ported |
+| `url` | Boost.URL error text, `operator<<`, Windows drive-letter paths, warning logs | Typed `BadUrlKind`; Unix paths; pure RFC 3986 parser + `fix_git_url` + `parse_url_relative` |
+
+## Toolchain Notes
+
+- Verified with Blood `0.0.19 (#5e13f0cd)` on NixOS-WSL (`nix 2.35.6`, `clang 21.1.8`, `glibc 2.44`, `binutils 2.46`).
+- Run tests with `blood test --engine vm` or `blood test --engine native --release` (avoid default `--engine native --dev` until `ld.bfd` TLS mismatch is resolved or `lld` is used).
+- Verify before finishing any change: `blood check && blood lint && blood test --engine vm && blood test --engine native --release`.

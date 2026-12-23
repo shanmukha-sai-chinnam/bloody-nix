@@ -1,0 +1,101 @@
+namespace nix_util.base_nix32
+
+// Port of `nix::BaseNix32` from `src/libutil/base-nix-32.hh` and `src/libutil/base-nix-32.cc`.
+// Omitted characters: E, O, U, T (and all uppercase letters).
+
+/// Nix's 32-character alphabet (omits e, o, u, t).
+priv const CHARACTERS: [u8; 32] = [
+    '0', '1', '2', '3', '4', '5', '6', '7',
+    '8', '9', 'a', 'b', 'c', 'd', 'f', 'g',
+    'h', 'i', 'j', 'k', 'l', 'm', 'n', 'p',
+    'q', 'r', 's', 'v', 'w', 'x', 'y', 'z',
+]
+
+/// Looks up the 5-bit value of a Nix Base32 byte, returning `.None` if invalid.
+pub fn lookup_reverse(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { return .Some(c - '0') }
+    if c >= 'a' && c <= 'd' { return .Some(10 + (c - 'a')) }
+    if c >= 'f' && c <= 'n' { return .Some(14 + (c - 'f')) }
+    if c >= 'p' && c <= 's' { return .Some(23 + (c - 'p')) }
+    if c >= 'v' && c <= 'z' { return .Some(27 + (c - 'v')) }
+    .None
+}
+
+/// Returns the length of a Nix Base32 string encoding `original_len` bytes.
+/// Returns `0` for empty input (avoiding the C++ `size_t` underflow on `0 * 8 - 1`).
+pub fn encoded_len(original_len: u64) -> u64 {
+    if original_len == 0 {
+        return 0
+    }
+    (original_len * 8 - 1) / 5 + 1
+}
+
+/// Encodes raw bytes using Nix's reversed LSB-first Base32 format.
+pub fn encode(bs: [u8]) -> str {
+    if bs.len() == 0 {
+        return ""
+    }
+    let out_len = encoded_len(bs.len())
+    let out = std.bytes.Bytes.with_capacity(out_len)
+    let last = bs.len() - 1
+
+    loop (n: u64 = out_len) {
+        if n == 0 {
+            break
+        }
+        let idx = n - 1
+        let b = idx * 5
+        let i = b / 8
+        let j = b % 8
+        let lo = bs[i] >> j.to_u8()
+        // Guard `j == 0` so we never shift a `u8` by 8 (UB in C++, trap in Blood).
+        let hi: u8 = if j == 0 || i >= last {
+            0
+        } else {
+            bs[i + 1] << (8 - j).to_u8()
+        }
+        let digit = ((lo | hi) & 0x1f).to_u64()
+        out.push_byte(CHARACTERS[digit])
+        continue(idx)
+    }
+
+    // Every pushed byte is in CHARACTERS (pure ASCII).
+    out.into_str_lossy()
+}
+
+/// Decodes a Nix Base32 string into raw bytes.
+pub fn decode(s: str) -> Vec<u8> fails { nix_util.FormatError } {
+    let s_len = s.len()
+    let cap = (s_len * 5 + 7) / 8
+    let res = Vec.with_capacity<u8>(cap)
+
+    for n in 0..s_len {
+        let pos = s_len - n - 1
+        let c = s.byte(pos)
+        let .Some(digit) = lookup_reverse(c) else {
+            fail nix_util.FormatError { at: pos, kind: .InvalidChar { ch: c } }
+        }
+
+        let b = n * 5
+        let i = b / 8
+        let j = b % 8
+
+        if res.len() <= i {
+            res.resize_u8(i + 1, 0)
+        }
+        res[i] = res[i] | (digit << j.to_u8())
+
+        // Guard `j == 0` so we never shift a `u8` by 8 (trap in Blood).
+        if j > 0 {
+            let carry = digit >> (8 - j).to_u8()
+            if carry != 0 {
+                if res.len() <= i + 1 {
+                    res.resize_u8(i + 2, 0)
+                }
+                res[i + 1] = res[i + 1] | carry
+            }
+        }
+    }
+
+    res
+}

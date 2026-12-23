@@ -1,0 +1,45 @@
+namespace nix_util.pos_table_tests
+
+test "pos_table resolves line and column across multiple origins" {
+    let t = nix_util.pos_table.new()
+    let s1 = "ab\ncd\r\nef"
+    let s2 = "one\ntwo"
+    let o1 = t.add_origin(.String { source: s1.clone() }, s1.len())
+    let o2 = t.add_origin(.File { path: "/tmp/demo.nix", content: .Some(s2.clone()) }, s2.len())
+
+    // Empty PosIdx
+    let empty = t.lookup(nix_util.pos_table.no_pos())
+    assert empty.line == 0 && empty.column == 0
+
+    // Out-of-bounds offset returns no_pos()
+    assert nix_util.pos_table.add(o1, s1.len() + 1) == nix_util.pos_table.no_pos()
+
+    // 'a' -> 1:1, 'c' -> 2:1, 'e' -> 3:1
+    let p_a = t.lookup(nix_util.pos_table.add(o1, 0))
+    assert p_a.line == 1 && p_a.column == 1
+    let p_c = t.lookup(nix_util.pos_table.add(o1, 3))
+    assert p_c.line == 2 && p_c.column == 1
+    let p_e = t.lookup(nix_util.pos_table.add(o1, 7))
+    assert p_e.line == 3 && p_e.column == 1
+    assert p_e.format(true) == "«string»:3:1"
+
+    // Second origin: 't' in "two" is at offset 4 -> 2:1
+    let idx_t = nix_util.pos_table.add(o2, 4)
+    let p_t = t.lookup(idx_t)
+    assert p_t.line == 2 && p_t.column == 1
+    assert p_t.format(true) == "/tmp/demo.nix:2:1"
+    assert t.origin_of(idx_t) == .File { path: "/tmp/demo.nix", content: .Some(s2.clone()) }
+
+    t.clear()
+    assert t.lookup(idx_t).line == 0
+
+    // Empty origin followed by non-empty origin must not collide on offset/line cache.
+    let e0 = t.add_origin(.String { source: "" }, 0)
+    let e1 = t.add_origin(.String { source: "hi\nthere" }, 8)
+    let p_empty = t.lookup(nix_util.pos_table.add(e0, 0))
+    assert p_empty.line == 1 && p_empty.column == 1
+    assert p_empty.origin == .String { source: "" }
+    let p_there = t.lookup(nix_util.pos_table.add(e1, 3))
+    assert p_there.line == 2 && p_there.column == 1
+    assert p_there.origin == .String { source: "hi\nthere" }
+}

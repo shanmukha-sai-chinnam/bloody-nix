@@ -1,0 +1,50 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    env:
+      BLOOD_VERSION: v0.0.19
+      BLOOD_ARCHIVE: blood-0.0.19-linux-x86_64.tar.gz
+      BLOOD_SHA256: 1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install clang
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang
+
+      - name: Cache Blood toolchain
+        id: cache-blood
+        uses: actions/cache@v4
+        with:
+          path: ~/.blood
+          key: blood-${{ runner.os }}-${{ env.BLOOD_VERSION }}-${{ env.BLOOD_SHA256 }}
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        if: steps.cache-blood.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.blood/toolchains/${BLOOD_VERSION}" "$HOME/.blood/bin"
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/${BLOOD_VERSION}/${BLOOD_ARCHIVE}" -o "/tmp/${BLOOD_ARCHIVE}"
+          echo "${BLOOD_SHA256}  /tmp/${BLOOD_ARCHIVE}" | sha256sum -c -
+          tar -xzf "/tmp/${BLOOD_ARCHIVE}" -C "$HOME/.blood/toolchains/${BLOOD_VERSION}"
+          ln -sfn "../toolchains/${BLOOD_VERSION}/blood" "$HOME/.blood/bin/blood"
+          ln -sfn "../toolchains/${BLOOD_VERSION}/blood-dev" "$HOME/.blood/bin/blood-dev"
+          rm -f "/tmp/${BLOOD_ARCHIVE}"
+
+      - name: Add Blood to PATH
+        run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Run checks and tests
+        run: ./scripts/check.sh

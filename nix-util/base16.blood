@@ -1,0 +1,58 @@
+namespace nix_util.base16
+
+// Port of `nix::base16` from `src/libutil/base-n.cc`.
+
+priv const CHARS: [u8; 16] = [
+    '0', '1', '2', '3', '4', '5', '6', '7',
+    '8', '9', 'a', 'b', 'c', 'd', 'e', 'f',
+]
+
+priv fn parse_hex_digit(c: u8, at: u64) -> u8 fails { nix_util.FormatError } {
+    if c >= '0' && c <= '9' {
+        return c - '0'
+    }
+    if c >= 'A' && c <= 'F' {
+        return c - 'A' + 10
+    }
+    if c >= 'a' && c <= 'f' {
+        return c - 'a' + 10
+    }
+    fail nix_util.FormatError { at: at, kind: .InvalidChar { ch: c } }
+}
+
+/// Returns the length of a Base16 string encoding `original_len` bytes.
+pub fn encoded_len(original_len: u64) -> u64 {
+    original_len * 2
+}
+
+/// Encodes raw bytes as lowercase hexadecimal.
+pub fn encode(bs: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(bs.len() * 2)
+    for i in 0..bs.len() {
+        let b = bs[i]
+        out.push_byte(CHARS[(b >> 4).to_u64()])
+        out.push_byte(CHARS[(b & 0x0f).to_u64()])
+    }
+    // Every pushed byte is ASCII hex, so UTF-8 validation always succeeds.
+    out.into_str_lossy()
+}
+
+/// Decodes a hexadecimal string into raw bytes.
+/// Unlike C++ `base16::decode` (which `assert`s even length), odd-length input
+/// fails cleanly with `FormatErrorKind.OddLength`.
+pub fn decode(s: str) -> Vec<u8> fails { nix_util.FormatError } {
+    let n = s.len()
+    if n % 2 != 0 {
+        fail nix_util.FormatError { at: n, kind: .OddLength }
+    }
+    let decoded_len = n / 2
+    let res = Vec.with_capacity<u8>(decoded_len)
+    for i in 0..decoded_len {
+        let hi_at = i * 2
+        let lo_at = hi_at + 1
+        let hi = parse_hex_digit(s.byte(hi_at), hi_at)?
+        let lo = parse_hex_digit(s.byte(lo_at), lo_at)?
+        res.push((hi << 4) | lo)
+    }
+    res
+}

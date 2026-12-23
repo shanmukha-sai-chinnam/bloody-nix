@@ -1,0 +1,8 @@
+namespace nix_util.english_tests
+
+test "pluralize singular and plural" {
+    assert nix_util.english.pluralize(0, "path", "paths") == "0 paths"
+    assert nix_util.english.pluralize(1, "path", "paths") == "1 path"
+    assert nix_util.english.pluralize(2, "path", "paths") == "2 paths"
+    assert nix_util.english.pluralize(42, "byte", "bytes") == "42 bytes"
+}

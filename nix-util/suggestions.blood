@@ -1,0 +1,194 @@
+namespace nix_util.suggestions
+
+// Port of `nix::levenshteinDistance`, `nix::Suggestion`, and `nix::Suggestions`
+// from `src/libutil/suggestions.cc` and `src/libutil/include/nix/util/suggestions.hh`.
+// `format_plain` omits ANSI color escapes (no terminal/ansicolor dependency yet).
+
+/// Computes the byte-level Levenshtein edit distance between `first` and `second`
+/// using the two-row iterative dynamic programming algorithm.
+pub fn levenshtein_distance(first: str, second: str) -> u64 {
+    let a: [u8] = first
+    let b: [u8] = second
+    let m = a.len()
+    let n = b.len()
+
+    let v0 = Vec.with_capacity<u64>(n + 1)
+    let v1 = Vec.with_capacity<u64>(n + 1)
+    for j in 0..=n {
+        v0.push(j)
+        v1.push(0)
+    }
+
+    for i in 0..m {
+        v1[0] = i + 1
+        for j in 0..n {
+            let deletion = v0[j + 1] + 1
+            let insertion = v1[j] + 1
+            let substitution = if a[i] == b[j] { v0[j] } else { v0[j] + 1 }
+            let best = if deletion < insertion { deletion } else { insertion }
+            v1[j + 1] = if substitution < best { substitution } else { best }
+        }
+        let tmp = v0
+        v0 = v1
+        v1 = tmp
+    }
+
+    v0[n]
+}
+
+/// A single candidate suggestion ranked by edit distance (smaller is better).
+@derive(Eq, Show)
+pub struct Suggestion {
+    distance: u64
+    suggestion: str
+}
+
+impl std.Ord for Suggestion {
+    fn cmp(a: Suggestion, b: Suggestion) -> std.Ordering {
+        if a.distance < b.distance { return .Less }
+        if a.distance > b.distance { return .Greater }
+        a.suggestion.cmp(b.suggestion)
+    }
+
+    fn unordered(v: Suggestion) -> bool {
+        let _ = v
+        false
+    }
+}
+
+/// Formats a single suggestion without ANSI escapes.
+/// (ANSI warning wrapping and `filterANSIEscapes` await `terminal`/`ansicolor`.)
+pub fn Suggestion.format_plain(s: Suggestion) -> str {
+    s.suggestion.clone()
+}
+
+/// A sorted, deduplicated set of suggestions.
+@derive(Eq, Show)
+pub struct Suggestions {
+    items: Vec<Suggestion>
+}
+
+/// Returns an empty `Suggestions` list.
+pub fn empty() -> Suggestions {
+    Suggestions { items: [] }
+}
+
+/// Computes sorted, deduplicated suggestions for `query` across `candidates`.
+pub fn best_matches(candidates: [str], query: str) -> Suggestions {
+    let raw = Vec.with_capacity<Suggestion>(candidates.len())
+    for c in candidates {
+        raw.push(Suggestion {
+            distance: levenshtein_distance(query, c),
+            suggestion: c.clone(),
+        })
+    }
+    raw.sort_by { (a: Suggestion, b: Suggestion) -> std.Ordering => a.cmp(b) }
+    let dedup = Vec.with_capacity<Suggestion>(raw.len())
+    for s in raw {
+        if dedup.len() == 0 || !(dedup[dedup.len() - 1] == s) {
+            dedup.push(s.clone())
+        }
+    }
+    Suggestions { items: dedup }
+}
+
+/// Returns the number of suggestions.
+pub fn Suggestions.len(s: Suggestions) -> u64 {
+    s.items.len()
+}
+
+/// Returns true if there are no suggestions.
+pub fn Suggestions.is_empty(s: Suggestions) -> bool {
+    s.items.len() == 0
+}
+
+/// Keeps at most `limit` suggestions with distance `<= max_distance`.
+pub fn Suggestions.trim(s: Suggestions, limit: u64, max_distance: u64) -> Suggestions {
+    let res = Vec.with_capacity<Suggestion>(s.items.len())
+    for item in s.items {
+        if res.len() >= limit || item.distance > max_distance {
+            break
+        }
+        res.push(item.clone())
+    }
+    Suggestions { items: res }
+}
+
+/// Keeps at most 5 suggestions with distance `<= 2` (C++ `Suggestions::trim()` defaults).
+pub fn Suggestions.trim_default(s: Suggestions) -> Suggestions {
+    s.trim(5, 2)
+}
+
+/// Merges `other` into `s` in place (ports `Suggestions::operator+=`).
+pub fn Suggestions.extend(mut s: Suggestions, other: Suggestions) {
+    let merged = s.merge(other)
+    s.items = merged.items
+}
+
+/// Returns a merged, sorted, deduplicated `Suggestions` set.
+pub fn Suggestions.merge(s: Suggestions, other: Suggestions) -> Suggestions {
+    let combined = Vec.with_capacity<Suggestion>(s.items.len() + other.items.len())
+    for item in s.items {
+        combined.push(item.clone())
+    }
+    for item in other.items {
+        combined.push(item.clone())
+    }
+    combined.sort_by { (a: Suggestion, b: Suggestion) -> std.Ordering => a.cmp(b) }
+    let dedup = Vec.with_capacity<Suggestion>(combined.len())
+    for item in combined {
+        if dedup.len() == 0 || !(dedup[dedup.len() - 1] == item) {
+            dedup.push(item.clone())
+        }
+    }
+    Suggestions { items: dedup }
+}
+
+/// Formats suggestions as plain text without ANSI escapes:
+/// `""`, `"<a>"`, `"one of <a> or <b>"`, or `"one of <a>, <b> or <c>"`.
+pub fn Suggestions.format_plain(s: Suggestions) -> str {
+    let n = s.items.len()
+    if n == 0 {
+        return ""
+    }
+    if n == 1 {
+        return s.items[0].suggestion.clone()
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("one of ")
+    out.push_str(s.items[0].suggestion)
+    for i in 1..n {
+        if i == n - 1 {
+            out.push_str(" or ")
+        } else {
+            out.push_str(", ")
+        }
+        out.push_str(s.items[i].suggestion)
+    }
+    out.into_str_lossy()
+}
+
+/// Either a resolved value `T`, or candidate suggestions (ports `nix::OrSuggestions<T>`).
+@derive(Eq, Show)
+pub enum OrSuggestions<T> {
+    Value { value: T }
+    Failed { suggestions: Suggestions }
+}
+
+/// Constructs a failed `OrSuggestions<T>` with no suggestions.
+pub fn or_failed_empty<T>() -> OrSuggestions<T> {
+    .Failed { suggestions: empty() }
+}
+
+/// Returns true if `o` holds a resolved value.
+pub fn OrSuggestions.is_ok<T>(o: OrSuggestions<T>) -> bool {
+    o is .Value { .. }
+}
+
+/// Returns the suggestions if failed, or an empty `Suggestions` if `o` holds a value.
+pub fn OrSuggestions.get_suggestions<T>(o: OrSuggestions<T>) -> Suggestions {
+    match o {
+        .Value { .. } => empty()
+        .Failed { suggestions } => suggestions.clone()
+    }
+}

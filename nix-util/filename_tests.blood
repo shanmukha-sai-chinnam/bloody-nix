@@ -1,0 +1,61 @@
+namespace nix_util.filename_tests
+
+// Port of tests from `src/libutil-tests/filename.cc` and `filename-shared.cc`.
+
+test "filename accepts valid portable names" {
+    let valid: Vec<str> = ["foo", "bar.txt", "file.tar.gz", ".hidden", "...", " spaces ", "back\\slash", "C:foo", "ünïcödé"]
+    for s in valid {
+        let f = nix_util.filename.parse(s)?
+        assert f.as_str() == s
+        assert nix_util.filename.why_invalid(s).is_none()
+    }
+    assert nix_util.filename.parse("a")? < nix_util.filename.parse("b")?
+}
+
+test "filename rejects invalid names with exact problem" {
+    let empty_ok = try {
+        let _ = nix_util.filename.parse("")?
+        false
+    } catch {
+        err => err.problem is .Empty && err.message().contains("cannot be empty")
+    }
+    assert empty_ok
+
+    let dot_ok = try {
+        let _ = nix_util.filename.parse(".")?
+        false
+    } catch {
+        err => err.problem is .Dot && err.message().contains("cannot be '.'")
+    }
+    assert dot_ok
+
+    let dotdot_ok = try {
+        let _ = nix_util.filename.parse("..")?
+        false
+    } catch {
+        err => err.problem is .DotDot && err.message().contains("cannot be '..'")
+    }
+    assert dotdot_ok
+
+    let slash_ok = try {
+        let _ = nix_util.filename.parse("a/b")?
+        false
+    } catch {
+        err => err.problem is .Slash && err.message() == "invalid file name 'a/b': cannot contain '/'"
+    }
+    assert slash_ok
+
+    let nul_ok = try {
+        let _ = nix_util.filename.parse("a\0b")?
+        false
+    } catch {
+        err => err.problem is .Nul && err.message().contains("cannot contain a NUL byte")
+    }
+    assert nul_ok
+
+    assert nix_util.filename.describe(.ParentPath) == "cannot have a parent path"
+
+    // Slash takes precedence over NUL, matching C++ BadFilename::whyInvalid.
+    assert nix_util.filename.why_invalid("a\0/b") == .Some(.Slash)
+    assert nix_util.filename.from_unchecked("ok").as_str() == "ok"
+}

@@ -1,0 +1,102 @@
+namespace nix_util.base64_tests
+
+// Port of base64 tests from `src/libutil-tests/base-n.cc`, plus vectors
+// cross-checked against Nix 2.35.6 (`nix hash convert --to base64`).
+
+priv fn bytes_of(s: str) -> Vec<u8> {
+    std.bytes.of_str(s)
+}
+
+test "base64 empty string" {
+    let empty: Vec<u8> = []
+    assert nix_util.base64.encode(empty.view_of()) == ""
+    assert nix_util.base64.decode("")?.len() == 0
+}
+
+test "base64 encode and decode text" {
+    let input = "quod erat demonstrandum"
+    let expected = "cXVvZCBlcmF0IGRlbW9uc3RyYW5kdW0="
+    let encoded = nix_util.base64.encode(bytes_of(input).view_of())
+    assert encoded == expected
+
+    let decoded = nix_util.base64.decode(expected)?
+    assert std.text.from_utf8(decoded)? == input
+}
+
+test "base64 matches real nix sha256 and sha512 hashes" {
+    // Empty SHA-256
+    let sha256_hex = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    let sha256_b64 = "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="
+    let sha256_raw = nix_util.base16.decode(sha256_hex)?
+    assert nix_util.base64.encode(sha256_raw.view_of()) == sha256_b64
+    let sha256_dec = nix_util.base64.decode(sha256_b64)?
+    assert nix_util.base16.encode(sha256_dec.view_of()) == sha256_hex
+
+    // SHA-512 vector from upstream `src/libutil-tests/base-n.cc` (matches `nix hash convert`)
+    let sha512_hex = "ee0f754c1bd8a18428ad14eaa3ead80ff8b96275af5012e7a8384f1f10490da056eec9ae3cc791a7a13a24e16e54df5bccdd109c7d53a14534bbd7360a300b11"
+    let sha512_raw = nix_util.base16.decode(sha512_hex)?
+    let sha512_b64 = "7g91TBvYoYQorRTqo+rYD/i5YnWvUBLnqDhPHxBJDaBW7smuPMeRp6E6JOFuVN9bzN0QnH1ToUU0u9c2CjALEQ=="
+    assert nix_util.base64.encode(sha512_raw.view_of()) == sha512_b64
+}
+
+test "base64 accepts trailing padding variations and newlines" {
+    let expected_hex = "ee0f754c1bd8a18428ad14eaa3ead80ff8b96275af5012e7a8384f1f10490da056eec9ae3cc791a7a13a24e16e54df5bccdd109c7d53a14534bbd7360a300b11"
+    let cases: Vec<str> = [
+        "7g91TBvYoYQorRTqo+rYD/i5YnWvUBLnqDhPHxBJDaBW7smuPMeRp6E6JOFuVN9bzN0QnH1ToUU0u9c2CjALEQ",
+        "7g91TBvYoYQorRTqo+rYD/i5YnWvUBLnqDhPHxBJDaBW7smuPMeRp6E6JOFuVN9bzN0QnH1ToUU0u9c2CjALEQ=",
+        "7g91TBvYoYQorRTqo+rYD/i5YnWvUBLnqDhPHxBJDaBW7smuPMeRp6E6JOFuVN9bzN0QnH1ToUU0u9c2CjALEQ==",
+        "7g91TBvYoYQorRTqo+rYD/i5YnWvUBLnqDhPHxBJDaBW7smuPMeRp6E6JOFuVN9bzN0QnH1ToUU0u9c2CjALEQ===",
+        "7g91TBvYoYQorRTqo+rYD/i5YnWvUBLnqDhPHxBJDaBW7smuPMeRp6E6JOFuVN9bzN0QnH1ToUU0u9c2CjALEQ== cheesecake",
+        "7g91TBvYoYQorRTqo+rYD/i5YnWvUBLnqDhPHxBJDaBW\n7smuPMeRp6E6JOFuVN9bzN0QnH1ToUU0u9c2CjALEQ==",
+    ]
+    for sri in cases {
+        let decoded = nix_util.base64.decode(sri)?
+        assert nix_util.base16.encode(decoded.view_of()) == expected_hex
+    }
+
+    // Degenerate / unpadded short inputs matching C++ base64::decode bit accumulator
+    assert nix_util.base64.decode("====")?.len() == 0
+    assert nix_util.base64.decode("\n\n")?.len() == 0
+    assert nix_util.base64.decode("a")?.len() == 0
+    assert nix_util.base64.decode("YQ")?.len() == 1
+    assert nix_util.base64.decode("YWI")?.len() == 2
+}
+
+test "base64 rejects invalid character with exact position" {
+    let bad = "cXVvZCBlcm_0IGRlbW9uc3RyYW5kdW0="
+    let ok = try {
+        let _ = nix_util.base64.decode(bad)?
+        false
+    } catch {
+        nix_util.FormatError { at, kind } => at == 10 && kind is .InvalidChar { ch } && ch == '_'
+    }
+    assert ok
+}
+
+test "base64 round trip all 256 byte values and lengths 0 through 64" {
+    let all = Vec.with_capacity<u8>(256)
+    for i in 0..256 {
+        all.push((255 - i).to_u8())
+    }
+    let enc_all = nix_util.base64.encode(all.view_of())
+    let dec_all = nix_util.base64.decode(enc_all)?
+    assert dec_all.len() == 256
+    for i in 0..256 {
+        assert dec_all[i] == all[i]
+    }
+
+    for len in 0..=64 {
+        let input = Vec.with_capacity<u8>(len)
+        for i in 0..len {
+            input.push(((i * 37 + 13) & 0xff).to_u8())
+        }
+        let enc = nix_util.base64.encode(input.view_of())
+        assert enc.len() == nix_util.base64.encoded_len(len)
+        assert enc.len() % 4 == 0
+        let dec = nix_util.base64.decode(enc)?
+        assert dec.len() == len
+        for i in 0..len {
+            assert dec[i] == input[i]
+        }
+    }
+}

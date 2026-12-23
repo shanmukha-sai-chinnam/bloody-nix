@@ -1,0 +1,129 @@
+namespace nix_util.checked_arithmetic
+
+// Port of `nix::checked::Checked<T>` from `src/libutil/checked-arithmetic.cc`
+// and `src/libutil/include/nix/util/checked-arithmetic.hh`.
+// Provided as `i64`/`u64` free functions (C++ template `Checked<T>` wrapper omitted).
+
+pub const I64_MAX: i64 = 9223372036854775807
+pub const I64_MIN: i64 = -9223372036854775807 - 1
+pub const U64_MAX: u64 = 18446744073709551615
+
+/// Raised by `value_wrapping()` on division by zero.
+@derive(Copy, Eq, Show)
+pub struct DivideByZero {}
+
+/// Outcome status of a checked arithmetic operation.
+@derive(Copy, Eq, Show)
+pub enum OverflowKind {
+    NoOverflow
+    Overflow
+    DivByZero
+}
+
+/// Result of a checked arithmetic operation holding the wrapped value and status.
+@derive(Copy, Eq, Show)
+pub struct CheckedResult<T: Copy> {
+    value: T
+    kind: OverflowKind
+}
+
+/// Returns `Some(value)` if no overflow or division by zero occurred.
+pub fn CheckedResult.value_checked<T: Copy>(r: CheckedResult<T>) -> Option<T> {
+    if r.kind is .NoOverflow {
+        return .Some(r.value)
+    }
+    .None
+}
+
+/// Returns the wrapped value, or fails with `DivideByZero`.
+pub fn CheckedResult.value_wrapping<T: Copy>(r: CheckedResult<T>) -> T fails { DivideByZero } {
+    if r.kind is .DivByZero {
+        fail DivideByZero {}
+    }
+    r.value
+}
+
+/// Returns true if the operation overflowed.
+pub fn CheckedResult.overflowed<T: Copy>(r: CheckedResult<T>) -> bool {
+    r.kind is .Overflow
+}
+
+/// Returns true if the operation attempted division by zero.
+pub fn CheckedResult.divide_by_zero<T: Copy>(r: CheckedResult<T>) -> bool {
+    r.kind is .DivByZero
+}
+
+/// Checked signed 64-bit addition (never traps).
+@overflow(wrap)
+pub fn add_i64(a: i64, b: i64) -> CheckedResult<i64> {
+    let wrapped = a + b
+    let over = (b > 0 && a > I64_MAX - b) || (b < 0 && a < I64_MIN - b)
+    CheckedResult { value: wrapped, kind: if over { .Overflow } else { .NoOverflow } }
+}
+
+/// Checked signed 64-bit subtraction (never traps).
+@overflow(wrap)
+pub fn sub_i64(a: i64, b: i64) -> CheckedResult<i64> {
+    let wrapped = a - b
+    let over = (b < 0 && a > I64_MAX + b) || (b > 0 && a < I64_MIN + b)
+    CheckedResult { value: wrapped, kind: if over { .Overflow } else { .NoOverflow } }
+}
+
+/// Checked signed 64-bit multiplication (never traps).
+@overflow(wrap)
+pub fn mul_i64(a: i64, b: i64) -> CheckedResult<i64> {
+    let wrapped = a * b
+    let over = if a == 0 || b == 0 {
+        false
+    } else if a == I64_MIN && b == -1 {
+        true
+    } else if b == I64_MIN && a == -1 {
+        true
+    } else {
+        (wrapped / a) != b
+    }
+    CheckedResult { value: wrapped, kind: if over { .Overflow } else { .NoOverflow } }
+}
+
+/// Checked signed 64-bit division (handles `I64_MIN / -1` and division by zero).
+pub fn div_i64(a: i64, b: i64) -> CheckedResult<i64> {
+    if a == I64_MIN && b == -1 {
+        return CheckedResult { value: I64_MIN, kind: .Overflow }
+    }
+    if b == 0 {
+        return CheckedResult { value: 0, kind: .DivByZero }
+    }
+    CheckedResult { value: a / b, kind: .NoOverflow }
+}
+
+/// Checked unsigned 64-bit addition (never traps).
+@overflow(wrap)
+pub fn add_u64(a: u64, b: u64) -> CheckedResult<u64> {
+    let wrapped = a + b
+    let over = wrapped < a
+    CheckedResult { value: wrapped, kind: if over { .Overflow } else { .NoOverflow } }
+}
+
+/// Checked unsigned 64-bit subtraction (never traps).
+@overflow(wrap)
+pub fn sub_u64(a: u64, b: u64) -> CheckedResult<u64> {
+    let wrapped = a - b
+    let over = a < b
+    CheckedResult { value: wrapped, kind: if over { .Overflow } else { .NoOverflow } }
+}
+
+/// Checked unsigned 64-bit multiplication (never traps).
+@overflow(wrap)
+pub fn mul_u64(a: u64, b: u64) -> CheckedResult<u64> {
+    let wrapped = a * b
+    let over = a != 0 && (wrapped / a) != b
+    CheckedResult { value: wrapped, kind: if over { .Overflow } else { .NoOverflow } }
+}
+
+/// Checked unsigned 64-bit division (handles division by zero).
+pub fn div_u64(a: u64, b: u64) -> CheckedResult<u64> {
+    if b == 0 {
+        return CheckedResult { value: 0, kind: .DivByZero }
+    }
+    CheckedResult { value: a / b, kind: .NoOverflow }
+}

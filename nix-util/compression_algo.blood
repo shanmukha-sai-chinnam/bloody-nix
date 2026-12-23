@@ -1,0 +1,93 @@
+namespace nix_util.compression_algo
+
+// Port of `nix::CompressionAlgo`, `parseCompressionAlgo`, and `showCompressionAlgo`
+// from `src/libutil/compression-algo.cc` and `compression-algo.hh`.
+
+/// Supported Nix compression algorithms.
+@derive(Copy, Eq, Hash, Show)
+pub enum CompressionAlgo {
+    None
+    Brotli
+    Bzip2
+    Compress
+    Grzip
+    Gzip
+    Lrzip
+    Lz4
+    Lzip
+    Lzma
+    Lzop
+    Xz
+    Zstd
+}
+
+/// Error returned when parsing an unknown compression method name.
+@derive(Eq, Show)
+pub struct UnknownCompressionMethod {
+    method: str
+    suggestions: nix_util.suggestions.Suggestions
+}
+
+/// All canonical compression algorithm names matching `NIX_FOR_EACH_COMPRESSION_ALGO`.
+pub fn all_names() -> Vec<str> {
+    [
+        "none",
+        "br",
+        "bzip2",
+        "compress",
+        "grzip",
+        "gzip",
+        "lrzip",
+        "lz4",
+        "lzip",
+        "lzma",
+        "lzop",
+        "xz",
+        "zstd",
+    ]
+}
+
+/// Parses a compression method name into a `CompressionAlgo`.
+/// When `with_suggestions` is true, attaches ranked edit-distance suggestions on failure.
+pub fn parse(method: str, with_suggestions: bool) -> CompressionAlgo fails { UnknownCompressionMethod } {
+    if method == "none" { return .None }
+    if method == "br" { return .Brotli }
+    if method == "bzip2" { return .Bzip2 }
+    if method == "compress" { return .Compress }
+    if method == "grzip" { return .Grzip }
+    if method == "gzip" { return .Gzip }
+    if method == "lrzip" { return .Lrzip }
+    if method == "lz4" { return .Lz4 }
+    if method == "lzip" { return .Lzip }
+    if method == "lzma" { return .Lzma }
+    if method == "lzop" { return .Lzop }
+    if method == "xz" { return .Xz }
+    if method == "zstd" { return .Zstd }
+
+    let suggs = if with_suggestions {
+        let names = all_names()
+        nix_util.suggestions.best_matches(names.view_of(), method)
+    } else {
+        nix_util.suggestions.empty()
+    }
+    fail UnknownCompressionMethod { method: method.clone(), suggestions: suggs }
+}
+
+/// Returns the canonical string name of a `CompressionAlgo`.
+pub fn show_algo(algo: CompressionAlgo) -> str {
+    match algo {
+        .None => "none"
+        .Brotli => "br"
+        .Bzip2 => "bzip2"
+        .Compress => "compress"
+        .Grzip => "grzip"
+        .Gzip => "gzip"
+        .Lrzip => "lrzip"
+        .Lz4 => "lz4"
+        .Lzip => "lzip"
+        .Lzma => "lzma"
+        .Lzop => "lzop"
+        .Xz => "xz"
+        .Zstd => "zstd"
+    }
+}

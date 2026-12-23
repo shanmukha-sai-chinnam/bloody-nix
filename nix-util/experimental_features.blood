@@ -1,0 +1,289 @@
+namespace nix_util.experimental_features
+
+// Port of `nix::ExperimentalFeature`, `parseExperimentalFeature`, `showExperimentalFeature`,
+// `documentExperimentalFeatures`, `parseFeatures`, `MissingExperimentalFeature`, and JSON helpers
+// from `src/libutil/experimental-features.cc` and `include/nix/util/experimental-features.hh`.
+// Deferred/C++-only: `operator<<` (use `show_feature`), `json_avoids_null` trait specialization.
+
+/// Experimental Nix features (order matches upstream `enum struct ExperimentalFeature`).
+@derive(Copy, Eq, Hash, Show)
+pub enum ExperimentalFeature {
+    CaDerivations
+    ImpureDerivations
+    Flakes
+    FetchTree
+    NixCommand
+    GitHashing
+    RecursiveNix
+    FetchClosure
+    AutoAllocateUids
+    Cgroups
+    DynamicDerivations
+    ReadOnlyLocalStore
+    LocalOverlayStore
+    ConfigurableImpureEnv
+    MountedSSHStore
+    VerifiedFetches
+    PipeOperators
+    ExternalBuilders
+    BLAKE3Hashes
+}
+
+/// Metadata for a single experimental feature (matches `ExperimentalFeatureDetails`).
+@derive(Eq, Show)
+pub struct FeatureDetails {
+    tag: ExperimentalFeature
+    name: str
+    description: str
+    tracking_url: str
+}
+
+/// Error raised when a required experimental feature is disabled.
+@derive(Eq, Show)
+pub struct MissingExperimentalFeature {
+    missing_feature: ExperimentalFeature
+    reason: str
+}
+
+/// Error raised when parsing an unknown experimental feature from JSON.
+@derive(Eq, Show)
+pub struct UnknownExperimentalFeature {
+    name: str
+}
+
+/// All 19 experimental features in exact upstream enum order.
+pub fn all_features() -> Vec<ExperimentalFeature> {
+    [
+        .CaDerivations,
+        .ImpureDerivations,
+        .Flakes,
+        .FetchTree,
+        .NixCommand,
+        .GitHashing,
+        .RecursiveNix,
+        .FetchClosure,
+        .AutoAllocateUids,
+        .Cgroups,
+        .DynamicDerivations,
+        .ReadOnlyLocalStore,
+        .LocalOverlayStore,
+        .ConfigurableImpureEnv,
+        .MountedSSHStore,
+        .VerifiedFetches,
+        .PipeOperators,
+        .ExternalBuilders,
+        .BLAKE3Hashes,
+    ]
+}
+
+/// Returns the hyphenated name of an experimental feature (`showExperimentalFeature`).
+pub fn show_feature(tag: ExperimentalFeature) -> str {
+    match tag {
+        .CaDerivations => "ca-derivations"
+        .ImpureDerivations => "impure-derivations"
+        .Flakes => "flakes"
+        .FetchTree => "fetch-tree"
+        .NixCommand => "nix-command"
+        .GitHashing => "git-hashing"
+        .RecursiveNix => "recursive-nix"
+        .FetchClosure => "fetch-closure"
+        .AutoAllocateUids => "auto-allocate-uids"
+        .Cgroups => "cgroups"
+        .DynamicDerivations => "dynamic-derivations"
+        .ReadOnlyLocalStore => "read-only-local-store"
+        .LocalOverlayStore => "local-overlay-store"
+        .ConfigurableImpureEnv => "configurable-impure-env"
+        .MountedSSHStore => "mounted-ssh-store"
+        .VerifiedFetches => "verified-fetches"
+        .PipeOperators => "pipe-operators"
+        .ExternalBuilders => "external-builders"
+        .BLAKE3Hashes => "blake3-hashes"
+    }
+}
+
+/// Parses a hyphenated experimental feature name (`parseExperimentalFeature`).
+pub fn parse(name: str) -> Option<ExperimentalFeature> {
+    if name == "ca-derivations" { return .Some(.CaDerivations) }
+    if name == "impure-derivations" { return .Some(.ImpureDerivations) }
+    if name == "flakes" { return .Some(.Flakes) }
+    if name == "fetch-tree" { return .Some(.FetchTree) }
+    if name == "nix-command" { return .Some(.NixCommand) }
+    if name == "git-hashing" { return .Some(.GitHashing) }
+    if name == "recursive-nix" { return .Some(.RecursiveNix) }
+    if name == "fetch-closure" { return .Some(.FetchClosure) }
+    if name == "auto-allocate-uids" { return .Some(.AutoAllocateUids) }
+    if name == "cgroups" { return .Some(.Cgroups) }
+    if name == "dynamic-derivations" { return .Some(.DynamicDerivations) }
+    if name == "read-only-local-store" { return .Some(.ReadOnlyLocalStore) }
+    if name == "local-overlay-store" { return .Some(.LocalOverlayStore) }
+    if name == "configurable-impure-env" { return .Some(.ConfigurableImpureEnv) }
+    if name == "mounted-ssh-store" { return .Some(.MountedSSHStore) }
+    if name == "verified-fetches" { return .Some(.VerifiedFetches) }
+    if name == "pipe-operators" { return .Some(.PipeOperators) }
+    if name == "external-builders" { return .Some(.ExternalBuilders) }
+    if name == "blake3-hashes" { return .Some(.BLAKE3Hashes) }
+    .None
+}
+
+/// Returns metadata (name, description, tracking URL) for an experimental feature.
+pub fn details(tag: ExperimentalFeature) -> FeatureDetails {
+    match tag {
+        .CaDerivations => FeatureDetails {
+            tag: .CaDerivations,
+            name: "ca-derivations",
+            description: "Allow derivations to be content-addressed in order to prevent rebuilds when changes to the derivation do not result in changes to the derivation's output. See [__contentAddressed](@docroot@/language/advanced-attributes.md#adv-attr-__contentAddressed) for details.",
+            tracking_url: "https://github.com/NixOS/nix/milestone/35",
+        }
+        .ImpureDerivations => FeatureDetails {
+            tag: .ImpureDerivations,
+            name: "impure-derivations",
+            description: "Allow derivations to produce non-fixed outputs by setting the `__impure` derivation attribute to `true`.",
+            tracking_url: "https://github.com/NixOS/nix/milestone/42",
+        }
+        .Flakes => FeatureDetails {
+            tag: .Flakes,
+            name: "flakes",
+            description: "Enable flakes. See the manual entry for [`nix flake`](@docroot@/command-ref/new-cli/nix3-flake.md) for details.",
+            tracking_url: "https://github.com/NixOS/nix/milestone/27",
+        }
+        .FetchTree => FeatureDetails {
+            tag: .FetchTree,
+            name: "fetch-tree",
+            description: "Enable the use of the [`fetchTree`](@docroot@/language/builtins.md#builtins-fetchTree) built-in function in the Nix language.",
+            tracking_url: "https://github.com/NixOS/nix/milestone/31",
+        }
+        .NixCommand => FeatureDetails {
+            tag: .NixCommand,
+            name: "nix-command",
+            description: "Enable the new `nix` subcommands. See the manual on [`nix`](@docroot@/command-ref/new-cli/nix.md) for details.",
+            tracking_url: "https://github.com/NixOS/nix/milestone/28",
+        }
+        .GitHashing => FeatureDetails {
+            tag: .GitHashing,
+            name: "git-hashing",
+            description: "Allow creating (content-addressed) store objects which are hashed via Git's hashing algorithm.",
+            tracking_url: "https://github.com/NixOS/nix/milestone/41",
+        }
+        .RecursiveNix => FeatureDetails {
+            tag: .RecursiveNix,
+            name: "recursive-nix",
+            description: "Allow derivation builders to call Nix, and thus build derivations recursively.",
+            tracking_url: "https://github.com/NixOS/nix/milestone/47",
+        }
+        .FetchClosure => FeatureDetails {
+            tag: .FetchClosure,
+            name: "fetch-closure",
+            description: "Enable the use of the [`fetchClosure`](@docroot@/language/builtins.md#builtins-fetchClosure) built-in function in the Nix language.",
+            tracking_url: "https://github.com/NixOS/nix/milestone/40",
+        }
+        .AutoAllocateUids => FeatureDetails {
+            tag: .AutoAllocateUids,
+            name: "auto-allocate-uids",
+            description: "Allows Nix to automatically pick UIDs for builds, rather than creating `nixbld*` user accounts.",
+            tracking_url: "https://github.com/NixOS/nix/milestone/34",
+        }
+        .Cgroups => FeatureDetails {
+            tag: .Cgroups,
+            name: "cgroups",
+            description: "Allows Nix to execute builds inside cgroups.",
+            tracking_url: "https://github.com/NixOS/nix/milestone/36",
+        }
+        .DynamicDerivations => FeatureDetails {
+            tag: .DynamicDerivations,
+            name: "dynamic-derivations",
+            description: "Allow text hashing derivation outputs and dependencies on outputs of derivations that are themselves derivation outputs.",
+            tracking_url: "https://github.com/NixOS/nix/milestone/39",
+        }
+        .ReadOnlyLocalStore => FeatureDetails {
+            tag: .ReadOnlyLocalStore,
+            name: "read-only-local-store",
+            description: "Allow the use of the `read-only` parameter in local store URIs.",
+            tracking_url: "https://github.com/NixOS/nix/milestone/46",
+        }
+        .LocalOverlayStore => FeatureDetails {
+            tag: .LocalOverlayStore,
+            name: "local-overlay-store",
+            description: "Allow the use of local overlay store.",
+            tracking_url: "https://github.com/NixOS/nix/milestone/50",
+        }
+        .ConfigurableImpureEnv => FeatureDetails {
+            tag: .ConfigurableImpureEnv,
+            name: "configurable-impure-env",
+            description: "Allow the use of the `impure-env` setting.",
+            tracking_url: "https://github.com/NixOS/nix/milestone/37",
+        }
+        .MountedSSHStore => FeatureDetails {
+            tag: .MountedSSHStore,
+            name: "mounted-ssh-store",
+            description: "Allow the use of the mounted SSH store.",
+            tracking_url: "https://github.com/NixOS/nix/milestone/43",
+        }
+        .VerifiedFetches => FeatureDetails {
+            tag: .VerifiedFetches,
+            name: "verified-fetches",
+            description: "Enables verification of git commit signatures through the `fetchGit` built-in.",
+            tracking_url: "https://github.com/NixOS/nix/milestone/48",
+        }
+        .PipeOperators => FeatureDetails {
+            tag: .PipeOperators,
+            name: "pipe-operators",
+            description: "Add `|>` and `<|` operators to the Nix language.",
+            tracking_url: "https://github.com/NixOS/nix/milestone/55",
+        }
+        .ExternalBuilders => FeatureDetails {
+            tag: .ExternalBuilders,
+            name: "external-builders",
+            description: "Enables support for external builders / sandbox providers.",
+            tracking_url: "https://github.com/NixOS/nix/milestone/62",
+        }
+        .BLAKE3Hashes => FeatureDetails {
+            tag: .BLAKE3Hashes,
+            name: "blake3-hashes",
+            description: "Enables support for BLAKE3 hashes.",
+            tracking_url: "https://github.com/NixOS/nix/milestone/60",
+        }
+    }
+}
+
+/// Returns documentation map `{ name -> doc }` matching `documentExperimentalFeatures`.
+pub fn document_features() -> std.Map<str, str> {
+    let res = Map.new<str, str>()
+    for tag in all_features() {
+        let d = details(tag)
+        let doc = "${d.description}\nRefer to [${d.name} tracking issue](${d.tracking_url}) for feature tracking."
+        res.insert(d.name.clone(), doc)
+    }
+    res
+}
+
+/// Parses raw feature names into a set, ignoring unknown names (`parseFeatures`).
+pub fn parse_features(raw_features: [str]) -> std.Set<ExperimentalFeature> {
+    let res = Set.new<ExperimentalFeature>()
+    for name in raw_features {
+        if parse(name) is .Some(feature) {
+            let _ = res.insert(feature)
+        }
+    }
+    res
+}
+
+/// Formats `MissingExperimentalFeature` matching Nix's diagnostic message.
+pub fn MissingExperimentalFeature.message(err: MissingExperimentalFeature) -> str {
+    let name = show_feature(err.missing_feature)
+    let opt_reason = nix_util.strings.optional_bracket(" (", err.reason, ")")
+    "experimental Nix feature '${name}' is disabled${opt_reason}; add '--extra-experimental-features ${name}' to enable it"
+}
+
+/// Encodes an `ExperimentalFeature` as a JSON string (`to_json`).
+pub fn to_json(tag: ExperimentalFeature) -> std.json.Value {
+    .Str { value: show_feature(tag) }
+}
+
+/// Decodes an `ExperimentalFeature` from a JSON string (`from_json`).
+pub fn from_json(v: std.json.Value) -> ExperimentalFeature fails { nix_util.json_utils.JsonError, UnknownExperimentalFeature } {
+    let s = nix_util.json_utils.get_string(v)?
+    if parse(s) is .Some(tag) {
+        return tag
+    }
+    fail UnknownExperimentalFeature { name: s }
+}

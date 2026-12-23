@@ -1,0 +1,63 @@
+namespace nix_util.experimental_features_tests
+
+test "experimental_features round trips all 19 features" {
+    let all = nix_util.experimental_features.all_features()
+    assert all.len() == 19
+
+    for tag in all {
+        let name = nix_util.experimental_features.show_feature(tag)
+        assert nix_util.experimental_features.parse(name) == .Some(tag)
+
+        let d = nix_util.experimental_features.details(tag)
+        assert d.tag == tag
+        assert d.name == name
+        assert d.tracking_url.starts_with("https://github.com/NixOS/nix/milestone/")
+
+        let j = nix_util.experimental_features.to_json(tag)
+        assert nix_util.experimental_features.from_json(j)? == tag
+    }
+
+    assert nix_util.experimental_features.parse("does-not-exist").is_none()
+}
+
+test "experimental_features document, parse_features, errors, and bad json" {
+    let docs = nix_util.experimental_features.document_features()
+    assert docs.len() == 19
+    let .Some(flakes_doc) = docs.lookup("flakes") else {
+        assert false
+        return
+    }
+    assert flakes_doc.contains("flakes tracking issue")
+    assert flakes_doc.contains("milestone/27")
+
+    let raw: Vec<str> = ["flakes", "unknown-xp", "nix-command", "flakes"]
+    let set = nix_util.experimental_features.parse_features(raw.view_of())
+    assert set.len() == 2
+    assert set.contains(.Flakes)
+    assert set.contains(.NixCommand)
+
+    let missing = nix_util.experimental_features.MissingExperimentalFeature {
+        missing_feature: .Flakes,
+        reason: "needed for flake refs",
+    }
+    assert missing.message() ==
+        "experimental Nix feature 'flakes' is disabled (needed for flake refs); add '--extra-experimental-features flakes' to enable it"
+
+    let missing_plain = nix_util.experimental_features.MissingExperimentalFeature {
+        missing_feature: .NixCommand,
+        reason: "",
+    }
+    assert missing_plain.message() ==
+        "experimental Nix feature 'nix-command' is disabled; add '--extra-experimental-features nix-command' to enable it"
+
+    let bad_json = try {
+        let _ = nix_util.experimental_features.from_json(.Str { value: "bogus" })?
+        false
+    } catch {
+        nix_util.experimental_features.UnknownExperimentalFeature { name } => name == "bogus"
+        nix_util.json_utils.JsonError.MissingKey { .. } => false
+        nix_util.json_utils.JsonError.TypeMismatch { .. } => false
+        nix_util.json_utils.JsonError.OutOfRange { .. } => false
+    }
+    assert bad_json
+}

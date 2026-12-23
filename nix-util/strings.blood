@@ -1,0 +1,237 @@
+namespace nix_util.strings
+
+// Port of `src/libutil/strings.cc` and `src/libutil/include/nix/util/strings-inline.hh`.
+// C++-only/omitted: `StringViewHash` (P1690) and `basic*` generic container overloads.
+
+/// Errors raised by string parsing/validation helpers.
+@derive(Copy, Eq, Show)
+pub enum StringError {
+    UnterminatedSingleQuote
+    UnterminatedDoubleQuote
+    NullByte { at: u64 }
+}
+
+priv fn contains_byte(bytes: [u8], ch: u8) -> bool {
+    for i in 0..bytes.len() {
+        if bytes[i] == ch {
+            return true
+        }
+    }
+    false
+}
+
+/// Default whitespace separators matching C++ `tokenizeString`.
+pub const DEFAULT_SEPARATORS: str = " \t\n\r"
+
+/// Splits `s` on default whitespace separators (`" \t\n\r"`), skipping empty tokens.
+pub fn tokenize_ws(s: str) -> Vec<str> {
+    tokenize(s, DEFAULT_SEPARATORS)
+}
+
+/// Splits `s` on any byte in `separators`, skipping empty tokens (ports `tokenizeString`).
+pub fn tokenize(s: str, separators: str) -> Vec<str> {
+    let sb: [u8] = s
+    let seps: [u8] = separators
+    let out: Vec<str> = []
+    let n = sb.len()
+    let pos: u64 = 0
+
+    while pos < n {
+        while pos < n && contains_byte(seps, sb[pos]) {
+            pos = pos + 1
+        }
+        if pos >= n {
+            break
+        }
+        let end = pos + 1
+        while end < n && !contains_byte(seps, sb[end]) {
+            end = end + 1
+        }
+        out.push(s[pos..end].clone())
+        pos = end
+    }
+
+    out
+}
+
+/// Splits `s` on any byte in `separators`, preserving empty segments (ports `splitString`).
+pub fn split(s: str, separators: str) -> Vec<str> {
+    let sb: [u8] = s
+    let seps: [u8] = separators
+    let out: Vec<str> = []
+    let n = sb.len()
+    let pos: u64 = 0
+
+    loop (p: u64 = pos) {
+        let end = p
+        while end < n && !contains_byte(seps, sb[end]) {
+            end = end + 1
+        }
+        out.push(s[p..end].clone())
+        if end >= n {
+            break
+        }
+        continue(end + 1)
+    }
+
+    out
+}
+
+/// Joins `parts` with `sep` (ports `concatStringsSep`).
+pub fn concat_sep(sep: str, parts: [str]) -> str {
+    if parts.len() == 0 {
+        return ""
+    }
+    let size: u64 = 0
+    for i in 0..parts.len() {
+        if i > 0 {
+            size = size + sep.len()
+        }
+        size = size + parts[i].len()
+    }
+    let out = std.bytes.Bytes.with_capacity(size)
+    for i in 0..parts.len() {
+        if i > 0 {
+            out.push_str(sep)
+        }
+        out.push_str(parts[i])
+    }
+    out.into_str_lossy()
+}
+
+/// Applies `f` to each item in `parts` and joins the results with `sep`
+/// (ports `concatMapStringsSep`).
+pub fn concat_map_sep<T>(sep: str, parts: [T], f: T -> str) -> str {
+    let mapped = Vec.with_capacity<str>(parts.len())
+    for item in parts {
+        mapped.push(f(item))
+    }
+    concat_sep(sep, mapped.view_of())
+}
+
+/// Joins `parts` with `sep`, omitting separators while the accumulated output is empty
+/// (ports `dropEmptyInitThenConcatStringsSep`).
+pub fn drop_empty_init_then_concat_sep(sep: str, parts: [str]) -> str {
+    let out = std.bytes.Bytes.new()
+    for p in parts {
+        if out.len() != 0 {
+            out.push_str(sep)
+        }
+        out.push_str(p)
+    }
+    out.into_str_lossy()
+}
+
+/// Splits a string into POSIX-shell-style arguments, respecting single/double quotes
+/// and backslash escapes (ports `shellSplitString`).
+pub fn shell_split(s: str) -> Vec<str> fails { StringError } {
+    let sb: [u8] = s
+    let n = sb.len()
+    let pos: u64 = 0
+    let result: Vec<str> = []
+    let current = std.bytes.Bytes.new()
+    let started = false
+    let escaping = false
+
+    while pos < n {
+        let c = sb[pos]
+        pos = pos + 1
+
+        if escaping {
+            current.push_byte(c)
+            started = true
+            escaping = false
+        } else if c == '\\' {
+            escaping = true
+        } else if c == ' ' || c == '\t' {
+            if started {
+                result.push(current.into_str_lossy())
+                current = std.bytes.Bytes.new()
+                started = false
+            }
+        } else if c == '"' {
+            started = true
+            let closed = false
+            while pos < n {
+                let q = sb[pos]
+                pos = pos + 1
+                if escaping {
+                    // Inside double quotes, backslash escapes only $, `, ", and \.
+                    if q == '$' || q == '`' || q == '"' || q == '\\' {
+                        current.push_byte(q)
+                    } else {
+                        current.push_byte('\\')
+                        current.push_byte(q)
+                    }
+                    escaping = false
+                } else if q == '\\' {
+                    escaping = true
+                } else if q == '"' {
+                    closed = true
+                    break
+                } else {
+                    current.push_byte(q)
+                }
+            }
+            if !closed {
+                fail StringError.UnterminatedDoubleQuote
+            }
+        } else if c == '\'' {
+            started = true
+            let closed = false
+            while pos < n {
+                let q = sb[pos]
+                pos = pos + 1
+                if q == '\'' {
+                    closed = true
+                    break
+                }
+                current.push_byte(q)
+            }
+            if !closed {
+                fail StringError.UnterminatedSingleQuote
+            }
+        } else {
+            current.push_byte(c)
+            started = true
+        }
+    }
+
+    if started {
+        result.push(current.into_str_lossy())
+    }
+    result
+}
+
+/// Returns `prefix + content + suffix` if `content` is non-empty, else `""`
+/// (ports `optionalBracket`).
+pub fn optional_bracket(prefix: str, content: str, suffix: str) -> str {
+    if content.len() == 0 {
+        return ""
+    }
+    let out = std.bytes.Bytes.with_capacity(prefix.len() + content.len() + suffix.len())
+    out.push_str(prefix)
+    out.push_str(content)
+    out.push_str(suffix)
+    out.into_str_lossy()
+}
+
+/// Overload of `optional_bracket` for `Option<str>`.
+/// Returns `""` when `content` is `.None` or `.Some("")`.
+pub fn optional_bracket_opt(prefix: str, content: Option<str>, suffix: str) -> str {
+    if content is .Some(s) {
+        return optional_bracket(prefix, s, suffix)
+    }
+    ""
+}
+
+/// Verifies that `s` contains no NUL bytes (ports `requireCString`).
+pub fn require_no_nul(s: str) -> str fails { StringError } {
+    let sb: [u8] = s
+    for i in 0..sb.len() {
+        if sb[i] == 0 {
+            fail StringError.NullByte { at: i }
+        }
+    }
+    s.clone()
+}

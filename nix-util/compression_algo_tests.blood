@@ -1,0 +1,40 @@
+namespace nix_util.compression_algo_tests
+
+test "compression_algo round trips all 13 algorithms" {
+    let names = nix_util.compression_algo.all_names()
+    assert names.len() == 13
+    for name in names {
+        let algo = nix_util.compression_algo.parse(name, false)?
+        assert nix_util.compression_algo.show_algo(algo) == name
+    }
+}
+
+test "compression_algo rejects unknown with optional suggestions" {
+    let no_sugg = try {
+        let _ = nix_util.compression_algo.parse("zts", false)?
+        false
+    } catch {
+        nix_util.compression_algo.UnknownCompressionMethod { method, suggestions } =>
+            method == "zts" && suggestions.is_empty()
+    }
+    assert no_sugg
+
+    let with_sugg = try {
+        let _ = nix_util.compression_algo.parse("zts", true)?
+        false
+    } catch {
+        nix_util.compression_algo.UnknownCompressionMethod { method, suggestions } =>
+            method == "zts" && suggestions.trim_default().format_plain().contains("zstd")
+    }
+    assert with_sugg
+
+    // Case-sensitive parsing (matches C++ unordered_map).
+    let upper = try {
+        let _ = nix_util.compression_algo.parse("ZSTD", false)?
+        false
+    } catch {
+        nix_util.compression_algo.UnknownCompressionMethod { method, suggestions } =>
+            method == "ZSTD" && suggestions.is_empty()
+    }
+    assert upper
+}

@@ -1,0 +1,70 @@
+namespace nix_util.position_tests
+
+// Port of tests from `src/libutil-tests/position.cc`.
+
+priv fn mk_stdin(s: str, line: u64, col: u64) -> nix_util.position.Pos {
+    nix_util.position.Pos { line: line, column: col, origin: .Stdin { source: s.clone() } }
+}
+
+test "position split_line_spans handles LF, CRLF, and bare CR" {
+    let spans = nix_util.position.split_line_spans("a\nb\r\nc\rd")
+    assert spans.len() == 4
+    assert spans[0].start == 0 && spans[0].end == 1
+    assert spans[1].start == 2 && spans[1].end == 3
+    assert spans[2].start == 5 && spans[2].end == 6
+    assert spans[3].start == 7 && spans[3].end == 8
+
+    assert nix_util.position.split_line_spans("").len() == 0
+}
+
+test "position get_snippet_up_to matches upstream cases" {
+    let empty = mk_stdin("", 1, 1)
+    assert empty.get_snippet_up_to(empty) == .Some("")
+
+    let single = "x"
+    let s00 = mk_stdin(single, 0, 0)
+    let s99 = mk_stdin(single, 99, 99)
+    assert s00.get_snippet_up_to(s00) == .Some("")
+    assert s00.get_snippet_up_to(s99) == .Some("x")
+    assert s99.get_snippet_up_to(s00).is_none()
+
+    let multi = "asdf\njkl\nqwer"
+    assert mk_stdin(multi, 1, 1).get_snippet_up_to(mk_stdin(multi, 1, 2)) == .Some("a")
+    assert mk_stdin(multi, 1, 2).get_snippet_up_to(mk_stdin(multi, 1, 3)) == .Some("s")
+    assert mk_stdin(multi, 1, 2).get_snippet_up_to(mk_stdin(multi, 2, 2)) == .Some("sdf\nj")
+    assert mk_stdin(multi, 1, 2).get_snippet_up_to(mk_stdin(multi, 3, 2)) == .Some("sdf\njkl\nq")
+    assert mk_stdin(multi, 1, 2).get_snippet_up_to(mk_stdin(multi, 2, 99)) == .Some("sdf\njkl")
+    assert mk_stdin(multi, 1, 4).get_snippet_up_to(mk_stdin(multi, 2, 99)) == .Some("f\njkl")
+    assert mk_stdin(multi, 1, 5).get_snippet_up_to(mk_stdin(multi, 2, 99)) == .Some("\njkl")
+    assert mk_stdin(multi, 1, 6).get_snippet_up_to(mk_stdin(multi, 2, 99)) == .Some("\njkl")
+    assert mk_stdin(multi, 1, 1).get_snippet_up_to(mk_stdin(multi, 2, 0)) == .Some("asdf\n")
+
+    let ex = "  unambiguous = \n    /** Very close */\n    x: x;\n# ok\n"
+    assert mk_stdin(ex, 2, 5).get_snippet_up_to(mk_stdin(ex, 2, 22)) == .Some("/** Very close */")
+}
+
+test "position format and get_code_lines" {
+    let p_none = nix_util.position.Pos { line: 0, column: 0, origin: .None }
+    assert !p_none.is_valid()
+    assert p_none.get_source_path().is_none()
+    assert p_none.format(true) == "«none»:0"
+    assert p_none.get_code_lines().is_none()
+
+    let p_file = nix_util.position.Pos { line: 1, column: 1, origin: .File { path: "/a.nix", content: .None } }
+    assert p_file.is_valid()
+    assert p_file.get_source_path() == .Some("/a.nix")
+
+    let p = mk_stdin("line1\nline2\nline3", 2, 3)
+    assert p.is_valid()
+    assert p.get_source_path().is_none()
+    assert p.format(true) == "«stdin»:2:3"
+    assert p.format(false) == "2:3"
+
+    let .Some(loc) = p.get_code_lines() else {
+        assert false
+        return
+    }
+    assert loc.prev_line == .Some("line1")
+    assert loc.err_line == .Some("line2")
+    assert loc.next_line == .Some("line3")
+}
