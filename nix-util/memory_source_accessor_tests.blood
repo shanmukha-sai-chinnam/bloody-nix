@@ -1,0 +1,229 @@
+namespace nix_util.memory_source_accessor
+
+// Tests mirroring `src/libutil-tests/memory-source-accessor.cc` plus
+// `resolve_symlinks`, `empty_directory`, and `hash_path` integration.
+
+priv fn setup() -> MemorySourceAccessor {
+    let a = new()
+    a.set_path_display("somepath", "")
+    a
+}
+
+priv fn must_canon(s: str) -> nix_util.canon_path.CanonPath fails { nix_util.canon_path.BadCanonPath } {
+    nix_util.canon_path.parse(s)?
+}
+
+test "read_file, read_directory, read_link error cases" {
+    let a = setup()
+    a.add_directory(nix_util.canon_path.root())?
+    let p_missing = must_canon("nonexistent")?
+    let p_subdir = must_canon("subdir")?
+    let p_file = must_canon("file")?
+
+    let err_nf = try {
+        let _ = a.read_file(p_missing)?
+        ""
+    } catch {
+        e => e.message()
+    }
+    assert err_nf.contains("somepath/nonexistent")
+    assert err_nf.contains("does not exist")
+
+    a.add_directory(p_subdir)?
+    let err_not_reg = try {
+        let _ = a.read_file(p_subdir)?
+        ""
+    } catch {
+        e => e.message()
+    }
+    assert err_not_reg.contains("somepath/subdir")
+    assert err_not_reg.contains("is not a regular file")
+
+    let err_dir_nf = try {
+        let _ = a.read_directory(p_missing)?
+        ""
+    } catch {
+        e => e.message()
+    }
+    assert err_dir_nf.contains("does not exist")
+
+    a.add_file_str(p_file, "", false)?
+    let err_not_dir = try {
+        let _ = a.read_directory(p_file)?
+        ""
+    } catch {
+        e => e.message()
+    }
+    assert err_not_dir.contains("somepath/file")
+    assert err_not_dir.contains("is not a directory")
+
+    let err_link_nf = try {
+        let _ = a.read_link(p_missing)?
+        ""
+    } catch {
+        e => e.message()
+    }
+    assert err_link_nf.contains("does not exist")
+
+    let err_not_sym = try {
+        let _ = a.read_link(p_file)?
+        ""
+    } catch {
+        e => e.message()
+    }
+    assert err_not_sym.contains("somepath/file")
+    assert err_not_sym.contains("is not a symbolic link")
+}
+
+test "add_* parent and type mismatch errors" {
+    let a = setup()
+    let p_file = must_canon("file")?
+    let p_file_child = must_canon("file/child")?
+    let p_subdir = must_canon("subdir")?
+    a.add_file_str(p_file, "", false)?
+    a.add_directory(p_subdir)?
+
+    let e1 = try {
+        a.add_file_str(p_file_child, "contents", false)?
+        ""
+    } catch {
+        e => e.message()
+    }
+    assert e1.contains("somepath/file")
+    assert e1.contains("is not a directory")
+
+    let e2 = try {
+        a.add_file_str(p_subdir, "contents", false)?
+        ""
+    } catch {
+        e => e.message()
+    }
+    assert e2.contains("somepath/subdir")
+    assert e2.contains("is not a regular file")
+
+    let e3 = try {
+        a.add_directory(p_file_child)?
+        ""
+    } catch {
+        e => e.message()
+    }
+    assert e3.contains("is not a directory")
+
+    let e4 = try {
+        a.add_symlink(p_file_child, "target")?
+        ""
+    } catch {
+        e => e.message()
+    }
+    assert e4.contains("is not a directory")
+
+    let e5 = try {
+        a.add_symlink(p_file, "target")?
+        ""
+    } catch {
+        e => e.message()
+    }
+    assert e5.contains("is not a symbolic link")
+}
+
+test "strict create rejects already existing root and child" {
+    let a = setup()
+    let first: [u8] = "first"
+    let p_sub_file = must_canon("subdir/file")?
+    a.create_file_strict(nix_util.canon_path.root(), first, false)?
+    let e_root = try {
+        a.create_symlink_strict(nix_util.canon_path.root(), "second")?
+        ""
+    } catch {
+        e => e.message()
+    }
+    assert e_root.contains("already exists")
+    assert a.read_file_str(nix_util.canon_path.root())? == "first"
+
+    let b = setup()
+    b.create_file_strict(p_sub_file, first, false)?
+    let e_child = try {
+        b.create_symlink_strict(p_sub_file, "second")?
+        ""
+    } catch {
+        e => e.message()
+    }
+    assert e_child.contains("somepath/subdir/file")
+    assert e_child.contains("already exists")
+    assert b.read_file_str(p_sub_file)? == "first"
+}
+
+test "path_exists and add_file through regular file and symlink" {
+    let a = setup()
+    let p_file = must_canon("file")?
+    let p_file_child = must_canon("file/child")?
+    let p_link = must_canon("link")?
+    let p_link_child = must_canon("link/child")?
+    a.add_file_str(p_file, "", false)?
+    assert !a.path_exists(p_file_child)?
+    assert a.maybe_lstat(p_file_child)? is .None
+
+    a.add_symlink(p_link, "target")?
+    let e_exists = try {
+        let _ = a.path_exists(p_link_child)?
+        ""
+    } catch {
+        e => e.message()
+    }
+    assert e_exists.contains("somepath/link")
+    assert e_exists.contains("is a symlink")
+
+    let e_add = try {
+        a.add_file_str(p_link_child, "contents", false)?
+        ""
+    } catch {
+        e => e.message()
+    }
+    assert e_add.contains("somepath/link")
+    assert e_add.contains("is a symlink")
+}
+
+test "resolve_symlinks full, ancestors, and loop detection" {
+    let a = setup()
+    let p_alias = must_canon("dirlink/alias.txt")?
+    let p_loop = must_canon("loop1")?
+    a.add_file_str(must_canon("sub/real.txt")?, "ok", false)?
+    a.add_symlink(must_canon("dirlink")?, "sub")?
+    a.add_symlink(must_canon("sub/alias.txt")?, "real.txt")?
+    a.add_symlink(p_loop, "loop2")?
+    a.add_symlink(must_canon("loop2")?, "loop1")?
+
+    let anc = a.resolve_symlinks(p_alias, .Ancestors)?
+    assert anc.abs() == "/sub/alias.txt"
+
+    let full = a.resolve_symlinks(p_alias, .Full)?
+    assert full.abs() == "/sub/real.txt"
+
+    let e_loop = try {
+        let _ = a.resolve_symlinks(p_loop, .Full)?
+        ""
+    } catch {
+        e => e.message()
+    }
+    assert e_loop.contains("infinite symlink recursion")
+}
+
+test "empty_directory and hash_path match nix 2.35.6 vector" {
+    let empty = empty_directory()
+    assert empty.show_path(nix_util.canon_path.root()) == "/"
+    assert empty.read_directory(nix_util.canon_path.root())?.len() == 0
+
+    let a = new()
+    a.add_file_str(must_canon("a.txt")?, "hi\n", false)?
+    a.add_symlink(must_canon("link")?, "a.txt")?
+    a.add_file_str(must_canon("sub/run.sh")?, "#!/bin/sh\n", true)?
+
+    let entries = a.read_directory(nix_util.canon_path.root())?
+    assert entries.len() == 3
+    assert entries[0].name.as_str() == "a.txt"
+    assert entries[1].name.as_str() == "link"
+    assert entries[2].name.as_str() == "sub"
+
+    let h = a.hash_path(nix_util.canon_path.root(), .SHA256)?
+    assert h.to_str(.SRI, true) == "sha256-4W3AJF2i+oHjh04tSqssSbCYmEoAokP4M5AvxnMenrI="
+}

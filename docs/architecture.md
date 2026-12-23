@@ -33,12 +33,14 @@ bnix/
     ├── hash.blood
     ├── hilite.blood
     ├── json_utils.blood
+    ├── memory_source_accessor.blood
     ├── merkle_files.blood
     ├── nar.blood
     ├── nar_listing.blood
     ├── pos_table.blood
     ├── position.blood
     ├── serialise.blood
+    ├── source_accessor.blood
     ├── strings.blood
     ├── suggestions.blood
     ├── table.blood
@@ -88,6 +90,8 @@ bnix/
 | `environment_variables` | Mutates process-global `environ` (`setEnv`/`unsetEnv`/`clearEnv`/`replaceEnv`) | Reads via `std.sys.Env` capability; mutation adapted to pure `std.sys.EnvMap` helpers (`clear_env_map`, `replace_env_map`) |
 | `terminal` | Static `cached[2]`, global `Sync<winsize>` cache, `ptsname_r`, full `widechar_width.h` | Live `should_ansi` evaluation for capability testing; direct `std.sys.Tty.winsize(fd)`; `getPtsName` deferred; compact Unicode 16 width ranges |
 | `error` / `system-error` | `BaseError` exception hierarchy, `throwClone`, `handleExceptions`, `panic`, `unreachable`, `errno`/`WinError`, by-value `tracesSeen` bug in `printSkippedTracesMaybe` | Typed `ErrorInfo`/`ErrorKind`/`SystemError` (`std.sys.IoKind`); `mut seen` actually clears duplicate set after `>5` omitted frames as documented; `_NIX_EVAL_SHOW_UNKNOWN_LOCATIONS` passed via `ErrorFormatOpts` |
+| `source_accessor` | Virtual base class, atomic `number`, `enable_shared_from_this`, `OsCanonPath` errors | Shared value types (`FileType`, `Stat`, `DirEntry`, `AccessorError`, `PathDisplay`) for concrete accessors |
+| `memory_source_accessor` | Separate `fso::VariantT`, `MemorySink` callbacks, JSON characterization glue | Reuses sorted `nix_util.nar.NarNode` directly (zero-copy `hash_path`); `create_*_strict` preserve already-exists errors; `resolve_symlinks` depth limit 1024 |
 
 ## Toolchain Notes
 

@@ -1,0 +1,500 @@
+namespace nix_util.memory_source_accessor
+
+// Port of `src/libutil/memory-source-accessor.cc` and
+// `src/libutil/include/nix/util/memory-source-accessor.hh`.
+//
+// Reuses `nix_util.nar.NarNode` / `NarEntry` (sorted by name) directly as the
+// in-memory tree representation so `to_nar_node` / `hash_path` / `git` /
+// `file_content_address` compose with zero conversion overhead.
+//
+// Deferred / C++-only items:
+// - `MemorySink` callback-based streaming sink (replaced by direct `add_*` and
+//   `insert_strict_*` helpers preserving already-exists checks).
+// - nlohmann JSON characterization glue (`JSON_IMPL`).
+
+/// In-memory read/write source accessor (ports `nix::MemorySourceAccessor`).
+@derive(Eq, Show)
+pub struct MemorySourceAccessor {
+    root: Option<nix_util.nar.NarNode>
+    display: nix_util.source_accessor.PathDisplay
+    fingerprint: Option<str>
+}
+
+/// Creates an empty `MemorySourceAccessor` with default display prefix `«unknown»`.
+pub fn new() -> MemorySourceAccessor {
+    MemorySourceAccessor {
+        root: .None,
+        display: nix_util.source_accessor.default_path_display(),
+        fingerprint: .None,
+    }
+}
+
+/// Creates an accessor containing only an empty root directory with cleared display prefix
+/// (ports `nix::makeEmptyDirectorySourceAccessor`).
+pub fn empty_directory() -> MemorySourceAccessor {
+    MemorySourceAccessor {
+        root: .Some(.Directory { entries: [] }),
+        display: nix_util.source_accessor.PathDisplay { prefix: "", suffix: "" },
+        fingerprint: .None,
+    }
+}
+
+/// Sets the display prefix and suffix used in error messages.
+pub fn MemorySourceAccessor.set_path_display(mut a: MemorySourceAccessor, prefix: str, suffix: str) {
+    a.display = nix_util.source_accessor.PathDisplay {
+        prefix: prefix.clone(),
+        suffix: suffix.clone(),
+    }
+}
+
+/// Renders a human-readable path string (ports `SourceAccessor::showPath`).
+pub fn MemorySourceAccessor.show_path(a: MemorySourceAccessor, path: nix_util.canon_path.CanonPath) -> str {
+    a.display.show_path(path)
+}
+
+priv fn find_entry_index(entries: [nix_util.nar.NarEntry], name: str) -> Option<u64> {
+    for i in 0..entries.len() {
+        if entries[i].name == name {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn insert_entry_sorted(mut entries: Vec<nix_util.nar.NarEntry>, entry: nix_util.nar.NarEntry) -> u64 {
+    let idx: u64 = 0
+    while idx < entries.len() && entries[idx].name.cmp(entry.name) == .Less {
+        idx = idx + 1
+    }
+    let next = Vec.with_capacity<nix_util.nar.NarEntry>(entries.len() + 1)
+    for i in 0..idx {
+        next.push(entries[i].clone())
+    }
+    next.push(entry.clone())
+    for i in idx..entries.len() {
+        next.push(entries[i].clone())
+    }
+    entries = next
+    idx
+}
+
+priv fn symlink_err(a: MemorySourceAccessor, cur_path: nix_util.canon_path.CanonPath) -> nix_util.source_accessor.AccessorError {
+    let shown = a.show_path(cur_path)
+    let msg = std.bytes.Bytes.new()
+    msg.push_str("file '")
+    msg.push_str(shown)
+    msg.push_str("' is a symlink")
+    .SymlinkNotAllowed { path: cur_path.abs(), msg: msg.into_str_lossy() }
+}
+
+priv fn lookup_node(
+    a: MemorySourceAccessor,
+    node: nix_util.nar.NarNode,
+    comps: [str],
+    depth: u64,
+    cur_path: nix_util.canon_path.CanonPath,
+) -> Option<nix_util.nar.NarNode> fails { nix_util.source_accessor.AccessorError } {
+    if depth >= comps.len() {
+        return .Some(node.clone())
+    }
+    match node {
+        .Directory { entries } => {
+            let name = comps[depth]
+            match find_entry_index(entries.view_of(), name) {
+                .None => .None
+                .Some(idx) => {
+                    let next_path = cur_path.clone()
+                    let _ = next_path.push(name) catch {
+                        nix_util.canon_path.BadCanonPath { .. } => {
+                            fail .InvalidPath { msg: "invalid path component" }
+                        }
+                    }
+                    lookup_node(a, entries[idx].node, comps, depth + 1, next_path)?
+                }
+            }
+        }
+        .Symlink { .. } => {
+            fail symlink_err(a, cur_path)
+        }
+        .Regular { .. } => .None
+    }
+}
+
+priv fn get_node(
+    a: MemorySourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> Option<nix_util.nar.NarNode> fails { nix_util.source_accessor.AccessorError } {
+    match a.root {
+        .None => .None
+        .Some(root_node) => {
+            let comps = path.components()
+            lookup_node(a, root_node, comps.view_of(), 0, nix_util.canon_path.root())?
+        }
+    }
+}
+
+/// Inserts or updates `new_node` at `path` inside `node`, creating intermediate directories
+/// and rejecting non-directory/symlink parents or mismatched existing node kinds.
+priv fn upsert_node(
+    a: MemorySourceAccessor,
+    node: nix_util.nar.NarNode,
+    comps: [str],
+    depth: u64,
+    cur_path: nix_util.canon_path.CanonPath,
+    new_node: nix_util.nar.NarNode,
+    strict_new: bool,
+) -> nix_util.nar.NarNode fails { nix_util.source_accessor.AccessorError } {
+    if depth >= comps.len() {
+        if strict_new {
+            fail .AlreadyExists { path: a.show_path(cur_path) }
+        }
+        let target_is_reg = new_node is .Regular { .. }
+        let target_is_dir = new_node is .Directory { .. }
+        let target_is_sym = new_node is .Symlink { .. }
+        if target_is_reg && !(node is .Regular { .. }) {
+            fail .NotARegularFile { path: a.show_path(cur_path) }
+        }
+        if target_is_dir && !(node is .Directory { .. }) {
+            fail .NotADirectory { path: a.show_path(cur_path) }
+        }
+        if target_is_sym && !(node is .Symlink { .. }) {
+            fail .NotASymlink { path: a.show_path(cur_path) }
+        }
+        return new_node.clone()
+    }
+
+    match node {
+        .Directory { entries } => {
+            let name = comps[depth]
+            let next_path = cur_path.clone()
+            let _ = next_path.push(name) catch {
+                nix_util.canon_path.BadCanonPath { .. } => {
+                    fail .InvalidPath { msg: "invalid path component" }
+                }
+            }
+            let updated_entries = entries.clone()
+            match find_entry_index(updated_entries.view_of(), name) {
+                .None => {
+                    let is_last = depth + 1 == comps.len()
+                    let child = if is_last {
+                        new_node.clone()
+                    } else {
+                        let empty_dir: nix_util.nar.NarNode = .Directory { entries: [] }
+                        upsert_node(a, empty_dir, comps, depth + 1, next_path, new_node, strict_new)?
+                    }
+                    let _ = insert_entry_sorted(
+                        mut updated_entries,
+                        nix_util.nar.NarEntry { name: name.clone(), node: child },
+                    )
+                }
+                .Some(idx) => {
+                    let child = upsert_node(
+                        a,
+                        updated_entries[idx].node,
+                        comps,
+                        depth + 1,
+                        next_path,
+                        new_node,
+                        strict_new,
+                    )?
+                    updated_entries[idx].node = child
+                }
+            }
+            .Directory { entries: updated_entries }
+        }
+        .Symlink { .. } => {
+            fail symlink_err(a, cur_path)
+        }
+        .Regular { .. } => {
+            fail .NotADirectory { path: a.show_path(cur_path) }
+        }
+    }
+}
+
+priv fn add_node(
+    mut a: MemorySourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+    new_node: nix_util.nar.NarNode,
+    strict_new: bool,
+) fails { nix_util.source_accessor.AccessorError } {
+    if a.root is .None {
+        if path.is_root() {
+            a.root = .Some(new_node.clone())
+            return
+        }
+        a.root = .Some(.Directory { entries: [] })
+    }
+    match a.root {
+        .None => {}
+        .Some(root_node) => {
+            let comps = path.components()
+            let updated = upsert_node(
+                a,
+                root_node,
+                comps.view_of(),
+                0,
+                nix_util.canon_path.root(),
+                new_node,
+                strict_new,
+            )?
+            a.root = .Some(updated)
+        }
+    }
+}
+
+/// Inserts or replaces a regular file at `path`, creating parent directories as needed
+/// (ports `MemorySourceAccessor::addFile`).
+pub fn MemorySourceAccessor.add_file(
+    mut a: MemorySourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+    contents: [u8],
+    executable: bool,
+) fails { nix_util.source_accessor.AccessorError } {
+    let buf = Vec.with_capacity<u8>(contents.len())
+    for i in 0..contents.len() {
+        buf.push(contents[i])
+    }
+    add_node(mut a, path, .Regular { executable: executable, contents: buf }, false)?
+}
+
+/// Convenience string overload for `add_file`.
+pub fn MemorySourceAccessor.add_file_str(
+    mut a: MemorySourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+    contents: str,
+    executable: bool,
+) fails { nix_util.source_accessor.AccessorError } {
+    let bytes: [u8] = contents
+    a.add_file(path, bytes, executable)?
+}
+
+/// Inserts a new empty directory at `path` (or validates an existing directory).
+/// Ports `MemorySourceAccessor::addDirectory`.
+pub fn MemorySourceAccessor.add_directory(
+    mut a: MemorySourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) fails { nix_util.source_accessor.AccessorError } {
+    add_node(mut a, path, .Directory { entries: [] }, false)?
+}
+
+/// Inserts or replaces a symlink at `path` (ports `MemorySourceAccessor::addSymlink`).
+pub fn MemorySourceAccessor.add_symlink(
+    mut a: MemorySourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+    target: str,
+) fails { nix_util.source_accessor.AccessorError } {
+    add_node(mut a, path, .Symlink { target: target.clone() }, false)?
+}
+
+/// Strictly inserts a new regular file, failing with `.AlreadyExists` if `path` exists
+/// (mirrors `MemorySink::createRegularFile`).
+pub fn MemorySourceAccessor.create_file_strict(
+    mut a: MemorySourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+    contents: [u8],
+    executable: bool,
+) fails { nix_util.source_accessor.AccessorError } {
+    let buf = Vec.with_capacity<u8>(contents.len())
+    for i in 0..contents.len() {
+        buf.push(contents[i])
+    }
+    add_node(mut a, path, .Regular { executable: executable, contents: buf }, true)?
+}
+
+/// Strictly inserts a new symlink, failing with `.AlreadyExists` if `path` exists
+/// (mirrors `MemorySink::createSymlink`).
+pub fn MemorySourceAccessor.create_symlink_strict(
+    mut a: MemorySourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+    target: str,
+) fails { nix_util.source_accessor.AccessorError } {
+    add_node(mut a, path, .Symlink { target: target.clone() }, true)?
+}
+
+/// Returns `Stat` for `path`, or `.None` if absent (ports `maybeLstat`).
+pub fn MemorySourceAccessor.maybe_lstat(
+    a: MemorySourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> Option<nix_util.source_accessor.Stat> fails { nix_util.source_accessor.AccessorError } {
+    match get_node(a, path)? {
+        .None => .None
+        .Some(node) => .Some(nix_util.source_accessor.nar_node_stat(node))
+    }
+}
+
+/// Returns `Stat` for `path`, failing with `.FileNotFound` if absent (ports `lstat`).
+pub fn MemorySourceAccessor.lstat(
+    a: MemorySourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> nix_util.source_accessor.Stat fails { nix_util.source_accessor.AccessorError } {
+    match a.maybe_lstat(path)? {
+        .Some(st) => st
+        .None => fail .FileNotFound { path: a.show_path(path) }
+    }
+}
+
+/// Returns true if `path` exists (ports `pathExists`).
+pub fn MemorySourceAccessor.path_exists(
+    a: MemorySourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> bool fails { nix_util.source_accessor.AccessorError } {
+    a.maybe_lstat(path)? is .Some(_)
+}
+
+/// Reads the raw bytes of the regular file at `path` (ports `readFile`).
+pub fn MemorySourceAccessor.read_file(
+    a: MemorySourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> Vec<u8> fails { nix_util.source_accessor.AccessorError } {
+    match get_node(a, path)? {
+        .None => fail .FileNotFound { path: a.show_path(path) }
+        .Some(node) => match node {
+            .Regular { contents, .. } => contents.clone()
+            .Directory { .. } => fail .NotARegularFile { path: a.show_path(path) }
+            .Symlink { .. } => fail symlink_err(a, path)
+        }
+    }
+}
+
+/// Reads the regular file at `path` as a string (lossy UTF-8 convenience).
+pub fn MemorySourceAccessor.read_file_str(
+    a: MemorySourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> str fails { nix_util.source_accessor.AccessorError } {
+    let bytes = a.read_file(path)?
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(bytes.view_of())
+    out.into_str_lossy()
+}
+
+/// Lists the sorted entries of directory `path` (ports `readDirectory`).
+pub fn MemorySourceAccessor.read_directory(
+    a: MemorySourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> Vec<nix_util.source_accessor.DirEntry> fails { nix_util.source_accessor.AccessorError } {
+    match get_node(a, path)? {
+        .None => fail .FileNotFound { path: a.show_path(path) }
+        .Some(node) => match node {
+            .Directory { entries } => {
+                let out = Vec.with_capacity<nix_util.source_accessor.DirEntry>(entries.len())
+                for i in 0..entries.len() {
+                    let st = nix_util.source_accessor.nar_node_stat(entries[i].node)
+                    out.push(nix_util.source_accessor.DirEntry {
+                        name: nix_util.filename.from_unchecked(entries[i].name),
+                        entry_type: .Some(st.file_type),
+                    })
+                }
+                out
+            }
+            .Regular { .. } => fail .NotADirectory { path: a.show_path(path) }
+            .Symlink { .. } => fail symlink_err(a, path)
+        }
+    }
+}
+
+/// Reads the target of the symlink at `path` (ports `readLink`).
+pub fn MemorySourceAccessor.read_link(
+    a: MemorySourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> str fails { nix_util.source_accessor.AccessorError } {
+    match get_node(a, path)? {
+        .None => fail .FileNotFound { path: a.show_path(path) }
+        .Some(node) => match node {
+            .Symlink { target } => target.clone()
+            _ => fail .NotASymlink { path: a.show_path(path) }
+        }
+    }
+}
+
+/// Resolves symlinks in `path` according to `mode` (limit 1024 hops).
+/// Ports `SourceAccessor::resolveSymlinks`.
+pub fn MemorySourceAccessor.resolve_symlinks(
+    a: MemorySourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+    mode: nix_util.source_accessor.SymlinkResolution,
+) -> nix_util.canon_path.CanonPath fails { nix_util.source_accessor.AccessorError } {
+    let res = nix_util.canon_path.root()
+    let links_allowed: u64 = 1024
+    let todo = path.components()
+    let idx: u64 = 0
+
+    while idx < todo.len() {
+        let c = todo[idx]
+        idx = idx + 1
+        if c.len() == 0 || c == "." {
+            continue
+        }
+        if c == ".." {
+            if !res.is_root() {
+                let _ = res.pop() catch {
+                    nix_util.canon_path.BadCanonPath { .. } => {
+                        fail .InvalidPath { msg: "cannot pop root path" }
+                    }
+                }
+            }
+            continue
+        }
+        let _ = res.push(c) catch {
+            nix_util.canon_path.BadCanonPath { .. } => {
+                fail .InvalidPath { msg: "invalid path component" }
+            }
+        }
+        let more_left = idx < todo.len()
+        if mode == .Full || more_left {
+            match a.maybe_lstat(res)? {
+                .Some(st) => {
+                    if st.file_type == .Symlink {
+                        if links_allowed == 0 {
+                            fail .SymlinkResolutionTooDeep { path: a.show_path(path) }
+                        }
+                        links_allowed = links_allowed - 1
+                        let target = a.read_link(res)?
+                        let tbytes: [u8] = target
+                        if tbytes.len() > 0 && tbytes[0] == '/' {
+                            res = nix_util.canon_path.root()
+                        } else if !res.is_root() {
+                            let _ = res.pop() catch {
+                                nix_util.canon_path.BadCanonPath { .. } => {
+                                    fail .InvalidPath { msg: "cannot pop root path" }
+                                }
+                            }
+                        }
+                        let parts = nix_util.strings.tokenize(target, "/")
+                        let next_todo = Vec.with_capacity<str>(parts.len() + (todo.len() - idx))
+                        for p in 0..parts.len() {
+                            next_todo.push(parts[p].clone())
+                        }
+                        for r in idx..todo.len() {
+                            next_todo.push(todo[r].clone())
+                        }
+                        todo = next_todo
+                        idx = 0
+                    }
+                }
+                .None => {}
+            }
+        }
+    }
+    res
+}
+
+/// Returns the `NarNode` at `path` (failing with `.FileNotFound` if absent).
+pub fn MemorySourceAccessor.get_nar_node(
+    a: MemorySourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> nix_util.nar.NarNode fails { nix_util.source_accessor.AccessorError } {
+    match get_node(a, path)? {
+        .Some(node) => node
+        .None => fail .FileNotFound { path: a.show_path(path) }
+    }
+}
+
+/// Computes the NAR hash of `path` using `algo` (ports `SourceAccessor::hashPath`).
+pub fn MemorySourceAccessor.hash_path(
+    a: MemorySourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+    algo: nix_util.hash.HashAlgorithm,
+) -> nix_util.hash.Hash fails { nix_util.source_accessor.AccessorError, nix_util.hash.BadHash, nix_util.nar.BadArchive } {
+    let node = a.get_nar_node(path)?
+    nix_util.nar.hash_nar_node(node, algo)?.hash
+}

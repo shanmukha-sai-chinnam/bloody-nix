@@ -1,0 +1,179 @@
+namespace nix_util.source_accessor
+
+// Port of shared types and helpers from `src/libutil/source-accessor.cc`
+// and `src/libutil/include/nix/util/source-accessor.hh`.
+//
+// Deferred / C++-only items:
+// - `SourceAccessor` virtual base class / `std::enable_shared_from_this` / atomic `number`
+//   (Blood uses concrete accessor types sharing these types and helpers).
+// - `makeFSSourceAccessor`, `makeFSSourceAccessorOrError`, `makeUnionSourceAccessor`,
+//   `makeCachingSourceAccessor` (next Medium batches).
+// - `OsCanonPath` error constructors (platform path layer deferred).
+
+/// Symlink resolution mode (ports `nix::SymlinkResolution`).
+@derive(Copy, Eq, Show)
+pub enum SymlinkResolution {
+    Ancestors
+    Full
+}
+
+/// Filesystem node kind (ports `nix::SourceAccessor::Type`).
+@derive(Copy, Eq, Show)
+pub enum FileType {
+    Regular
+    Symlink
+    Directory
+    Char
+    Block
+    Socket
+    Fifo
+    Unknown
+}
+
+/// Metadata returned by `lstat` / `maybe_lstat` (ports `nix::SourceAccessor::Stat`).
+@derive(Copy, Eq, Show)
+pub struct Stat {
+    file_type: FileType
+    file_size: Option<u64>
+    is_executable: bool
+    nar_offset: Option<u64>
+}
+
+/// Returns true if this node type cannot be serialised into a NAR
+/// (ports `SourceAccessor::Stat::isNotNARSerialisable`).
+pub fn Stat.is_not_nar_serialisable(st: Stat) -> bool {
+    st.file_type != .Regular && st.file_type != .Symlink && st.file_type != .Directory
+}
+
+/// Returns Nix's canonical type string (ports `SourceAccessor::Stat::typeString`).
+pub fn Stat.type_string(st: Stat) -> str {
+    match st.file_type {
+        .Regular => "regular"
+        .Symlink => "symlink"
+        .Directory => "directory"
+        .Char => "character device"
+        .Block => "block device"
+        .Socket => "socket"
+        .Fifo => "fifo"
+        .Unknown => "unknown"
+    }
+}
+
+/// Single entry returned by `read_directory`.
+@derive(Eq, Show)
+pub struct DirEntry {
+    name: nix_util.filename.Filename
+    entry_type: Option<FileType>
+}
+
+/// Typed errors raised by source accessors (ports `SourceAccessorError` hierarchy).
+@derive(Eq, Show)
+pub enum AccessorError {
+    FileNotFound { path: str }
+    NotASymlink { path: str }
+    NotADirectory { path: str }
+    NotARegularFile { path: str }
+    AlreadyExists { path: str }
+    RestrictedPath { path: str }
+    SymlinkNotAllowed { path: str, msg: str }
+    SymlinkResolutionTooDeep { path: str }
+    InvalidPath { msg: str }
+    Other { msg: str }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn AccessorError.message(err: AccessorError) -> str {
+    let out = std.bytes.Bytes.new()
+    match err {
+        .FileNotFound { path } => {
+            out.push_str("file '")
+            out.push_str(path)
+            out.push_str("' does not exist")
+        }
+        .NotASymlink { path } => {
+            out.push_str("file '")
+            out.push_str(path)
+            out.push_str("' is not a symbolic link")
+        }
+        .NotADirectory { path } => {
+            out.push_str("file '")
+            out.push_str(path)
+            out.push_str("' is not a directory")
+        }
+        .NotARegularFile { path } => {
+            out.push_str("file '")
+            out.push_str(path)
+            out.push_str("' is not a regular file")
+        }
+        .AlreadyExists { path } => {
+            out.push_str("file '")
+            out.push_str(path)
+            out.push_str("' already exists")
+        }
+        .RestrictedPath { path } => {
+            out.push_str("access to path '")
+            out.push_str(path)
+            out.push_str("' is forbidden")
+        }
+        .SymlinkNotAllowed { msg, .. } => {
+            out.push_str(msg)
+        }
+        .SymlinkResolutionTooDeep { path } => {
+            out.push_str("infinite symlink recursion in path '")
+            out.push_str(path)
+            out.push_byte('\'')
+        }
+        .InvalidPath { msg } => {
+            out.push_str(msg)
+        }
+        .Other { msg } => {
+            out.push_str(msg)
+        }
+    }
+    out.into_str_lossy()
+}
+
+/// Display prefix/suffix pair used by `SourceAccessor::showPath`.
+@derive(Eq, Show)
+pub struct PathDisplay {
+    prefix: str
+    suffix: str
+}
+
+/// Returns the default `PathDisplay` matching `SourceAccessor()` (`«unknown»`).
+pub fn default_path_display() -> PathDisplay {
+    PathDisplay { prefix: "«unknown»", suffix: "" }
+}
+
+/// Renders `prefix + path.abs() + suffix` (ports `SourceAccessor::showPath`).
+pub fn PathDisplay.show_path(d: PathDisplay, path: nix_util.canon_path.CanonPath) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str(d.prefix)
+    out.push_str(path.abs())
+    out.push_str(d.suffix)
+    out.into_str_lossy()
+}
+
+/// Computes `Stat` metadata for a `nix_util.nar.NarNode`.
+pub fn nar_node_stat(node: nix_util.nar.NarNode) -> Stat {
+    match node {
+        .Regular { contents, executable } => Stat {
+            file_type: .Regular,
+            file_size: .Some(contents.len()),
+            is_executable: executable,
+            nar_offset: .None,
+        }
+        .Directory { .. } => Stat {
+            file_type: .Directory,
+            file_size: .None,
+            is_executable: false,
+            nar_offset: .None,
+        }
+        .Symlink { .. } => Stat {
+            file_type: .Symlink,
+            file_size: .None,
+            is_executable: false,
+            nar_offset: .None,
+        }
+    }
+}

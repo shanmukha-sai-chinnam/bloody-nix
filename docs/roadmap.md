@@ -10,7 +10,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 2 | Local check runner (`scripts/check.sh`) + GitHub Actions CI | Done |
 | Phase 3 | `hash.cc` + `archive.cc` NAR (`std.crypto`, verified vs `nix 2.35.6`) | Done (66 / 66 tests) |
 | Phase 4 | Benchmarks at scale (SHA-256 & NAR vs C++/OpenSSL) | Done |
-| Phase 5 | Remaining Medium `libutil` (content-address, NAR listing, git, merkle, env, terminal, error, CLI, config, FS, FFI) | In progress (8 done · 90 / 90 tests) |
+| Phase 5 | Remaining Medium `libutil` (content-address, NAR listing, git, merkle, env, terminal, error, source accessors, CLI, config, FS, FFI) | In progress (10 done · 96 / 96 tests) |
 | Phase 6 | High (`processes`, `async`, platform backends, `libstore`, `libexpr`, `libcmd`) | Planned |
 
 ## Easy — Pure Logic
@@ -56,13 +56,15 @@ All Easy pure-logic files are complete (OS FD / Boost.Coroutine2 parts of `seria
 | `environment-variables.cc` *(44 lines)* | `nix-util/environment_variables.blood` | `environment_variables_tests.blood` | `std.sys.Env` read wrappers + pure `EnvMap` helpers (`Env.Test` isolated) |
 | `terminal.cc` *(259 lines)* | `nix-util/terminal.blood` | `terminal_tests.blood` | `is_tty`, `is_output_a_real_terminal`, `should_ansi`, `filter_ansi_escapes`, `strip_ansi_escapes`, `char_width_utf8`, `get_window_size` |
 | `error.cc` *(528 lines)*, `system-error.cc` *(51 lines)* | `nix-util/error.blood` | `error_tests.blood` | `Verbosity`, `Trace`, `ErrorInfo`, `print_code_lines`, `show_error_info`, `ErrorKind`, `SystemError` (`std.sys.IoKind`) |
+| `source-accessor.cc` *(144 lines)* | `nix-util/source_accessor.blood` | `memory_source_accessor_tests.blood` | `SymlinkResolution`, `FileType`, `Stat`, `DirEntry`, `AccessorError`, `PathDisplay`, `nar_node_stat` |
+| `memory-source-accessor.cc` *(296 lines)* | `nix-util/memory_source_accessor.blood` | `memory_source_accessor_tests.blood` | In-memory accessor over sorted `NarNode`, strict create, `resolve_symlinks`, `empty_directory`, `hash_path` |
 
 ### Remaining
 
 - `bnix-hash` CLI wrapper
 - `nar-accessor.cc`, `nar-cache.cc`, `fs-sink.cc`
 - `args.cc`, `configuration.cc`, `config-global.cc`
-- `file-system.cc`, `file-descriptor.cc`, `source-accessor.cc`, `memory-source-accessor.cc`, `posix-source-accessor.cc`
+- `file-system.cc`, `file-descriptor.cc`, `posix-source-accessor.cc`
 - `logging.cc`, `tee-logger.cc`
 - `compression.cc`, `tarfile.cc`, `crypto.cc` (external C libs / FFI)
 
