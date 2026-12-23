@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (20 units ported) | In progress (126 / 126 tests) |
-| Phase 6 | High (`processes`, `async`, platform backends, `libstore`, `libexpr`, `libcmd`) | Planned |
+| Phase 6 | Split into 6.1–6.6 (helpers/accessors, OS/IPC, concurrency, `libstore`, `libexpr`, `libcmd`) | Planned |
 
 ## Easy — Pure Logic (18 / 18 files · 3,136 C++ lines)
 
@@ -72,8 +72,26 @@ OS FD and Boost.Coroutine2 stream classes from `serialise.cc` are deferred to Me
 - `file-system.cc`, `file-descriptor.cc`, `posix-source-accessor.cc`
 - `tarfile.cc`
 
-## High — OS, Concurrency, Upper Layers
+## Phase 6 — Subphases (Planned)
 
-- `processes.cc`, `signals.cc`, `users.cc`, `unix-domain-socket.cc`, `thread-pool.cc`, `async/`
-- Platform backends: `linux/`, `darwin/`, `freebsd/`, `windows/`
-- `libstore`, `libexpr`, `libcmd` / `nix` CLI
+### 6.1 — Remaining `libutil` helpers & accessors
+- `source-path.cc`, `caching-source-accessor.cc`, `mounted-source-accessor.cc`, `union-source-accessor.cc`
+- `compression-settings.cc`, `compute-levels.cc`, `os-canon-path.cc`, `os-filename.cc`, `exit.cc`, `executable-path.cc`, `current-process.cc`, `util.cc`
+- `bump-memory-resource.cc`, `library-versions.cc`, `register-library-versions.cc` (evaluate as C++-only / minimal stubs)
+
+### 6.2 — OS & IPC primitives (Linux-first)
+- `signals.cc`, `users.cc`, `unix-domain-socket.cc`, `processes.cc`
+- `unix/` and `linux/` backends (`darwin/`, `freebsd/`, `windows/` deferred until Linux parity)
+
+### 6.3 — Concurrency & streaming
+- `thread-pool.cc`, `async/`
+- Deferred OS FD and coroutine streams from `serialise.cc`
+
+### 6.4 — `libstore`
+- Store path parsing, derivation (`.drv`) format, NAR info, then local/read-only store before daemon/RPC
+
+### 6.5 — `libexpr`
+- Lexer/parser, AST, value representation, core evaluator
+
+### 6.6 — `libcmd` / `nix` CLI
+- Incremental subcommands alongside `bloody-nix-hash`
