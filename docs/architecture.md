@@ -3,13 +3,17 @@
 ## Layout
 
 ```text
-bnix/
+bloody-nix/
 ├── workspace.blood
 ├── README.md
-├── .github/workflows/ci.yml
+├── .github/workflows/
+│   ├── ci.yml
+│   └── pages.yml
 ├── scripts/check.sh
 ├── docs/
-│   ├── assets/bnix-logo.svg
+│   ├── .nojekyll
+│   ├── index.html
+│   ├── assets/bloody-nix-logo.svg
 │   ├── architecture.md
 │   ├── benchmarks.md
 │   └── roadmap.md

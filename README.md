@@ -1,16 +1,19 @@
 <p align="center">
-  <img src="docs/assets/bnix-logo.svg" alt="bnix logo" width="180" />
+  <img src="docs/assets/bloody-nix-logo.svg" alt="bloody-nix logo" width="180" />
 </p>
 
-<h1 align="center">bnix</h1>
+<h1 align="center">🩸 bloody-nix</h1>
 
 <p align="center">
   An incremental port of <a href="https://github.com/NixOS/nix">Nix</a> (C++) to <a href="https://github.com/anomalyco/blood">Blood</a>.
 </p>
 
 <p align="center">
-  <a href="https://github.com/shanmukha-sai-chinnam/bnix/actions/workflows/ci.yml">
-    <img src="https://github.com/shanmukha-sai-chinnam/bnix/actions/workflows/ci.yml/badge.svg" alt="CI" />
+  <a href="https://github.com/shanmukha-sai-chinnam/bloody-nix/actions/workflows/ci.yml">
+    <img src="https://github.com/shanmukha-sai-chinnam/bloody-nix/actions/workflows/ci.yml/badge.svg" alt="CI" />
+  </a>
+  <a href="https://shanmukha-sai-chinnam.github.io/bloody-nix/">
+    <img src="https://img.shields.io/badge/demo-bloody--nix-9e0014?style=flat" alt="Live Page" />
   </a>
 </p>
 

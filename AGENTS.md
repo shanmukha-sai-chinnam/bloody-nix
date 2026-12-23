@@ -1,4 +1,4 @@
-# bnix
+# bloody-nix
 
 Incremental port of Nix (C++, https://github.com/NixOS/nix) to Blood.
 
