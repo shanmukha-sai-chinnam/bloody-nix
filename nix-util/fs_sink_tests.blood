@@ -1,0 +1,183 @@
+namespace nix_util.fs_sink
+
+// Ports tests from `upstream/nix/src/libutil-tests/fs-sink.cc`.
+
+priv fn make_tree() -> nix_util.memory_source_accessor.MemorySourceAccessor fails {
+    nix_util.source_accessor.AccessorError,
+    nix_util.canon_path.BadCanonPath,
+} {
+    let a = nix_util.memory_source_accessor.new()
+    let cp_root = nix_util.canon_path.root()
+    let cp_file = nix_util.canon_path.parse("/file")?
+    let cp_script = nix_util.canon_path.parse("/script")?
+    let cp_dir = nix_util.canon_path.parse("/dir")?
+    let cp_nested = nix_util.canon_path.parse("/dir/nested")?
+    let cp_empty = nix_util.canon_path.parse("/dir/empty")?
+    let cp_link = nix_util.canon_path.parse("/link")?
+    a.add_directory(cp_root)?
+    a.add_file_str(cp_file, "contents", false)?
+    a.add_file_str(cp_script, "#!/bin/sh\n", true)?
+    a.add_directory(cp_dir)?
+    a.add_file_str(cp_nested, "nested contents", false)?
+    a.add_directory(cp_empty)?
+    a.add_symlink(cp_link, "dir/nested")?
+    a
+}
+
+priv fn to_nar_hash(
+    a: nix_util.memory_source_accessor.MemorySourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> nix_util.hash.Hash fails { nix_util.source_accessor.AccessorError, nix_util.nar.BadArchive } {
+    a.hash_path(path, .SHA256)?
+}
+
+test "copyRecursive copies full tree and subtree in memory" {
+    let from = make_tree()?
+    let to = nix_util.memory_source_accessor.new()
+    let root = nix_util.canon_path.root()
+    copy_recursive_to_memory(from, root, mut to, root)?
+    assert to_nar_hash(to, root)? == to_nar_hash(from, root)?
+
+    let sub = nix_util.memory_source_accessor.new()
+    let dir_cp = nix_util.canon_path.parse("/dir")?
+    copy_recursive_to_memory(from, dir_cp, mut sub, root)?
+    let entries = sub.read_directory(root)?
+    assert entries.len() == 2
+    assert entries[0].name.as_str() == "empty"
+    assert entries[1].name.as_str() == "nested"
+    assert to_nar_hash(sub, root)? == to_nar_hash(from, dir_cp)?
+}
+
+test "RegularFileSink captures file and rejects directory or symlink" {
+    let tree = make_tree()?
+    let file_cp = nix_util.canon_path.parse("/file")?
+    let dir_cp = nix_util.canon_path.parse("/dir")?
+    let link_cp = nix_util.canon_path.parse("/link")?
+
+    let s_file = copy_recursive_to_regular_file(tree, file_cp)?
+    assert s_file.regular
+    assert std.text.from_utf8_slice(s_file.contents.view_of())? == "contents"
+
+    let s_dir = copy_recursive_to_regular_file(tree, dir_cp)?
+    assert !s_dir.regular
+    assert s_dir.contents.len() == 0
+
+    let s_link = copy_recursive_to_regular_file(tree, link_cp)?
+    assert !s_link.regular
+    assert s_link.contents.len() == 0
+}
+
+test "NullFileSystemObjectSink accepts full tree" {
+    let tree = make_tree()?
+    copy_recursive_to_null(tree, nix_util.canon_path.root())?
+}
+
+test "parse_restore_target enforces empty, trailing slash, and dot rules" {
+    let empty_err = try {
+        let _ = parse_restore_target("")?
+        false
+    } catch {
+        SinkError.EmptyPath => true
+        SinkError.InvalidFilename { .. } => false
+        SinkError.UnsupportedFileType { .. } => false
+        SinkError.Accessor { .. } => false
+        SinkError.Io { .. } => false
+        SinkError.Archive { .. } => false
+    }
+    assert empty_err
+
+    let rel = parse_restore_target("out")?
+    assert rel.parent_path == "."
+    assert rel.name == "out"
+    assert !rel.must_be_directory
+
+    let dir_only = parse_restore_target("/tmp/out/")?
+    assert dir_only.parent_path == "/tmp"
+    assert dir_only.name == "out"
+    assert dir_only.must_be_directory
+
+    let dot_err = try {
+        let _ = parse_restore_target("/tmp/.")?
+        false
+    } catch {
+        SinkError.InvalidFilename { .. } => true
+        SinkError.EmptyPath => false
+        SinkError.UnsupportedFileType { .. } => false
+        SinkError.Accessor { .. } => false
+        SinkError.Io { .. } => false
+        SinkError.Archive { .. } => false
+    }
+    assert dot_err
+
+    let root_err = try {
+        let _ = parse_restore_target("/")?
+        false
+    } catch {
+        SinkError.InvalidFilename { .. } => true
+        SinkError.EmptyPath => false
+        SinkError.UnsupportedFileType { .. } => false
+        SinkError.Accessor { .. } => false
+        SinkError.Io { .. } => false
+        SinkError.Archive { .. } => false
+    }
+    assert root_err
+}
+
+test "RestoreSink restores tree, single file, and refuses existing entry or trailing slash file" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.with_prefix("bloody-nix-fs-sink")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+
+        let from = make_tree()?
+        let root = nix_util.canon_path.root()
+        let out_tree = "${dir}/out"
+        restore_from_memory_to_path(out_tree, from, root, false)?
+        let got_hash = nix_util.fs_nar.hash_fs_path(out_tree, .SHA256)?
+        assert got_hash == to_nar_hash(from, root)?
+
+        let out_file = "${dir}/single"
+        let file_cp = nix_util.canon_path.parse("/file")?
+        restore_from_memory_to_path(out_file, from, file_cp, false)?
+        let raw = std.sys.Fs.read(out_file)?
+        assert std.text.from_utf8_slice(raw.view_of())? == "contents"
+
+        // Refuse overwriting existing entry
+        let existing = "${dir}/existing"
+        std.sys.Fs.write(existing, std.bytes.of_str("already here"))?
+        let refused = try {
+            restore_from_memory_to_path(existing, from, file_cp, false)?
+            false
+        } catch {
+            SinkError.Io { err, .. } => err.kind == .Exists
+            SinkError.EmptyPath => false
+            SinkError.InvalidFilename { .. } => false
+            SinkError.UnsupportedFileType { .. } => false
+            SinkError.Accessor { .. } => false
+            SinkError.Archive { .. } => false
+        }
+        assert refused
+        let still = std.sys.Fs.read(existing)?
+        assert std.text.from_utf8_slice(still.view_of())? == "already here"
+
+        // Trailing slash requires directory (IsDir on regular file)
+        let eisdir = try {
+            restore_from_memory_to_path("${dir}/mustdir/", from, file_cp, false)?
+            false
+        } catch {
+            SinkError.Io { err, .. } => err.kind == .IsDir
+            SinkError.EmptyPath => false
+            SinkError.InvalidFilename { .. } => false
+            SinkError.UnsupportedFileType { .. } => false
+            SinkError.Accessor { .. } => false
+            SinkError.Archive { .. } => false
+        }
+        assert eisdir
+
+        // restore_nar_to_path round-trips a serialized NAR back to disk
+        let nar_bytes = nix_util.nar.dump_node_archive(from.get_nar_node(root)?)?
+        let out_nar = "${dir}/from_nar"
+        restore_nar_to_path(out_nar, nar_bytes.view_of(), false)?
+        assert nix_util.fs_nar.hash_fs_path(out_nar, .SHA256)? == to_nar_hash(from, root)?
+    }
+}

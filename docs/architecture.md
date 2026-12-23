@@ -53,6 +53,7 @@ bloody-nix/
     ├── file_content_address.blood
     ├── filename.blood
     ├── fs_nar.blood
+    ├── fs_sink.blood
     ├── git.blood
     ├── hash.blood
     ├── hilite.blood
@@ -129,6 +130,7 @@ bloody-nix/
 | `logging` / `tee-logger` | Global `logger` ptr, `Activity` RAII, `ProgressBar` TTY, `handleJSONLogMessage` | Exact `ActivityType`/`ResultType` wire IDs, `@nix` JSON encoders, `MemoryLogger`, `TeeLogger` (stdout to first logger only) |
 | `args` | Virtual `Args`/`MultiCommand`/`RootArgs` dispatch, `glob`, `ifstream` shebang | Exact `parse_shebang_content` state machine, `expand_compound_flags`, `Completion`, `needs_completion` |
 | `compression` | `xz`, `bzip2`, `br`, streaming `CompressionSink` | Pure-Blood `std.compress.gzip` + `std.compress.zstd` (zero FFI) with `max_out` limit; others fail `UnsupportedAlgo` |
+| `fs_sink` | `*at`-FD traversal, `fchmod`, `RestoreSinkHooks`, `preallocate-contents`, virtual vtables | Zero-FFI `std.sys.Fs` (`OpenHow.CreateNew`, `create_dir_mode`, `symlink`, `sync`), `RegularFileSink`, `NullFileSystemObjectSink`, `MemorySink` |
 
 ## Toolchain Notes
 
