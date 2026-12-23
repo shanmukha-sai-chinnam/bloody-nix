@@ -1,0 +1,81 @@
+namespace nix_util.terminal
+
+// Tests mirroring `src/libutil-tests/terminal.cc` plus capability-isolated
+// tests for `is_tty`, `is_output_a_real_terminal`, and `should_ansi`.
+
+test "filter_ansi_escapes empty and printable" {
+    assert filter_ansi_escapes_default("") == ""
+    let s = "09 2q304ruyhr slk2-19024 kjsadh sar f"
+    assert filter_ansi_escapes_default(s) == s
+}
+
+test "filter_ansi_escapes filters color codes and truncates width" {
+    let s = "\x1b[30m A \x1b[31m B \x1b[32m C \x1b[33m D \x1b[0m"
+    assert filter_ansi_escapes(s, true, 2) == " A"
+    assert filter_ansi_escapes(s, true, 3) == " A "
+    assert filter_ansi_escapes(s, true, 4) == " A  "
+    assert filter_ansi_escapes(s, true, 5) == " A  B"
+    assert filter_ansi_escapes(s, true, 8) == " A  B  C"
+
+    // Keeps SGR color sequences when filter_all == false without counting toward width
+    assert filter_ansi_escapes("\x1b[31mhi\x1b[0m!", false, 2) == "\x1b[31mhi\x1b[0m"
+}
+
+test "filter_ansi_escapes expands tabs" {
+    assert filter_ansi_escapes("foo\tbar\tbaz", true, 100) == "foo     bar     baz"
+    assert filter_ansi_escapes("foo\tbar", true, 5) == "foo  "
+}
+
+test "filter_ansi_escapes utf8 widths" {
+    assert filter_ansi_escapes("foobar", true, 5) == "fooba"
+    assert filter_ansi_escapes("fóóbär", true, 6) == "fóóbär"
+    assert filter_ansi_escapes("fóóbär", true, 5) == "fóóbä"
+    assert filter_ansi_escapes("fóóbär", true, 3) == "fóó"
+    assert filter_ansi_escapes("f€€bär", true, 4) == "f€€b"
+    assert filter_ansi_escapes("f𐍈𐍈bär", true, 4) == "f𐍈𐍈b"
+    assert filter_ansi_escapes("f🔍bar", true, 6) == "f🔍bar"
+    assert filter_ansi_escapes("f🔍bar", true, 3) == "f🔍"
+    assert filter_ansi_escapes("f🔍bar", true, 2) == "f"
+    assert filter_ansi_escapes("foo\u{0301}", true, 3) == "foo\u{0301}"
+}
+
+test "filter_ansi_escapes osc8 st and bell terminators" {
+    assert filter_ansi_escapes_default("\x1b]8;;http://example.com\x1b\\This is a link\x1b]8;;\x1b\\") == "This is a link"
+    assert filter_ansi_escapes_default("\x1b]8;;http://example.com\x07This is a link\x1b]8;;\x07") == "This is a link"
+    assert filter_ansi_escapes_default("\x1b]8;;http://example.com\x07\\This is a link\x1b]8;;\x07") == "\\This is a link"
+}
+
+test "strip_ansi_escapes removes escapes and keeps other text" {
+    assert strip_ansi_escapes("\x1b[1;31mfoo\x1b[0m bar") == "foo bar"
+    assert strip_ansi_escapes("\x1b]8;;http://example.com\x1b\\This is a link\x1b]8;;\x1b\\") == "This is a link"
+    assert strip_ansi_escapes("\x1b]8;;http://example.com\x07This is a link\x1b]8;;\x07") == "This is a link"
+    assert strip_ansi_escapes("foo\tbar\r\n\x07") == "foo\tbar\r\n\x07"
+    assert strip_ansi_escapes("f🔍b\x1b[32mar") == "f🔍bar"
+}
+
+test "should_ansi precedence rules" {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Test } {
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sys.Env.Test.set("TERM", "xterm-256color")
+        assert is_tty(2)
+        assert is_output_a_real_terminal(.Stderr)
+        assert should_ansi_stderr()
+
+        // dumb terminal disables ANSI unless forced
+        std.sys.Env.Test.set("TERM", "dumb")
+        assert !is_output_a_real_terminal(.Stderr)
+        assert !should_ansi_stderr()
+
+        // FORCE_COLOR / CLICOLOR_FORCE override non-tty / dumb TERM
+        std.sys.Env.Test.set("FORCE_COLOR", "1")
+        assert should_ansi(.Stdout)
+
+        // NO_COLOR / NOCOLOR always win
+        std.sys.Env.Test.set("NO_COLOR", "")
+        assert !should_ansi(.Stdout)
+
+        std.sys.Env.Test.unset("NO_COLOR")
+        std.sys.Env.Test.set("NOCOLOR", "1")
+        assert !should_ansi(.Stderr)
+    }
+}

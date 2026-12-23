@@ -22,8 +22,8 @@ blood check
 echo "==> blood lint"
 blood lint
 
-echo "==> blood test --engine vm"
-blood test --engine vm
+echo "==> BLOOD_TEST_VM=1 blood test --release (VM lane for pure tests, native for host tests)"
+BLOOD_TEST_VM=1 blood test --release
 
 # Default `--engine native --dev` hits a TLS link mismatch on NixOS-WSL
 # (ld.bfd binutils 2.46 + clang 21). Release mode links cleanly everywhere.

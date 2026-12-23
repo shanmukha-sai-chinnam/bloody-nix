@@ -70,3 +70,13 @@ test "suggestions best_matches, trim, merge, and deduplication" {
     assert nix_util.suggestions.empty().is_empty()
     assert nix_util.suggestions.empty().format_plain() == ""
 }
+
+test "suggestions format_ansi wraps warning color and filters escapes" {
+    let single = nix_util.suggestions.Suggestion { distance: 1, suggestion: "\x1b[31mfoo\x1b[0m" }
+    assert single.format_ansi() == "\x1b[35;1m\x1b[31mfoo\x1b[0m\x1b[0m"
+
+    let candidates: Vec<str> = ["fo", "baz"]
+    let suggs = nix_util.suggestions.best_matches(candidates.view_of(), "foo")
+    assert suggs.format_ansi() == "one of \x1b[35;1mfo\x1b[0m or \x1b[35;1mbaz\x1b[0m"
+    assert nix_util.suggestions.empty().format_ansi() == ""
+}

@@ -16,6 +16,7 @@ bnix/
 └── nix-util/
     ├── package.blood
     ├── lib.blood
+    ├── ansicolor.blood
     ├── base16.blood
     ├── base64.blood
     ├── base_nix32.blood
@@ -23,6 +24,8 @@ bnix/
     ├── checked_arithmetic.blood
     ├── compression_algo.blood
     ├── english.blood
+    ├── environment_variables.blood
+    ├── error.blood
     ├── experimental_features.blood
     ├── file_content_address.blood
     ├── filename.blood
@@ -39,6 +42,7 @@ bnix/
     ├── strings.blood
     ├── suggestions.blood
     ├── table.blood
+    ├── terminal.blood
     ├── url.blood
     ├── xml_writer.blood
     └── *_tests.blood
@@ -61,7 +65,7 @@ bnix/
 | `canon_path.pop` / `remove_prefix` | `assert` on root / non-prefix | Fails with `BadCanonPathKind.IsRoot` / `.NotWithin` |
 | `canon_path.parse` / `parse_from` | Checks NUL bytes after canonicalizing | Checks NUL bytes first; reports exact byte index `at` |
 | `canon_path` `canon_bytes` | Erases from `std::string` buffer | Tracks `(start, end)` slice stack (`O(1)` pop, single output alloc) |
-| `suggestions.format_plain` | Wraps in ANSI codes + `filterANSIEscapes` | Plain text until `terminal` / `ansicolor` are ported |
+| `suggestions.format_plain` / `format_ansi` | Wraps in ANSI codes + `filterANSIEscapes` | Both `format_plain` and `format_ansi` ported (reusing `ansicolor` + `terminal`) |
 | `table.format_table` | `assert`s uniform row widths | Fails with `TableError.RaggedRow` |
 | `hilite.hilite_matches` | Takes `boost::smatch` regex matches | Takes byte `Span { start, len }` ranges |
 | `xml_writer.XmlWriter` | `assert`s open/unclosed state | Fails with `XmlError.AlreadyClosed` / `.NoOpenElement` |
@@ -81,6 +85,9 @@ bnix/
 | `nar_listing` | `SourceAccessor` overloads | Zero-copy `parse_nar_listing` (records `file_size`/`nar_offset`), `list_nar_deep`/`shallow` |
 | `merkle_files` | `DirectorySink` abstract class | `Mode`, `decode_mode`, `mode_octal`, `TreeEntry` |
 | `git` | OS `SourcePath` / `DirectorySink` overloads | Blob/tree dump, parse, hash, `parse_ls_remote_line` over `NarNode` |
+| `environment_variables` | Mutates process-global `environ` (`setEnv`/`unsetEnv`/`clearEnv`/`replaceEnv`) | Reads via `std.sys.Env` capability; mutation adapted to pure `std.sys.EnvMap` helpers (`clear_env_map`, `replace_env_map`) |
+| `terminal` | Static `cached[2]`, global `Sync<winsize>` cache, `ptsname_r`, full `widechar_width.h` | Live `should_ansi` evaluation for capability testing; direct `std.sys.Tty.winsize(fd)`; `getPtsName` deferred; compact Unicode 16 width ranges |
+| `error` / `system-error` | `BaseError` exception hierarchy, `throwClone`, `handleExceptions`, `panic`, `unreachable`, `errno`/`WinError`, by-value `tracesSeen` bug in `printSkippedTracesMaybe` | Typed `ErrorInfo`/`ErrorKind`/`SystemError` (`std.sys.IoKind`); `mut seen` actually clears duplicate set after `>5` omitted frames as documented; `_NIX_EVAL_SHOW_UNKNOWN_LOCATIONS` passed via `ErrorFormatOpts` |
 
 ## Toolchain Notes
 

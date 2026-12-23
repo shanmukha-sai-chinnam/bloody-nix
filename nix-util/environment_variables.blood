@@ -1,0 +1,81 @@
+namespace nix_util.environment_variables
+
+// Port of `src/libutil/environment-variables.cc` and
+// `src/libutil/include/nix/util/environment-variables.hh`.
+//
+// In Blood, environment access is a capability service (`std.sys.Env`) rather than
+// mutable process-global `environ`.
+// - Read functions (`get_env`, `get_env_os`, `get_env_non_empty`,
+//   `get_env_os_non_empty`, `get_all_env`, `get_all_env_os`) delegate directly
+//   to `std.sys.Env`.
+// - Mutation helpers (`set_env`, `unset_env`, `clear_env`, `replace_env`) are
+//   deferred/adapted to pure `std.sys.EnvMap` / `std.sys.EnvPatch` builders
+//   (`env_map_empty`, `env_map_from_pairs`, `env_map_set`, `env_map_unset`).
+
+/// Returns the value of environment variable `key`, or `.None` if unset.
+/// An empty string `""` is returned as `.Some("")` (distinct from unset).
+pub fn get_env(key: str) -> Option<str> needs { std.sys.Env } {
+    std.sys.Env.var(key)
+}
+
+/// Byte-level variant of `get_env` (ports `getEnvOs`).
+pub fn get_env_os(key: str) -> Option<std.bytes.Bytes> needs { std.sys.Env } {
+    std.sys.Env.var_bytes(key)
+}
+
+/// Returns the value of `key`, or `.None` if unset or empty `""`
+/// (ports `getEnvNonEmpty`).
+pub fn get_env_non_empty(key: str) -> Option<str> needs { std.sys.Env } {
+    let val = get_env(key)
+    match val {
+        .None => .None
+        .Some(s) => {
+            if s.len() == 0 {
+                .None
+            } else {
+                .Some(s)
+            }
+        }
+    }
+}
+
+/// Byte-level variant of `get_env_non_empty` (ports `getEnvOsNonEmpty`).
+pub fn get_env_os_non_empty(key: str) -> Option<std.bytes.Bytes> needs { std.sys.Env } {
+    let val = get_env_os(key)
+    match val {
+        .None => .None
+        .Some(b) => {
+            if b.len() == 0 {
+                .None
+            } else {
+                .Some(b)
+            }
+        }
+    }
+}
+
+/// Returns all environment variables as `(key, value)` pairs (ports `getEnv()`).
+pub fn get_all_env() -> Vec<(str, str)> needs { std.sys.Env } {
+    std.sys.Env.vars()
+}
+
+/// Returns all environment variables as raw byte entries (ports `getEnvOs()`).
+pub fn get_all_env_os() -> Vec<std.sys.EnvEntryBytes> needs { std.sys.Env } {
+    std.sys.Env.vars_bytes()
+}
+
+/// Pure equivalent of `clearEnv()`: returns an empty `std.sys.EnvMap`.
+pub fn clear_env_map() -> std.sys.EnvMap {
+    std.sys.EnvMap.empty()
+}
+
+/// Pure equivalent of `replaceEnv(newEnv)`: builds a fresh `std.sys.EnvMap`
+/// containing only the given `(key, value)` pairs.
+pub fn replace_env_map(pairs: [(str, str)]) -> std.sys.EnvMap fails { std.Malformed } {
+    let m = std.sys.EnvMap.empty()
+    for i in 0..pairs.len() {
+        let (k, v) = pairs[i]
+        m = m.set(k, v)?
+    }
+    m
+}

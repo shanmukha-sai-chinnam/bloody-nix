@@ -57,9 +57,18 @@ impl std.Ord for Suggestion {
 }
 
 /// Formats a single suggestion without ANSI escapes.
-/// (ANSI warning wrapping and `filterANSIEscapes` await `terminal`/`ansicolor`.)
 pub fn Suggestion.format_plain(s: Suggestion) -> str {
     s.suggestion.clone()
+}
+
+/// Formats a single suggestion with ANSI warning color and filtered escapes
+/// (ports `Suggestion::to_string`).
+pub fn Suggestion.format_ansi(s: Suggestion) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str(nix_util.ansicolor.WARNING)
+    out.push_str(nix_util.terminal.filter_ansi_escapes_default(s.suggestion))
+    out.push_str(nix_util.ansicolor.NORMAL)
+    out.into_str_lossy()
 }
 
 /// A sorted, deduplicated set of suggestions.
@@ -164,6 +173,30 @@ pub fn Suggestions.format_plain(s: Suggestions) -> str {
             out.push_str(", ")
         }
         out.push_str(s.items[i].suggestion)
+    }
+    out.into_str_lossy()
+}
+
+/// Formats suggestions with ANSI warning highlights matching `Suggestions::to_string`:
+/// `""`, `"<a>"`, `"one of <a> or <b>"`, or `"one of <a>, <b> or <c>"`.
+pub fn Suggestions.format_ansi(s: Suggestions) -> str {
+    let n = s.items.len()
+    if n == 0 {
+        return ""
+    }
+    if n == 1 {
+        return s.items[0].format_ansi()
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("one of ")
+    out.push_str(s.items[0].format_ansi())
+    for i in 1..n {
+        if i == n - 1 {
+            out.push_str(" or ")
+        } else {
+            out.push_str(", ")
+        }
+        out.push_str(s.items[i].format_ansi())
     }
     out.into_str_lossy()
 }

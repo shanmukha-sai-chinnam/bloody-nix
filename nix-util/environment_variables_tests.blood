@@ -1,0 +1,71 @@
+namespace nix_util.environment_variables
+
+// Tests mirroring `src/libutil-tests/environment-variables.cc` using Blood's
+// isolated `std.sys.Env.Test` capability layer (no process-global mutation).
+
+test "empty value is present, absent is none" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("NIX_TEST_GETENV_EMPTY", "")
+        let present = get_env("NIX_TEST_GETENV_EMPTY")
+        assert (present ?? "MISSING") == ""
+        assert present is .Some(_)
+
+        let os_present = get_env_os("NIX_TEST_GETENV_EMPTY")
+        assert os_present is .Some(_)
+        match os_present {
+            .Some(b) => assert b.len() == 0
+            .None => assert false
+        }
+
+        std.sys.Env.Test.unset("NIX_TEST_GETENV_ABSENT")
+        assert get_env("NIX_TEST_GETENV_ABSENT") is .None
+        assert get_env_os("NIX_TEST_GETENV_ABSENT") is .None
+    }
+}
+
+test "non_empty folds empty and absent to none" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("NIX_TEST_GETENV_NONEMPTY", "")
+        assert get_env_non_empty("NIX_TEST_GETENV_NONEMPTY") is .None
+        assert get_env_os_non_empty("NIX_TEST_GETENV_NONEMPTY") is .None
+
+        std.sys.Env.Test.unset("NIX_TEST_GETENV_NONEMPTY")
+        assert get_env_non_empty("NIX_TEST_GETENV_NONEMPTY") is .None
+        assert get_env_os_non_empty("NIX_TEST_GETENV_NONEMPTY") is .None
+
+        std.sys.Env.Test.set("NIX_TEST_GETENV_NONEMPTY", "ok")
+        assert (get_env_non_empty("NIX_TEST_GETENV_NONEMPTY") ?? "") == "ok"
+        assert get_env_os_non_empty("NIX_TEST_GETENV_NONEMPTY") is .Some(_)
+    }
+}
+
+test "get_env agrees with get_env_os and get_all_env" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("NIX_TEST_GETENV_AGREE", "value")
+        assert (get_env("NIX_TEST_GETENV_AGREE") ?? "") == "value"
+        match get_env_os("NIX_TEST_GETENV_AGREE") {
+            .Some(b) => assert std.text.from_utf8_slice(b.view_of())? == "value"
+            .None => assert false
+        }
+        let all = get_all_env()
+        assert all.len() == 1
+        let (k, v) = all[0]
+        assert k == "NIX_TEST_GETENV_AGREE"
+        assert v == "value"
+
+        std.sys.Env.Test.unset("NIX_TEST_GETENV_AGREE")
+        assert get_env("NIX_TEST_GETENV_AGREE") is .None
+        assert get_env_os("NIX_TEST_GETENV_AGREE") is .None
+        assert get_all_env_os().len() == 0
+    }
+}
+
+test "clear_env_map and replace_env_map" {
+    let empty = clear_env_map()
+    assert empty.get("A") is .None
+
+    let replaced = replace_env_map([("A", "1"), ("B", "two")])?
+    assert (replaced.get("A") ?? "") == "1"
+    assert (replaced.get("B") ?? "") == "two"
+    assert replaced.get("C") is .None
+}

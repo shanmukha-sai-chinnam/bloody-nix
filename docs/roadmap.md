@@ -10,7 +10,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 2 | Local check runner (`scripts/check.sh`) + GitHub Actions CI | Done |
 | Phase 3 | `hash.cc` + `archive.cc` NAR (`std.crypto`, verified vs `nix 2.35.6`) | Done (66 / 66 tests) |
 | Phase 4 | Benchmarks at scale (SHA-256 & NAR vs C++/OpenSSL) | Done |
-| Phase 5 | Remaining Medium `libutil` (content-address, NAR listing, git, merkle, CLI, config, FS, FFI) | In progress (4 done · 71 / 71 tests) |
+| Phase 5 | Remaining Medium `libutil` (content-address, NAR listing, git, merkle, env, terminal, error, CLI, config, FS, FFI) | In progress (8 done · 90 / 90 tests) |
 | Phase 6 | High (`processes`, `async`, platform backends, `libstore`, `libexpr`, `libcmd`) | Planned |
 
 ## Easy — Pure Logic
@@ -52,14 +52,18 @@ All Easy pure-logic files are complete (OS FD / Boost.Coroutine2 parts of `seria
 | `nar-listing.cc` | `nix-util/nar_listing.blood` | `nar_listing_tests.blood` | Deep/shallow listings + `parse_nar_listing` recording exact `file_size`/`nar_offset` |
 | `merkle-files.cc` | `nix-util/merkle_files.blood` | `git_tests.blood` | `Mode`, `decode_mode`, `mode_octal`, `TreeEntry` |
 | `git.cc` | `nix-util/git.blood` | `git_tests.blood` | Blob/tree dump, parse, hash, `parse_ls_remote_line` (verified vs `git` CLI) |
+| `ansicolor.hh` *(22 lines)* | `nix-util/ansicolor.blood` | `error_tests.blood`, `suggestions_tests.blood` | All 10 `ANSI_*` SGR constants |
+| `environment-variables.cc` *(44 lines)* | `nix-util/environment_variables.blood` | `environment_variables_tests.blood` | `std.sys.Env` read wrappers + pure `EnvMap` helpers (`Env.Test` isolated) |
+| `terminal.cc` *(259 lines)* | `nix-util/terminal.blood` | `terminal_tests.blood` | `is_tty`, `is_output_a_real_terminal`, `should_ansi`, `filter_ansi_escapes`, `strip_ansi_escapes`, `char_width_utf8`, `get_window_size` |
+| `error.cc` *(528 lines)*, `system-error.cc` *(51 lines)* | `nix-util/error.blood` | `error_tests.blood` | `Verbosity`, `Trace`, `ErrorInfo`, `print_code_lines`, `show_error_info`, `ErrorKind`, `SystemError` (`std.sys.IoKind`) |
 
 ### Remaining
 
 - `bnix-hash` CLI wrapper
-- `archive.cc`, `nar-listing.cc`, `nar-accessor.cc`, `nar-cache.cc`, `fs-sink.cc`
-- `args.cc`, `configuration.cc`, `config-global.cc`, `environment-variables.cc`
+- `nar-accessor.cc`, `nar-cache.cc`, `fs-sink.cc`
+- `args.cc`, `configuration.cc`, `config-global.cc`
 - `file-system.cc`, `file-descriptor.cc`, `source-accessor.cc`, `memory-source-accessor.cc`, `posix-source-accessor.cc`
-- `error.cc`, `system-error.cc`, `logging.cc`, `terminal.cc`, `tee-logger.cc`, `git.cc`
+- `logging.cc`, `tee-logger.cc`
 - `compression.cc`, `tarfile.cc`, `crypto.cc` (external C libs / FFI)
 
 ## High — OS, Concurrency, Upper Layers

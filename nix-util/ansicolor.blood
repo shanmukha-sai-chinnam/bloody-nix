@@ -1,0 +1,24 @@
+namespace nix_util.ansicolor
+
+// Port of `src/libutil/include/nix/util/ansicolor.hh`.
+
+/// Reset all ANSI SGR attributes.
+pub const NORMAL: str = "\x1b[0m"
+/// Bold text.
+pub const BOLD: str = "\x1b[1m"
+/// Faint / dim text.
+pub const FAINT: str = "\x1b[2m"
+/// Italic text.
+pub const ITALIC: str = "\x1b[3m"
+/// Bold red (errors).
+pub const RED: str = "\x1b[31;1m"
+/// Bold green (info/status).
+pub const GREEN: str = "\x1b[32;1m"
+/// Bold magenta (warnings).
+pub const WARNING: str = "\x1b[35;1m"
+/// Bold blue (locations/paths).
+pub const BLUE: str = "\x1b[34;1m"
+/// Bold magenta.
+pub const MAGENTA: str = "\x1b[35;1m"
+/// Bold cyan.
+pub const CYAN: str = "\x1b[36;1m"

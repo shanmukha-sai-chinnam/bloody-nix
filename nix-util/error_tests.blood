@@ -1,0 +1,94 @@
+namespace nix_util.error
+
+// Tests mirroring `src/libutil-tests/error.cc` and covering `Verbosity`,
+// `ErrorInfo`, `print_code_lines`, and `show_error_info`.
+
+test "system_error matches any error condition" {
+    let err = SystemError.new(.Denied, "opening file")
+    assert err.is_kind(.Denied)
+    assert !err.is_kind(.BrokenPipe)
+
+    assert err.is_any([.Denied, .BrokenPipe, .NotFound])
+    assert err.is_any([.BrokenPipe, .Denied, .NotFound])
+    assert err.is_any([.BrokenPipe, .NotFound, .Denied])
+    assert !err.is_any([.BrokenPipe, .NotFound])
+}
+
+test "verbosity clamping and numeric values" {
+    assert Verbosity.Error.to_u64() == 0
+    assert Verbosity.Warn.to_u64() == 1
+    assert Verbosity.Vomit.to_u64() == 7
+    assert verbosity_from_u64_clamped(0) == .Error
+    assert verbosity_from_u64_clamped(3) == .Info
+    assert verbosity_from_u64_clamped(7) == .Vomit
+    assert verbosity_from_u64_clamped(999) == .Vomit
+}
+
+test "show_error_info levels and suggestions" {
+    let e = ErrorInfo.new(.Error, "boom")
+    e.suggestions = nix_util.suggestions.best_matches(["build", "bundle", "other"], "buil")
+    let rendered = show_error_info(e, false)
+    assert rendered.contains("\x1b[31;1merror:\x1b[0m boom")
+    assert rendered.contains("Did you mean ")
+    assert rendered.contains("\x1b[35;1mbuild\x1b[0m")
+
+    let w = ErrorInfo.new(.Warn, "deprecated")
+    w.is_from_expr = true
+    assert show_error_info(w, false).contains("evaluation warning:")
+
+    let w2 = ErrorInfo.new(.Warn, "flag")
+    assert show_error_info(w2, false).contains("\x1b[35;1mwarning:\x1b[0m flag")
+}
+
+test "show_error_info traces truncation and always print" {
+    let e = ErrorInfo.new(.Error, "bad value")
+    e.add_trace(.None, "frame 5", .Default)
+    e.add_trace(.None, "frame 4", .Default)
+    e.add_trace(.None, "frame 3", .Always)
+    e.add_trace(.None, "frame 2", .Default)
+    e.add_trace(.None, "frame 1", .Default)
+
+    let short = show_error_info(e, false)
+    assert short.contains("… frame 1")
+    assert short.contains("… frame 2")
+    assert short.contains("… frame 3")
+    assert short.contains("stack trace truncated")
+
+    let full = show_error_info(e, true)
+    assert full.contains("… frame 5")
+    assert !full.contains("stack trace truncated")
+}
+
+test "show_error_info collapses >5 duplicate frames" {
+    let e = ErrorInfo.new(.Error, "infinite recursion")
+    for _ in 0..7 {
+        e.add_trace(.None, "loop frame", .Default)
+    }
+    let out = show_error_info(e, true)
+    assert out.contains("(6 duplicate frames omitted)")
+}
+
+test "show_error_info renders position code lines and red caret" {
+    let pos = nix_util.position.Pos {
+        line: 2,
+        column: 3,
+        origin: .File { path: "test.nix", content: .Some("let\n  foo = 1;\nin foo") },
+    }
+    let e = ErrorInfo.new(.Error, "bad").at_pos(pos)
+    let out = show_error_info(e, false)
+    assert out.contains("at \x1b[35;1mtest.nix:2:3\x1b[0m:")
+    assert out.contains("     1| let")
+    assert out.contains("     2|   foo = 1;")
+    assert out.contains("      |   \x1b[31;1m^\x1b[0m")
+    assert out.contains("     3| in foo")
+}
+
+test "trace ordering compares position presence then hint" {
+    let t_none_a = Trace { pos: .None, hint: "a", print: .Default }
+    let t_none_b = Trace { pos: .None, hint: "b", print: .Default }
+    let p = nix_util.position.Pos { line: 1, column: 1, origin: .Stdin { source: "x" } }
+    let t_pos = Trace { pos: .Some(p), hint: "a", print: .Default }
+    assert t_none_a.cmp(t_none_b) == .Less
+    assert t_none_a.cmp(t_pos) == .Less
+    assert t_pos.cmp(t_none_b) == .Greater
+}

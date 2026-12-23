@@ -1,0 +1,609 @@
+namespace nix_util.error
+
+// Port of `src/libutil/error.cc`, `src/libutil/include/nix/util/error.hh`,
+// and the portable error classification helpers from `src/libutil/include/nix/util/system-error.hh`.
+//
+// Reuses:
+// - `nix_util.ansicolor` for diagnostic colors
+// - `nix_util.position.{Origin, Pos, LinesOfCode}` for source positions and code lines
+// - `nix_util.suggestions.Suggestions` for "Did you mean ...?" hints
+// - `nix_util.terminal.filter_ansi_escapes` for computing visible prefix width
+//
+// Deferred / C++-only items:
+// - `BaseError` class hierarchy, `CloneableError`, `throwClone`, `rethrowExceptionCopy`,
+//   `MakeError` macro, `throwExceptionSelfCheck`, `handleExceptions`, `panic`,
+//   `unreachable`, and `nixUnreachableWhenHardened` (Blood uses typed `fails` errors
+//   and explicit error values instead of C++ exceptions).
+// - `NativeCodeSystemError` / `SysError` (`errno` + `strerror`) / `WinError`
+//   (`GetLastError`): mapped onto Blood's portable `std.sys.IoKind`.
+// - `_NIX_EVAL_SHOW_UNKNOWN_LOCATIONS` global static flag is passed explicitly via
+//   `show_error_info_with_opts` (defaults to `false` in `show_error_info`).
+// - `HintFmt` rich formatting waits for `fmt.hh` / `libexpr` error sites; `msg` and
+//   `hint` carry pre-formatted `str`.
+
+/// Diagnostic verbosity levels in exact upstream order (ports `nix::Verbosity`).
+@derive(Copy, Eq, Show)
+pub enum Verbosity {
+    Error
+    Warn
+    Notice
+    Info
+    Talkative
+    Chatty
+    Debug
+    Vomit
+}
+
+/// Returns the numeric value `0..=7` for `v`.
+pub fn Verbosity.to_u64(v: Verbosity) -> u64 {
+    match v {
+        .Error => 0
+        .Warn => 1
+        .Notice => 2
+        .Info => 3
+        .Talkative => 4
+        .Chatty => 5
+        .Debug => 6
+        .Vomit => 7
+    }
+}
+
+/// Clamps an unsigned integer to `Verbosity` (`>= 7` becomes `.Vomit`).
+/// Ports `nix::verbosityFromIntClamped` (unsigned-only; signed overload is deleted upstream).
+pub fn verbosity_from_u64_clamped(val: u64) -> Verbosity {
+    match val {
+        0 => .Error
+        1 => .Warn
+        2 => .Notice
+        3 => .Info
+        4 => .Talkative
+        5 => .Chatty
+        6 => .Debug
+        _ => .Vomit
+    }
+}
+
+/// When a stack trace frame is printed (ports `nix::TracePrint`).
+@derive(Copy, Eq, Show)
+pub enum TracePrint {
+    Default
+    Always
+}
+
+/// A single error trace entry (ports `nix::Trace`).
+@derive(Eq, Show)
+pub struct Trace {
+    pos: Option<nix_util.position.Pos>
+    hint: str
+    print: TracePrint
+}
+
+fn cmp_origin(a: nix_util.position.Origin, b: nix_util.position.Origin) -> std.Ordering {
+    let tag_a: u64 = match a {
+        .None => 0
+        .Stdin { .. } => 1
+        .String { .. } => 2
+        .File { .. } => 3
+    }
+    let tag_b: u64 = match b {
+        .None => 0
+        .Stdin { .. } => 1
+        .String { .. } => 2
+        .File { .. } => 3
+    }
+    if tag_a < tag_b { return .Less }
+    if tag_a > tag_b { return .Greater }
+    match a {
+        .None => .Equal
+        .Stdin { source: sa } => match b {
+            .Stdin { source: sb } => sa.cmp(sb)
+            _ => .Equal
+        }
+        .String { source: sa } => match b {
+            .String { source: sb } => sa.cmp(sb)
+            _ => .Equal
+        }
+        .File { path: pa, .. } => match b {
+            .File { path: pb, .. } => pa.cmp(pb)
+            _ => .Equal
+        }
+    }
+}
+
+fn cmp_pos(a: nix_util.position.Pos, b: nix_util.position.Pos) -> std.Ordering {
+    let oc = cmp_origin(a.origin, b.origin)
+    if oc != .Equal { return oc }
+    if a.line < b.line { return .Less }
+    if a.line > b.line { return .Greater }
+    if a.column < b.column { return .Less }
+    if a.column > b.column { return .Greater }
+    .Equal
+}
+
+impl std.Ord for Trace {
+    fn cmp(a: Trace, b: Trace) -> std.Ordering {
+        let pos_cmp: std.Ordering = match a.pos {
+            .None => match b.pos {
+                .None => .Equal
+                .Some(_) => .Less
+            }
+            .Some(pa) => match b.pos {
+                .None => .Greater
+                .Some(pb) => cmp_pos(pa, pb)
+            }
+        }
+        if pos_cmp != .Equal {
+            return pos_cmp
+        }
+        a.hint.cmp(b.hint)
+    }
+
+    fn unordered(v: Trace) -> bool {
+        let _ = v
+        false
+    }
+}
+
+/// Structured diagnostic payload (ports `nix::ErrorInfo`).
+@derive(Eq, Show)
+pub struct ErrorInfo {
+    level: Verbosity
+    msg: str
+    pos: Option<nix_util.position.Pos>
+    traces: Vec<Trace>
+    is_from_expr: bool
+    no_indent: bool
+    status: u64
+    suggestions: nix_util.suggestions.Suggestions
+}
+
+/// Constructs an `ErrorInfo` with defaults matching upstream (`status = 1`, empty traces/suggestions).
+pub fn ErrorInfo.new(level: Verbosity, msg: str) -> ErrorInfo {
+    ErrorInfo {
+        level: level,
+        msg: msg.clone(),
+        pos: .None,
+        traces: [],
+        is_from_expr: false,
+        no_indent: false,
+        status: 1,
+        suggestions: nix_util.suggestions.empty(),
+    }
+}
+
+/// Sets the process exit status.
+pub fn ErrorInfo.with_exit_status(move e: ErrorInfo, status: u64) -> ErrorInfo {
+    e.status = status
+    e
+}
+
+/// Sets the source position.
+pub fn ErrorInfo.at_pos(move e: ErrorInfo, pos: nix_util.position.Pos) -> ErrorInfo {
+    e.pos = .Some(pos.clone())
+    e
+}
+
+/// Returns true if `e` has a valid source position (`line > 0`).
+pub fn ErrorInfo.has_pos(e: ErrorInfo) -> bool {
+    match e.pos {
+        .Some(p) => p.is_valid()
+        .None => false
+    }
+}
+
+/// Returns true if `e` carries at least one trace entry.
+pub fn ErrorInfo.has_trace(e: ErrorInfo) -> bool {
+    e.traces.len() > 0
+}
+
+/// Prepends a `Trace` entry to `e.traces` (matching C++ `err.traces.push_front(trace)`).
+pub fn ErrorInfo.push_trace(mut e: ErrorInfo, trace: Trace) {
+    let next = Vec.with_capacity<Trace>(e.traces.len() + 1)
+    next.push(trace.clone())
+    for i in 0..e.traces.len() {
+        next.push(e.traces[i].clone())
+    }
+    e.traces = next
+}
+
+/// Prepends a trace entry constructed from `(pos, hint, print)`.
+pub fn ErrorInfo.add_trace(mut e: ErrorInfo, pos: Option<nix_util.position.Pos>, hint: str, print: TracePrint) {
+    e.push_trace(Trace { pos: pos.clone(), hint: hint.clone(), print: print })
+}
+
+/// High-level category for Nix errors (replaces C++ `Error` / `UsageError` / `UnimplementedError` subclasses).
+@derive(Copy, Eq, Show)
+pub enum ErrorKind {
+    Error
+    UsageError
+    UnimplementedError
+}
+
+/// Portable OS error wrapper (ports `nix::SystemError`).
+@derive(Eq, Show)
+pub struct SystemError {
+    kind: std.sys.IoKind
+    msg: str
+}
+
+/// Constructs a `SystemError` from a portable `std.sys.IoKind` and context message.
+pub fn SystemError.new(kind: std.sys.IoKind, msg: str) -> SystemError {
+    SystemError { kind: kind, msg: msg.clone() }
+}
+
+/// Returns true if `err.kind` equals `target` (ports `SystemError::is(std::errc)`).
+pub fn SystemError.is_kind(err: SystemError, target: std.sys.IoKind) -> bool {
+    err.kind == target
+}
+
+/// Returns true if `err.kind` matches any element in `targets` (ports variadic `SystemError::is`).
+pub fn SystemError.is_any(err: SystemError, targets: [std.sys.IoKind]) -> bool {
+    for i in 0..targets.len() {
+        if err.kind == targets[i] {
+            return true
+        }
+    }
+    false
+}
+
+fn push_line_num_5(mut out: std.bytes.Bytes, n: u64) {
+    let digits = std.bytes.Bytes.new()
+    digits.push_u64(n)
+    if digits.len() < 5 {
+        let pad = 5 - digits.len()
+        for _ in 0..pad {
+            out.push_byte(' ')
+        }
+    }
+    out.push_bytes(digits.view_of())
+}
+
+/// Renders surrounding source lines with an ANSI red `^` pointer (ports `nix::printCodeLines`).
+pub fn print_code_lines(
+    mut out: std.bytes.Bytes,
+    prefix: str,
+    err_pos: nix_util.position.Pos,
+    loc: nix_util.position.LinesOfCode,
+) {
+    match loc.prev_line {
+        .Some(line) => {
+            out.push_byte('\n')
+            out.push_str(prefix)
+            out.push_byte(' ')
+            let prev_num = if err_pos.line > 0 { err_pos.line - 1 } else { 0 }
+            push_line_num_5(mut out, prev_num)
+            out.push_str("| ")
+            out.push_str(line)
+        }
+        .None => {}
+    }
+
+    match loc.err_line {
+        .Some(line) => {
+            out.push_byte('\n')
+            out.push_str(prefix)
+            out.push_byte(' ')
+            push_line_num_5(mut out, err_pos.line)
+            out.push_str("| ")
+            out.push_str(line)
+            if err_pos.column > 0 {
+                out.push_byte('\n')
+                out.push_str(prefix)
+                out.push_str("      |")
+                for _ in 0..err_pos.column {
+                    out.push_byte(' ')
+                }
+                out.push_str(nix_util.ansicolor.RED)
+                out.push_byte('^')
+                out.push_str(nix_util.ansicolor.NORMAL)
+            }
+        }
+        .None => {}
+    }
+
+    match loc.next_line {
+        .Some(line) => {
+            out.push_byte('\n')
+            out.push_str(prefix)
+            out.push_byte(' ')
+            push_line_num_5(mut out, err_pos.line + 1)
+            out.push_str("| ")
+            out.push_str(line)
+        }
+        .None => {}
+    }
+}
+
+fn chomp_trailing_nl(s: str) -> str {
+    let bytes: [u8] = s
+    let end = bytes.len()
+    while end > 0 && bytes[end - 1] == '\n' {
+        end = end - 1
+    }
+    if end == bytes.len() {
+        return s.clone()
+    }
+    s[0..end].clone()
+}
+
+fn indent_lines(indent_first: str, indent_rest: str, s: str) -> str {
+    let bytes: [u8] = s
+    let n = bytes.len()
+    let out = std.bytes.Bytes.new()
+    let start: u64 = 0
+    let first = true
+
+    while start < n {
+        let end = start
+        while end < n && bytes[end] != '\n' {
+            end = end + 1
+        }
+        if !first {
+            out.push_byte('\n')
+        }
+        let prefix = if first { indent_first } else { indent_rest }
+        let line_buf = std.bytes.Bytes.new()
+        line_buf.push_str(prefix)
+        line_buf.push_bytes(bytes[start..end])
+        let line_str = chomp_trailing_nl(line_buf.into_str_lossy())
+        out.push_str(line_str)
+        first = false
+        if end >= n {
+            break
+        }
+        start = end + 1
+    }
+    out.into_str_lossy()
+}
+
+fn print_pos_maybe(
+    mut out: std.bytes.Bytes,
+    indent: str,
+    pos: Option<nix_util.position.Pos>,
+    show_unknown: bool,
+) -> bool {
+    match pos {
+        .Some(p) => {
+            if p.is_valid() {
+                out.push_str(indent)
+                out.push_str(nix_util.ansicolor.BLUE)
+                out.push_str("at ")
+                out.push_str(nix_util.ansicolor.WARNING)
+                out.push_str(p.format(true))
+                out.push_str(nix_util.ansicolor.NORMAL)
+                out.push_byte(':')
+                match p.get_code_lines() {
+                    .Some(loc) => {
+                        print_code_lines(mut out, "", p, loc)
+                        out.push_byte('\n')
+                    }
+                    .None => {}
+                }
+                return true
+            }
+        }
+        .None => {}
+    }
+    if show_unknown {
+        out.push_byte('\n')
+        out.push_str(indent)
+        out.push_str(nix_util.ansicolor.BLUE)
+        out.push_str("at ")
+        out.push_str(nix_util.ansicolor.RED)
+        out.push_str("UNKNOWN LOCATION")
+        out.push_str(nix_util.ansicolor.NORMAL)
+        out.push_byte('\n')
+    }
+    false
+}
+
+fn contains_trace(seen: [Trace], target: Trace) -> bool {
+    for i in 0..seen.len() {
+        if seen[i] == target {
+            return true
+        }
+    }
+    false
+}
+
+fn print_trace(
+    mut out: std.bytes.Bytes,
+    indent: str,
+    trace: Trace,
+    show_unknown: bool,
+) -> bool {
+    out.push_str("\n… ")
+    out.push_str(trace.hint)
+    out.push_byte('\n')
+    print_pos_maybe(mut out, indent, trace.pos, show_unknown)
+}
+
+fn print_skipped_traces_maybe(
+    mut out: std.bytes.Bytes,
+    indent: str,
+    mut count: u64,
+    mut skipped: Vec<Trace>,
+    mut seen: Vec<Trace>,
+    show_unknown: bool,
+) {
+    if skipped.len() > 0 {
+        if skipped.len() <= 5 {
+            for i in 0..skipped.len() {
+                if print_trace(mut out, indent, skipped[i].clone(), show_unknown) {
+                    count = count + 1
+                }
+            }
+        } else {
+            out.push_byte('\n')
+            out.push_str(nix_util.ansicolor.WARNING)
+            out.push_byte('(')
+            out.push_u64(skipped.len())
+            out.push_str(" duplicate frames omitted)")
+            out.push_str(nix_util.ansicolor.NORMAL)
+            out.push_byte('\n')
+            seen.clear()
+        }
+        skipped.clear()
+    }
+}
+
+/// Options controlling `show_error_info_with_opts`.
+@derive(Copy, Eq, Show)
+pub struct ErrorFormatOpts {
+    show_trace: bool
+    show_unknown_locations: bool
+}
+
+/// Formats an `ErrorInfo` diagnostic with explicit `ErrorFormatOpts`
+/// (ports `nix::showErrorInfo`).
+pub fn show_error_info_with_opts(einfo: ErrorInfo, opts: ErrorFormatOpts) -> str {
+    let show_trace = opts.show_trace
+    let show_unknown_locations = opts.show_unknown_locations
+    let label = match einfo.level {
+        .Error => {
+            let b = std.bytes.Bytes.new()
+            b.push_str(nix_util.ansicolor.RED)
+            b.push_str("error")
+            b.into_str_lossy()
+        }
+        .Notice => {
+            let b = std.bytes.Bytes.new()
+            b.push_str(nix_util.ansicolor.RED)
+            b.push_str("note")
+            b.into_str_lossy()
+        }
+        .Warn => {
+            let b = std.bytes.Bytes.new()
+            b.push_str(nix_util.ansicolor.WARNING)
+            if einfo.is_from_expr {
+                b.push_str("evaluation warning")
+            } else {
+                b.push_str("warning")
+            }
+            b.into_str_lossy()
+        }
+        .Info => {
+            let b = std.bytes.Bytes.new()
+            b.push_str(nix_util.ansicolor.GREEN)
+            b.push_str("info")
+            b.into_str_lossy()
+        }
+        .Talkative => {
+            let b = std.bytes.Bytes.new()
+            b.push_str(nix_util.ansicolor.GREEN)
+            b.push_str("talk")
+            b.into_str_lossy()
+        }
+        .Chatty => {
+            let b = std.bytes.Bytes.new()
+            b.push_str(nix_util.ansicolor.GREEN)
+            b.push_str("chat")
+            b.into_str_lossy()
+        }
+        .Vomit => {
+            let b = std.bytes.Bytes.new()
+            b.push_str(nix_util.ansicolor.GREEN)
+            b.push_str("vomit")
+            b.into_str_lossy()
+        }
+        .Debug => {
+            let b = std.bytes.Bytes.new()
+            b.push_str(nix_util.ansicolor.WARNING)
+            b.push_str("debug")
+            b.into_str_lossy()
+        }
+    }
+
+    let prefix_buf = std.bytes.Bytes.new()
+    prefix_buf.push_str(label)
+    prefix_buf.push_byte(':')
+    prefix_buf.push_str(nix_util.ansicolor.NORMAL)
+    prefix_buf.push_byte(' ')
+    let prefix = prefix_buf.into_str_lossy()
+
+    let body = std.bytes.Bytes.new()
+    let ellipsis_indent = "  "
+
+    if einfo.traces.len() > 0 {
+        let seen: Vec<Trace> = []
+        let skipped: Vec<Trace> = []
+        let count: u64 = 0
+        let truncate = false
+
+        for i in 0..einfo.traces.len() {
+            let trace = einfo.traces[i].clone()
+            if trace.hint.len() == 0 {
+                continue
+            }
+            if !show_trace && count > 3 {
+                truncate = true
+            }
+            if !truncate || trace.print == .Always {
+                if contains_trace(seen, trace) {
+                    skipped.push(trace)
+                    continue
+                }
+                seen.push(trace.clone())
+                print_skipped_traces_maybe(mut body, ellipsis_indent, mut count, mut skipped, mut seen, show_unknown_locations)
+                count = count + 1
+                if print_trace(mut body, ellipsis_indent, trace, show_unknown_locations) {
+                    count = count + 1
+                }
+            }
+        }
+
+        print_skipped_traces_maybe(mut body, ellipsis_indent, mut count, mut skipped, mut seen, show_unknown_locations)
+
+        if truncate {
+            body.push_byte('\n')
+            body.push_str(nix_util.ansicolor.WARNING)
+            body.push_str("(stack trace truncated; use '--show-trace' to show the full, detailed trace)")
+            body.push_str(nix_util.ansicolor.NORMAL)
+            body.push_byte('\n')
+        }
+
+        body.push_byte('\n')
+        body.push_str(prefix)
+    }
+
+    body.push_str(einfo.msg)
+    body.push_byte('\n')
+
+    let _ = print_pos_maybe(mut body, "", einfo.pos, show_unknown_locations)
+
+    let trimmed = einfo.suggestions.trim_default()
+    if !trimmed.is_empty() {
+        body.push_str("Did you mean ")
+        body.push_str(trimmed.format_ansi())
+        body.push_str("?\n")
+    }
+
+    let chomped = chomp_trailing_nl(body.into_str_lossy())
+    if einfo.no_indent {
+        let pbytes: [u8] = prefix
+        let ptrim = if pbytes.len() > 0 && pbytes[pbytes.len() - 1] == ' ' {
+            prefix[0..pbytes.len() - 1].clone()
+        } else {
+            prefix
+        }
+        let out = std.bytes.Bytes.new()
+        out.push_str(ptrim)
+        out.push_str(chomped)
+        return out.into_str_lossy()
+    }
+
+    let plain_prefix = nix_util.terminal.filter_ansi_escapes(prefix, true, 0xFFFF_FFFF_FFFF_FFFF)
+    let rest_indent = std.bytes.Bytes.new()
+    for _ in 0..plain_prefix.len() {
+        rest_indent.push_byte(' ')
+    }
+    indent_lines(prefix, rest_indent.into_str_lossy(), chomped)
+}
+
+/// Formats an `ErrorInfo` diagnostic (ports `nix::showErrorInfo`).
+pub fn show_error_info(einfo: ErrorInfo, show_trace: bool) -> str {
+    show_error_info_with_opts(
+        einfo,
+        ErrorFormatOpts { show_trace: show_trace, show_unknown_locations: false },
+    )
+}
