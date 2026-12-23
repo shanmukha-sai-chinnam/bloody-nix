@@ -1,0 +1,214 @@
+namespace nix_util.nar_accessor
+
+// Port of `src/libutil/nar-accessor.cc` and
+// `src/libutil/include/nix/util/nar-accessor.hh`.
+//
+// Reuses `nix_util.nar_listing.NarListing`, `nix_util.source_accessor`,
+// `nix_util.canon_path`, and `nix_util.filename`.
+// Deferred: OS `seekableGetNarBytes(path | fd)` wrappers (await `file-descriptor.cc`).
+
+/// Source accessor backed by a `NarListing` and optional raw NAR bytes
+/// (ports `nix::NarAccessor` / `NarAccessorImpl`).
+@derive(Eq, Show)
+pub struct NarAccessor {
+    listing: nix_util.nar_listing.NarListing
+    nar_bytes: Option<Vec<u8>>
+    display: nix_util.source_accessor.PathDisplay
+}
+
+/// Parses a raw `nix-archive-1` byte slice into a full `NarAccessor`
+/// (ports `makeNarAccessor(std::string && nar)`).
+pub fn from_nar_bytes(nar: [u8]) -> NarAccessor fails { nix_util.nar.BadArchive } {
+    let listing = nix_util.nar_listing.parse_nar_listing(nar)?
+    let copy = Vec.with_capacity<u8>(nar.len())
+    for i in 0..nar.len() {
+        copy.push(nar[i])
+    }
+    NarAccessor {
+        listing: listing,
+        nar_bytes: .Some(copy),
+        display: nix_util.source_accessor.default_path_display(),
+    }
+}
+
+/// Constructs a metadata-only `NarAccessor` from a pre-built `NarListing`
+/// (ports `makeNarAccessor(NarListing listing)`).
+pub fn from_listing(listing: nix_util.nar_listing.NarListing) -> NarAccessor {
+    NarAccessor {
+        listing: listing.clone(),
+        nar_bytes: .None,
+        display: nix_util.source_accessor.default_path_display(),
+    }
+}
+
+/// Returns the underlying `NarListing` (ports `NarAccessor::getListing`).
+pub fn NarAccessor.get_listing(a: NarAccessor) -> nix_util.nar_listing.NarListing {
+    a.listing.clone()
+}
+
+/// Sets the display prefix/suffix used in error messages.
+pub fn NarAccessor.set_path_display(mut a: NarAccessor, prefix: str, suffix: str) {
+    a.display = nix_util.source_accessor.PathDisplay {
+        prefix: prefix.clone(),
+        suffix: suffix.clone(),
+    }
+}
+
+/// Renders a human-readable path string (ports `SourceAccessor::showPath`).
+pub fn NarAccessor.show_path(a: NarAccessor, path: nix_util.canon_path.CanonPath) -> str {
+    a.display.show_path(path)
+}
+
+priv fn find_listing_index(entries: [nix_util.nar_listing.NarListingEntry], name: str) -> Option<u64> {
+    for i in 0..entries.len() {
+        if entries[i].name == name {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn find_node(
+    a: NarAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> Option<nix_util.nar_listing.NarListing> {
+    let comps = path.components()
+    let cur = a.listing.clone()
+    for d in 0..comps.len() {
+        let name = comps[d]
+        match cur {
+            .Directory { entries } => {
+                match find_listing_index(entries.view_of(), name) {
+                    .None => { return .None }
+                    .Some(idx) => {
+                        cur = entries[idx].node.clone()
+                    }
+                }
+            }
+            _ => { return .None }
+        }
+    }
+    .Some(cur)
+}
+
+priv fn get_node(
+    a: NarAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> nix_util.nar_listing.NarListing fails { nix_util.source_accessor.AccessorError } {
+    match find_node(a, path) {
+        .Some(node) => node
+        .None => {
+            let msg = std.bytes.Bytes.new()
+            msg.push_str("NAR file does not contain path '")
+            msg.push_str(path.abs())
+            msg.push_byte('\'')
+            fail .FileNotFound { path: msg.into_str_lossy() }
+        }
+    }
+}
+
+/// Returns `Stat` metadata for `path`, or `.None` if absent (ports `maybeLstat`).
+pub fn NarAccessor.maybe_lstat(
+    a: NarAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> Option<nix_util.source_accessor.Stat> {
+    match find_node(a, path) {
+        .None => .None
+        .Some(node) => match node {
+            .Regular { executable, contents } => .Some(nix_util.source_accessor.Stat {
+                file_type: .Regular,
+                file_size: contents.file_size,
+                is_executable: executable,
+                nar_offset: contents.nar_offset,
+            })
+            .Directory { .. } => .Some(nix_util.source_accessor.Stat {
+                file_type: .Directory,
+                file_size: .None,
+                is_executable: false,
+                nar_offset: .None,
+            })
+            .Symlink { .. } => .Some(nix_util.source_accessor.Stat {
+                file_type: .Symlink,
+                file_size: .None,
+                is_executable: false,
+                nar_offset: .None,
+            })
+        }
+    }
+}
+
+/// Returns true if `path` exists inside the NAR.
+pub fn NarAccessor.path_exists(a: NarAccessor, path: nix_util.canon_path.CanonPath) -> bool {
+    a.maybe_lstat(path) is .Some(_)
+}
+
+/// Lists directory entry names at `path` (types are `.None`, matching upstream `NarAccessorImpl::readDirectory`).
+pub fn NarAccessor.read_directory(
+    a: NarAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> Vec<nix_util.source_accessor.DirEntry> fails { nix_util.source_accessor.AccessorError } {
+    let node = get_node(a, path)?
+    match node {
+        .Directory { entries } => {
+            let out = Vec.with_capacity<nix_util.source_accessor.DirEntry>(entries.len())
+            for i in 0..entries.len() {
+                out.push(nix_util.source_accessor.DirEntry {
+                    name: nix_util.filename.from_unchecked(entries[i].name),
+                    entry_type: .None,
+                })
+            }
+            out
+        }
+        _ => fail .NotADirectory { path: path.abs() }
+    }
+}
+
+/// Reads the target of symlink `path` (ports `NarAccessorImpl::readLink`).
+pub fn NarAccessor.read_link(
+    a: NarAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> str fails { nix_util.source_accessor.AccessorError } {
+    let node = get_node(a, path)?
+    match node {
+        .Symlink { target } => target.clone()
+        _ => fail .NotASymlink { path: path.abs() }
+    }
+}
+
+/// Reads raw file bytes for `path` using the stored NAR buffer and exact offset/size range
+/// (with overflow guard matching `NarAccessorImpl`).
+pub fn NarAccessor.read_file(
+    a: NarAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> Vec<u8> fails { nix_util.source_accessor.AccessorError } {
+    let node = get_node(a, path)?
+    match node {
+        .Regular { contents, .. } => {
+            let .Some(raw) = a.nar_bytes else {
+                fail .Other { msg: "NAR accessor has no backing bytes" }
+            }
+            let .Some(offset) = contents.nar_offset else {
+                fail .Other { msg: "NAR listing entry missing nar_offset" }
+            }
+            let .Some(length) = contents.file_size else {
+                fail .Other { msg: "NAR listing entry missing file_size" }
+            }
+            if offset > raw.len() || length > raw.len() - offset {
+                let msg = std.bytes.Bytes.new()
+                msg.push_str("reading invalid NAR bytes range: requested ")
+                msg.push_u64(length)
+                msg.push_str(" bytes at offset ")
+                msg.push_u64(offset)
+                msg.push_str(", but NAR has size ")
+                msg.push_u64(raw.len())
+                fail .Other { msg: msg.into_str_lossy() }
+            }
+            let out = Vec.with_capacity<u8>(length)
+            for i in 0..length {
+                out.push(raw[offset + i])
+            }
+            out
+        }
+        _ => fail .NotARegularFile { path: path.abs() }
+    }
+}

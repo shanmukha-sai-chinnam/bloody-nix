@@ -1,0 +1,152 @@
+namespace nix_util.configuration
+
+// Tests mirroring `src/libutil-tests/config.cc`.
+
+priv fn str_setting(name: str, default_val: str, aliases: [str]) -> SettingEntry {
+    let a: Vec<str> = []
+    for i in 0..aliases.len() { a.push(aliases[i].clone()) }
+    SettingEntry {
+        name: name.clone(),
+        description: "description\n",
+        aliases: a,
+        value: .Str { value: default_val.clone() },
+        overridden: false,
+        excluded_from_full_serialisation: false,
+        experimental_feature: .None,
+    }
+}
+
+test "set undefined, defined, alias, and extra- non-appendable" {
+    let c = new()
+    assert !(c.set("undefined-key", "value")?)
+
+    c.add_setting(str_setting("test", "", []))?
+    assert c.set("test", "value")?
+    assert !(c.set("extra-test", "value")?)
+
+    c.add_setting(str_setting("some-int", "", ["another-int"]))?
+    assert c.set("some-int", "1")?
+    assert c.get("some-int") == .Some(.Str { value: "1" })
+    assert c.set("another-int", "2")?
+    assert c.get("some-int") == .Some(.Str { value: "2" })
+}
+
+test "with_initials and reset_overridden" {
+    let c = with_initials([("key", "value")])
+    assert c.get_settings(false).len() == 0
+
+    c.add_setting(str_setting("key", "default-value", []))?
+    assert c.get("key") == .Some(.Str { value: "value" })
+    assert c.get_settings(true).len() == 1
+
+    c.reset_overridden()
+    assert c.get_settings(true).len() == 0
+}
+
+test "apply_config comments, reassignment, syntax errors, and missing include" {
+    let c = new()
+    c.add_setting(str_setting("name-of-the-setting", "", []))?
+
+    c.apply_config("", "/etc/nix/nix.conf", false)?
+    c.apply_config("# just a comment", "/etc/nix/nix.conf", false)?
+    assert c.get("name-of-the-setting") == .Some(.Str { value: "" })
+
+    c.apply_config(
+        "name-of-the-setting = value-from-file #useful comment\n# name-of-the-setting = foo\n",
+        "/etc/nix/nix.conf",
+        false,
+    )?
+    assert c.get("name-of-the-setting") == .Some(.Str { value: "value-from-file" })
+
+    c.apply_config(
+        "name-of-the-setting = first-value\nname-of-the-setting = second-value\n",
+        "/etc/nix/nix.conf",
+        false,
+    )?
+    assert c.get("name-of-the-setting") == .Some(.Str { value: "second-value" })
+
+    let err_missing = try {
+        c.apply_config("include /nix/store/does/not/exist.nix", "/etc/nix/nix.conf", false)?
+        ""
+    } catch {
+        e => e.message()
+    }
+    assert err_missing.contains("not found")
+
+    let err_eq = try {
+        c.apply_config("value == key", "/etc/nix/nix.conf", false)?
+        ""
+    } catch {
+        e => e.message()
+    }
+    assert err_eq.contains("syntax error")
+
+    let err_inc2 = try {
+        c.apply_config("include a b", "/etc/nix/nix.conf", false)?
+        ""
+    } catch {
+        e => e.message()
+    }
+    assert err_inc2.contains("syntax error in configuration line 'include a b' in \"/etc/nix/nix.conf\"")
+}
+
+test "extra- appends to list/set/map and to_key_value omits deprecated" {
+    let c = new()
+    c.add_setting(SettingEntry {
+        name: "substituters",
+        description: "desc",
+        aliases: [],
+        value: .Set { value: ["a"] },
+        overridden: false,
+        excluded_from_full_serialisation: false,
+        experimental_feature: .None,
+    })?
+    assert c.set("extra-substituters", "c b a")?
+    assert c.get("substituters") == .Some(.Set { value: ["a", "b", "c"] })
+
+    c.add_setting(SettingEntry {
+        name: "deprecated",
+        description: "old",
+        aliases: [],
+        value: .Str { value: "x" },
+        overridden: false,
+        excluded_from_full_serialisation: true,
+        experimental_feature: .None,
+    })?
+    assert c.to_key_value(false) == "substituters = a b c\n"
+}
+
+test "typed parsers: bool, map, experimental_features, abs_path" {
+    assert parse_bool("flag", "true")?
+    assert parse_bool("flag", "yes")?
+    assert parse_bool("flag", "1")?
+    assert !(parse_bool("flag", "false")?)
+    assert !(parse_bool("flag", "no")?)
+    assert !(parse_bool("flag", "0")?)
+
+    let bad_bool = try {
+        let _ = parse_bool("flag", "maybe")?
+        ""
+    } catch {
+        e => e.message()
+    }
+    assert bad_bool.contains("invalid value 'maybe'")
+
+    let m = parse_string_map("b=2 a=1 ignored a=9")
+    assert m.len() == 2
+    assert m[0] == ("a", "1")
+    assert m[1] == ("b", "2")
+
+    let (xps, warns) = parse_experimental_features("flakes unknown-xp")
+    assert xps.len() == 2
+    assert warns.len() == 1
+    assert warns[0] == "unknown-xp"
+
+    let bad_path = try {
+        let _ = parse_absolute_path("store", "")?
+        ""
+    } catch {
+        e => e.message()
+    }
+    assert bad_path.contains("paths cannot be empty")
+}

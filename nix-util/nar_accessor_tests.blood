@@ -1,0 +1,105 @@
+namespace nix_util.nar_accessor
+
+// Tests for `NarAccessor` backed by real `nix-archive-1` bytes and listing-only mode.
+
+priv fn sample_nar() -> Vec<u8> fails { nix_util.nar.BadArchive } {
+    let txt_bytes: [u8] = "hi\n"
+    let sh_bytes: [u8] = "#!/bin/sh\n"
+    let txt_vec: Vec<u8> = []
+    for i in 0..txt_bytes.len() { txt_vec.push(txt_bytes[i]) }
+    let sh_vec: Vec<u8> = []
+    for i in 0..sh_bytes.len() { sh_vec.push(sh_bytes[i]) }
+
+    let root: nix_util.nar.NarNode = .Directory {
+        entries: [
+            nix_util.nar.NarEntry { name: "a.txt", node: .Regular { executable: false, contents: txt_vec } },
+            nix_util.nar.NarEntry { name: "link", node: .Symlink { target: "a.txt" } },
+            nix_util.nar.NarEntry {
+                name: "sub",
+                node: .Directory {
+                    entries: [
+                        nix_util.nar.NarEntry { name: "run.sh", node: .Regular { executable: true, contents: sh_vec } },
+                    ],
+                },
+            },
+        ],
+    }
+    nix_util.nar.dump_node_archive(root)?
+}
+
+test "nar_accessor reads stats, directories, symlinks, and exact file bytes" {
+    let raw = sample_nar()?
+    let acc = from_nar_bytes(raw.view_of())?
+
+    let p_root = nix_util.canon_path.root()
+    let p_a = nix_util.canon_path.parse("a.txt")?
+    let p_link = nix_util.canon_path.parse("link")?
+    let p_sh = nix_util.canon_path.parse("sub/run.sh")?
+    let p_missing = nix_util.canon_path.parse("nope")?
+
+    assert acc.path_exists(p_root)
+    assert !acc.path_exists(p_missing)
+
+    let st_a = acc.maybe_lstat(p_a)
+    match st_a {
+        .Some(st) => {
+            assert st.file_type == .Regular
+            assert st.file_size == .Some(3)
+            assert !st.is_executable
+            assert st.nar_offset is .Some(_)
+        }
+        .None => assert false
+    }
+
+    let st_sh = acc.maybe_lstat(p_sh)
+    match st_sh {
+        .Some(st) => {
+            assert st.file_type == .Regular
+            assert st.is_executable
+            assert st.file_size == .Some(10)
+        }
+        .None => assert false
+    }
+
+    let entries = acc.read_directory(p_root)?
+    assert entries.len() == 3
+    assert entries[0].name.as_str() == "a.txt"
+    assert entries[0].entry_type is .None
+    assert entries[1].name.as_str() == "link"
+    assert entries[2].name.as_str() == "sub"
+
+    assert acc.read_link(p_link)? == "a.txt"
+
+    let a_bytes = acc.read_file(p_a)?
+    assert std.text.from_utf8_slice(a_bytes.view_of())? == "hi\n"
+
+    let sh_bytes = acc.read_file(p_sh)?
+    assert std.text.from_utf8_slice(sh_bytes.view_of())? == "#!/bin/sh\n"
+}
+
+test "nar_accessor metadata-only rejects read_file and checks errors" {
+    let raw = sample_nar()?
+    let listing = nix_util.nar_listing.parse_nar_listing(raw.view_of())?
+    let meta = from_listing(listing)
+
+    let p_a = nix_util.canon_path.parse("a.txt")?
+    let p_link = nix_util.canon_path.parse("link")?
+    let p_missing = nix_util.canon_path.parse("missing")?
+
+    assert meta.read_link(p_link)? == "a.txt"
+    let no_bytes = try {
+        let _ = meta.read_file(p_a)?
+        ""
+    } catch {
+        e => e.message()
+    }
+    assert no_bytes.contains("no backing bytes")
+
+    let not_found = try {
+        let _ = meta.read_directory(p_missing)?
+        ""
+    } catch {
+        e => e.message()
+    }
+    assert not_found.contains("does not exist")
+}

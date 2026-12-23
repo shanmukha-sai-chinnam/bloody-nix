@@ -23,6 +23,7 @@ bnix/
     ├── canon_path.blood
     ├── checked_arithmetic.blood
     ├── compression_algo.blood
+    ├── configuration.blood
     ├── english.blood
     ├── environment_variables.blood
     ├── error.blood
@@ -36,6 +37,7 @@ bnix/
     ├── memory_source_accessor.blood
     ├── merkle_files.blood
     ├── nar.blood
+    ├── nar_accessor.blood
     ├── nar_listing.blood
     ├── pos_table.blood
     ├── position.blood
@@ -92,6 +94,8 @@ bnix/
 | `error` / `system-error` | `BaseError` exception hierarchy, `throwClone`, `handleExceptions`, `panic`, `unreachable`, `errno`/`WinError`, by-value `tracesSeen` bug in `printSkippedTracesMaybe` | Typed `ErrorInfo`/`ErrorKind`/`SystemError` (`std.sys.IoKind`); `mut seen` actually clears duplicate set after `>5` omitted frames as documented; `_NIX_EVAL_SHOW_UNKNOWN_LOCATIONS` passed via `ErrorFormatOpts` |
 | `source_accessor` | Virtual base class, atomic `number`, `enable_shared_from_this`, `OsCanonPath` errors | Shared value types (`FileType`, `Stat`, `DirEntry`, `AccessorError`, `PathDisplay`) for concrete accessors |
 | `memory_source_accessor` | Separate `fso::VariantT`, `MemorySink` callbacks, JSON characterization glue | Reuses sorted `nix_util.nar.NarNode` directly (zero-copy `hash_path`); `create_*_strict` preserve already-exists errors; `resolve_symlinks` depth limit 1024 |
+| `nar_accessor` | `seekableGetNarBytes(path \| fd)` OS wrappers | Backing NAR byte buffer + metadata-only `NarListing` modes; overflow-guarded range reads |
+| `configuration` | `config-global.cc` singleton, `Args` flag bridge, FS `include` expansion, `created == 123` sentinel | `parse_config_directives` emits typed `Assign`/`Include`; `Config` supports aliases, `extra-` append, `experimental-features` first pass, `NIX_PATH` skip, `to_key_value` |
 
 ## Toolchain Notes
 

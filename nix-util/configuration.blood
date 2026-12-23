@@ -1,0 +1,586 @@
+namespace nix_util.configuration
+
+// Port of core config parsing, typed settings, and `Config` from
+// `src/libutil/configuration.cc` and `src/libutil/include/nix/util/configuration.hh`.
+//
+// Reuses `nix_util.strings`, `nix_util.canon_path`, `nix_util.experimental_features`,
+// and `nix_util.environment_variables`.
+//
+// Deferred / C++-only items:
+// - `config-global.cc` global singleton registry & `Args` CLI integration (`convertToArgs`).
+// - Filesystem `include` expansion inside `parseConfigFiles` (exposed as typed
+//   `ConfigDirective.Include { path, ignore_missing }` so callers/FS layer can resolve it).
+// - `AbstractSetting` virtual subclass / GCC destructor sentinel (`assert(created == 123)`).
+// - `std::filesystem::path` setting variant (covered by `AbsPath` / `Str`).
+
+/// Errors raised while parsing configuration files or setting values.
+@derive(Eq, Show)
+pub enum ConfigError {
+    SyntaxError { line: str, path: str }
+    MissingInclude { include_path: str, from_path: str }
+    InvalidBool { name: str, value: str }
+    EmptyPath { name: str }
+    InvalidPath { name: str, msg: str }
+}
+
+/// Formats a diagnostic message matching upstream wording.
+pub fn ConfigError.message(err: ConfigError) -> str {
+    let out = std.bytes.Bytes.new()
+    match err {
+        .SyntaxError { line, path } => {
+            out.push_str("syntax error in configuration line '")
+            out.push_str(line)
+            out.push_str("' in \"")
+            out.push_str(path)
+            out.push_byte('"')
+        }
+        .MissingInclude { include_path, from_path } => {
+            out.push_str("file ")
+            out.push_str(include_path)
+            out.push_str(" included from ")
+            out.push_str(from_path)
+            out.push_str(" not found")
+        }
+        .InvalidBool { name, value } => {
+            out.push_str("Boolean setting '")
+            out.push_str(name)
+            out.push_str("' has invalid value '")
+            out.push_str(value)
+            out.push_byte('\'')
+        }
+        .EmptyPath { name } => {
+            out.push_str("setting '")
+            out.push_str(name)
+            out.push_str("' is a path and paths cannot be empty")
+        }
+        .InvalidPath { name, msg } => {
+            out.push_str("setting '")
+            out.push_str(name)
+            out.push_str("': ")
+            out.push_str(msg)
+        }
+    }
+    out.into_str_lossy()
+}
+
+/// A parsed line from a `nix.conf`-format file.
+@derive(Eq, Show)
+pub enum ConfigDirective {
+    Assign { name: str, value: str }
+    Include { path: str, ignore_missing: bool }
+}
+
+/// Parses `nix.conf` text into ordered directives (comments starting with `#` stripped,
+/// `include` / `!include` strict 2-token syntax, `name = val...` joined with single spaces).
+/// Ports `parseConfigFiles` from `configuration.cc`.
+pub fn parse_config_directives(contents: str, path: str) -> Vec<ConfigDirective> fails { ConfigError } {
+    let bytes: [u8] = contents
+    let n = bytes.len()
+    let out: Vec<ConfigDirective> = []
+    let pos: u64 = 0
+
+    while pos < n {
+        let start = pos
+        while pos < n && bytes[pos] != '\n' {
+            pos = pos + 1
+        }
+        let line = contents[start..pos].clone()
+        if pos < n {
+            pos = pos + 1
+        }
+
+        // Strip trailing comment starting at first '#'
+        let lbytes: [u8] = line
+        let cut = lbytes.len()
+        for k in 0..lbytes.len() {
+            if lbytes[k] == '#' {
+                cut = k
+                break
+            }
+        }
+        let trimmed_line = line[0..cut].clone()
+        let tokens = nix_util.strings.tokenize_ws(trimmed_line)
+        if tokens.len() == 0 {
+            continue
+        }
+        if tokens.len() < 2 {
+            fail .SyntaxError { line: trimmed_line, path: path.clone() }
+        }
+        if tokens[0] == "include" || tokens[0] == "!include" {
+            if tokens.len() != 2 {
+                fail .SyntaxError { line: trimmed_line, path: path.clone() }
+            }
+            out.push(.Include {
+                path: tokens[1].clone(),
+                ignore_missing: tokens[0] == "!include",
+            })
+            continue
+        }
+        if tokens[1] != "=" {
+            fail .SyntaxError { line: trimmed_line, path: path.clone() }
+        }
+        let rest: Vec<str> = []
+        for i in 2..tokens.len() {
+            rest.push(tokens[i].clone())
+        }
+        out.push(.Assign {
+            name: tokens[0].clone(),
+            value: nix_util.strings.concat_sep(" ", rest.view_of()),
+        })
+    }
+    out
+}
+
+/// Parses a Nix boolean setting (`true`/`yes`/`1` or `false`/`no`/`0`).
+pub fn parse_bool(name: str, raw: str) -> bool fails { ConfigError } {
+    if raw == "true" || raw == "yes" || raw == "1" {
+        return true
+    }
+    if raw == "false" || raw == "no" || raw == "0" {
+        return false
+    }
+    fail .InvalidBool { name: name.clone(), value: raw.clone() }
+}
+
+/// Parses whitespace-separated tokens into a list.
+pub fn parse_string_list(raw: str) -> Vec<str> {
+    nix_util.strings.tokenize_ws(raw)
+}
+
+/// Parses whitespace-separated tokens into a sorted, deduplicated list (ports `StringSet`).
+pub fn parse_string_set(raw: str) -> Vec<str> {
+    let toks = nix_util.strings.tokenize_ws(raw)
+    toks.sort_by { (a: str, b: str) -> std.Ordering => a.cmp(b) }
+    let out = Vec.with_capacity<str>(toks.len())
+    for i in 0..toks.len() {
+        if out.len() == 0 || out[out.len() - 1] != toks[i] {
+            out.push(toks[i].clone())
+        }
+    }
+    out
+}
+
+/// Parses whitespace-separated `key=value` tokens into sorted `(key, value)` pairs
+/// (first occurrence wins on duplicate keys, matching `StringMap::emplace`).
+pub fn parse_string_map(raw: str) -> Vec<(str, str)> {
+    let toks = nix_util.strings.tokenize_ws(raw)
+    let out: Vec<(str, str)> = []
+    for i in 0..toks.len() {
+        let tok = toks[i]
+        let tbytes: [u8] = tok
+        let eq: Option<u64> = .None
+        for j in 0..tbytes.len() {
+            if tbytes[j] == '=' {
+                eq = .Some(j)
+                break
+            }
+        }
+        match eq {
+            .Some(pos) => {
+                let k = tok[0..pos].clone()
+                let v = tok[pos + 1..tbytes.len()].clone()
+                let exists = for m in 0..out.len() {
+                    let (ek, _) = out[m]
+                    if ek == k {
+                        break true
+                    }
+                } else {
+                    false
+                }
+                if !exists {
+                    out.push((k, v))
+                }
+            }
+            .None => {}
+        }
+    }
+    out.sort_by { (a: (str, str), b: (str, str)) -> std.Ordering => {
+        let (ka, _) = a
+        let (kb, _) = b
+        ka.cmp(kb)
+    } }
+    out
+}
+
+/// Parses `experimental-features` tokens, expanding `flakes` to also enable `fetch-tree`
+/// (matching `BaseSetting<std::set<ExperimentalFeature>>::parse`).
+pub fn parse_experimental_features(raw: str) -> (Vec<nix_util.experimental_features.ExperimentalFeature>, Vec<str>) {
+    let toks = parse_string_set(raw)
+    let out: Vec<nix_util.experimental_features.ExperimentalFeature> = []
+    let warnings: Vec<str> = []
+    for i in 0..toks.len() {
+        let name = toks[i]
+        match nix_util.experimental_features.parse(name) {
+            .Some(xp) => {
+                push_unique_xp(mut out, xp)
+                if xp == .Flakes {
+                    push_unique_xp(mut out, .FetchTree)
+                }
+            }
+            .None => {
+                warnings.push(name.clone())
+            }
+        }
+    }
+    (out, warnings)
+}
+
+priv fn push_unique_xp(
+    mut out: Vec<nix_util.experimental_features.ExperimentalFeature>,
+    xp: nix_util.experimental_features.ExperimentalFeature,
+) {
+    for i in 0..out.len() {
+        if out[i] == xp {
+            return
+        }
+    }
+    out.push(xp)
+}
+
+/// Parses a non-empty canonical absolute path (ports `parseAbsolutePath`).
+pub fn parse_absolute_path(name: str, raw: str) -> nix_util.canon_path.CanonPath fails { ConfigError } {
+    if raw.len() == 0 {
+        fail .EmptyPath { name: name.clone() }
+    }
+    nix_util.canon_path.parse(raw) catch {
+        nix_util.canon_path.BadCanonPath { kind, .. } => {
+            fail .InvalidPath { name: name.clone(), msg: "invalid path" }
+        }
+    }
+}
+
+/// Typed value held by a `SettingEntry`.
+@derive(Eq, Show)
+pub enum SettingValue {
+    Str { value: str }
+    OptStr { value: Option<str> }
+    Bool { value: bool }
+    List { value: Vec<str> }
+    Set { value: Vec<str> }
+    Map { value: Vec<(str, str)> }
+    AbsPath { value: nix_util.canon_path.CanonPath }
+}
+
+/// Returns true if this setting supports `extra-<name>` appending.
+pub fn SettingValue.is_appendable(v: SettingValue) -> bool {
+    match v {
+        .List { .. } => true
+        .Set { .. } => true
+        .Map { .. } => true
+        _ => false
+    }
+}
+
+/// Formats a `SettingValue` matching `BaseSetting<T>::to_string()`.
+pub fn SettingValue.to_str(v: SettingValue) -> str {
+    match v {
+        .Str { value } => value.clone()
+        .OptStr { value } => match value {
+            .Some(s) => s.clone()
+            .None => ""
+        }
+        .Bool { value } => if value { "true" } else { "false" }
+        .List { value } => nix_util.strings.concat_sep(" ", value.view_of())
+        .Set { value } => nix_util.strings.concat_sep(" ", value.view_of())
+        .Map { value } => {
+            let parts: Vec<str> = []
+            for i in 0..value.len() {
+                let (k, val) = value[i]
+                let b = std.bytes.Bytes.new()
+                b.push_str(k)
+                b.push_byte('=')
+                b.push_str(val)
+                parts.push(b.into_str_lossy())
+            }
+            nix_util.strings.concat_sep(" ", parts.view_of())
+        }
+        .AbsPath { value } => value.abs()
+    }
+}
+
+/// Registered setting definition and current value.
+@derive(Eq, Show)
+pub struct SettingEntry {
+    name: str
+    description: str
+    aliases: Vec<str>
+    value: SettingValue
+    overridden: bool
+    excluded_from_full_serialisation: bool
+    experimental_feature: Option<nix_util.experimental_features.ExperimentalFeature>
+}
+
+/// Summary returned by `Config.get_settings`.
+@derive(Eq, Show)
+pub struct SettingInfo {
+    name: str
+    value: str
+    description: str
+    excluded_from_full_serialisation: bool
+}
+
+/// Nix configuration container (ports `nix::Config` / `nix::AbstractConfig`).
+@derive(Eq, Show)
+pub struct Config {
+    settings: Vec<SettingEntry>
+    unknown_settings: Vec<(str, str)>
+}
+
+/// Creates an empty `Config`.
+pub fn new() -> Config {
+    Config { settings: [], unknown_settings: [] }
+}
+
+/// Creates a `Config` pre-populated with unknown initial `(key, value)` pairs.
+pub fn with_initials(initials: [(str, str)]) -> Config {
+    let u: Vec<(str, str)> = []
+    for i in 0..initials.len() {
+        let (k, v) = initials[i]
+        u.push((k.clone(), v.clone()))
+    }
+    Config { settings: [], unknown_settings: u }
+}
+
+priv fn find_setting_idx(settings: [SettingEntry], name: str) -> Option<u64> {
+    for i in 0..settings.len() {
+        if settings[i].name == name {
+            return .Some(i)
+        }
+        for j in 0..settings[i].aliases.len() {
+            if settings[i].aliases[j] == name {
+                return .Some(i)
+            }
+        }
+    }
+    .None
+}
+
+priv fn apply_setting_raw(mut entry: SettingEntry, raw: str, append: bool) fails { ConfigError } {
+    match entry.value {
+        .Str { .. } => {
+            entry.value = .Str { value: raw.clone() }
+        }
+        .OptStr { .. } => {
+            let opt: Option<str> = if raw.len() == 0 { .None } else { .Some(raw.clone()) }
+            entry.value = .OptStr { value: opt }
+        }
+        .Bool { .. } => {
+            entry.value = .Bool { value: parse_bool(entry.name, raw)? }
+        }
+        .List { value } => {
+            let next = parse_string_list(raw)
+            if append {
+                let merged = value.clone()
+                for i in 0..next.len() {
+                    merged.push(next[i].clone())
+                }
+                entry.value = .List { value: merged }
+            } else {
+                entry.value = .List { value: next }
+            }
+        }
+        .Set { value } => {
+            let raw_merged = if append {
+                let b = std.bytes.Bytes.new()
+                b.push_str(nix_util.strings.concat_sep(" ", value.view_of()))
+                b.push_byte(' ')
+                b.push_str(raw)
+                b.into_str_lossy()
+            } else {
+                raw.clone()
+            }
+            entry.value = .Set { value: parse_string_set(raw_merged) }
+        }
+        .Map { value } => {
+            let next = parse_string_map(raw)
+            if append {
+                let merged = value.clone()
+                for i in 0..next.len() {
+                    let (nk, nv) = next[i]
+                    let exists = for j in 0..merged.len() {
+                        let (mk, _) = merged[j]
+                        if mk == nk {
+                            break true
+                        }
+                    } else {
+                        false
+                    }
+                    if !exists {
+                        merged.push((nk.clone(), nv.clone()))
+                    }
+                }
+                merged.sort_by { (a: (str, str), b: (str, str)) -> std.Ordering => {
+                    let (ka, _) = a
+                    let (kb, _) = b
+                    ka.cmp(kb)
+                } }
+                entry.value = .Map { value: merged }
+            } else {
+                entry.value = .Map { value: next }
+            }
+        }
+        .AbsPath { .. } => {
+            entry.value = .AbsPath { value: parse_absolute_path(entry.name, raw)? }
+        }
+    }
+}
+
+/// Registers a setting, applying any matching pending initial value by name or alias.
+pub fn Config.add_setting(mut c: Config, move entry: SettingEntry) fails { ConfigError } {
+    let remaining: Vec<(str, str)> = []
+    let applied = false
+
+    for i in 0..c.unknown_settings.len() {
+        let (k, v) = c.unknown_settings[i]
+        let is_match = k == entry.name
+        if !is_match {
+            for j in 0..entry.aliases.len() {
+                if entry.aliases[j] == k {
+                    is_match = true
+                    break
+                }
+            }
+        }
+        if is_match && !applied {
+            apply_setting_raw(mut entry, v, false)?
+            entry.overridden = true
+            applied = true
+        } else if !is_match {
+            remaining.push((k.clone(), v.clone()))
+        }
+    }
+    c.unknown_settings = remaining
+    c.settings.push(move entry)
+}
+
+/// Sets a registered setting (supporting aliases and `extra-<name>` on appendable settings).
+/// Returns `true` if the setting was found and updated, `false` otherwise.
+pub fn Config.set(mut c: Config, name: str, value: str) -> bool fails { ConfigError } {
+    match find_setting_idx(c.settings.view_of(), name) {
+        .Some(idx) => {
+            let e = c.settings[idx].clone()
+            apply_setting_raw(mut e, value, false)?
+            e.overridden = true
+            c.settings[idx] = e
+            true
+        }
+        .None => {
+            if name.starts_with("extra-") {
+                let base_name = name[6..name.len()].clone()
+                match find_setting_idx(c.settings.view_of(), base_name) {
+                    .Some(idx) => {
+                        if !c.settings[idx].value.is_appendable() {
+                            return false
+                        }
+                        let e = c.settings[idx].clone()
+                        apply_setting_raw(mut e, value, true)?
+                        e.overridden = true
+                        c.settings[idx] = e
+                        true
+                    }
+                    .None => false
+                }
+            } else {
+                false
+            }
+        }
+    }
+}
+
+/// Returns the current value of `name` (or alias), if registered.
+pub fn Config.get(c: Config, name: str) -> Option<SettingValue> {
+    match find_setting_idx(c.settings.view_of(), name) {
+        .Some(idx) => .Some(c.settings[idx].value.clone())
+        .None => .None
+    }
+}
+
+/// Returns summaries of registered settings (optionally overridden only).
+pub fn Config.get_settings(c: Config, overridden_only: bool) -> Vec<SettingInfo> {
+    let out: Vec<SettingInfo> = []
+    for i in 0..c.settings.len() {
+        let s = c.settings[i]
+        if overridden_only && !s.overridden {
+            continue
+        }
+        out.push(SettingInfo {
+            name: s.name.clone(),
+            value: s.value.to_str(),
+            description: s.description.clone(),
+            excluded_from_full_serialisation: s.excluded_from_full_serialisation,
+        })
+    }
+    out
+}
+
+/// Clears the `overridden` flag on all registered settings.
+pub fn Config.reset_overridden(mut c: Config) {
+    for s in mut c.settings {
+        s.overridden = false
+    }
+}
+
+/// Applies `nix.conf` text in upstream precedence order:
+/// 1. `experimental-features` and `extra-experimental-features`
+/// 2. All other assignments (skipping `nix-path` / `extra-nix-path` when `has_nix_path_env` is true)
+/// Unresolved `include` directives fail with `.MissingInclude` unless `ignore_missing` is true.
+pub fn Config.apply_config(
+    mut c: Config,
+    contents: str,
+    path: str,
+    has_nix_path_env: bool,
+) fails { ConfigError } {
+    let directives = parse_config_directives(contents, path)?
+    let assigns: Vec<(str, str)> = []
+
+    for i in 0..directives.len() {
+        match directives[i] {
+            .Include { path: inc_path, ignore_missing } => {
+                if !ignore_missing {
+                    fail .MissingInclude { include_path: inc_path.clone(), from_path: path.clone() }
+                }
+            }
+            .Assign { name, value } => {
+                assigns.push((name.clone(), value.clone()))
+            }
+        }
+    }
+
+    // Pass 1: experimental-features first
+    for i in 0..assigns.len() {
+        let (name, value) = assigns[i]
+        if name == "experimental-features" || name == "extra-experimental-features" {
+            let _ = c.set(name, value)?
+        }
+    }
+
+    // Pass 2: remaining settings
+    for i in 0..assigns.len() {
+        let (name, value) = assigns[i]
+        if name == "experimental-features" || name == "extra-experimental-features" {
+            continue
+        }
+        if (name == "nix-path" || name == "extra-nix-path") && has_nix_path_env {
+            continue
+        }
+        let _ = c.set(name, value)?
+    }
+}
+
+/// Renders settings as sorted `name = value\n` lines (ports `Config::toKeyValue`).
+pub fn Config.to_key_value(c: Config, overridden_only: bool) -> str {
+    let infos = c.get_settings(overridden_only)
+    infos.sort_by { (a: SettingInfo, b: SettingInfo) -> std.Ordering => a.name.cmp(b.name) }
+    let out = std.bytes.Bytes.new()
+    for i in 0..infos.len() {
+        let info = infos[i]
+        if !overridden_only && info.excluded_from_full_serialisation {
+            continue
+        }
+        out.push_str(info.name)
+        out.push_str(" = ")
+        out.push_str(info.value)
+        out.push_byte('\n')
+    }
+    out.into_str_lossy()
+}
