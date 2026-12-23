@@ -35,11 +35,13 @@ bloody-nix/
     ├── package.blood
     ├── lib.blood
     ├── ansicolor.blood
+    ├── args.blood
     ├── base16.blood
     ├── base64.blood
     ├── base_nix32.blood
     ├── canon_path.blood
     ├── checked_arithmetic.blood
+    ├── compression.blood
     ├── compression_algo.blood
     ├── config_global.blood
     ├── configuration.blood
@@ -125,6 +127,8 @@ bloody-nix/
 | `config_global` | Global static `GlobalConfig::Register`, `convertToArgs`, JSON | Explicit `GlobalConfig` multi-config registry; rejects `\n` in `to_key_value` instead of `assert` |
 | `nar_cache` | On-disk `.ls`/`.nar` JSON cache + `Sync` | In-memory `Hash -> NarAccessor` cache (`get_or_insert<E>`, `insert_nar_bytes`) |
 | `logging` / `tee-logger` | Global `logger` ptr, `Activity` RAII, `ProgressBar` TTY, `handleJSONLogMessage` | Exact `ActivityType`/`ResultType` wire IDs, `@nix` JSON encoders, `MemoryLogger`, `TeeLogger` (stdout to first logger only) |
+| `args` | Virtual `Args`/`MultiCommand`/`RootArgs` dispatch, `glob`, `ifstream` shebang | Exact `parse_shebang_content` state machine, `expand_compound_flags`, `Completion`, `needs_completion` |
+| `compression` | `xz`, `bzip2`, `br`, streaming `CompressionSink` | Pure-Blood `std.compress.gzip` + `std.compress.zstd` (zero FFI) with `max_out` limit; others fail `UnsupportedAlgo` |
 
 ## Toolchain Notes
 

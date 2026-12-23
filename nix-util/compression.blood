@@ -1,0 +1,64 @@
+namespace nix_util.compression
+
+// Port of pure-Blood compression/decompression from `src/libutil/compression.cc`
+// and `src/libutil/include/nix/util/compression.hh`.
+//
+// Uses Blood's built-in `std.compress.gzip` and `std.compress.zstd` (zero C FFI!).
+// Reuses `nix_util.compression_algo.CompressionAlgo`.
+// Deferred: `xz`, `bzip2`, `br` (brotli), and streaming `CompressionSink` wrappers.
+
+pub const DEFAULT_MAX_OUT: u64 = 67_108_864
+
+/// Errors raised during compression or decompression.
+@derive(Copy, Eq, Show)
+pub enum CompressionError {
+    UnsupportedAlgo { algo: nix_util.compression_algo.CompressionAlgo }
+    Gzip { err: std.compress.gzip.Error }
+    Zstd { err: std.compress.zstd.Error }
+    OutputTooLarge
+}
+
+/// Compresses `data` using `algo` (supports `.None`, `.Gzip`, `.Zstd`).
+pub fn compress(algo: nix_util.compression_algo.CompressionAlgo, data: [u8]) -> Vec<u8> fails { CompressionError } {
+    match algo {
+        .None => {
+            let out = std.bytes.Bytes.with_capacity(data.len())
+            out.push_bytes(data)
+            std.bytes.Bytes.into_vec(move out)
+        }
+        .Gzip => std.compress.gzip.compress(data)
+        .Zstd => std.compress.zstd.compress(data)
+        other => { fail .UnsupportedAlgo { algo: other } }
+    }
+}
+
+/// Decompresses `data` using `algo` with explicit maximum output size `max_out`
+/// (supports `.None`, `.Gzip`, `.Zstd`).
+pub fn decompress_with_limit(
+    algo: nix_util.compression_algo.CompressionAlgo,
+    data: [u8],
+    max_out: u64,
+) -> Vec<u8> fails { CompressionError } {
+    match algo {
+        .None => {
+            if data.len() > max_out {
+                fail .OutputTooLarge
+            }
+            let out = std.bytes.Bytes.with_capacity(data.len())
+            out.push_bytes(data)
+            std.bytes.Bytes.into_vec(move out)
+        }
+        .Gzip => std.compress.gzip.decompress(data, max_out) catch {
+            err => { fail .Gzip { err: err } }
+        }
+        .Zstd => std.compress.zstd.decompress(data, max_out) catch {
+            err => { fail .Zstd { err: err } }
+        }
+        other => { fail .UnsupportedAlgo { algo: other } }
+    }
+}
+
+/// Decompresses `data` using `algo` with `DEFAULT_MAX_OUT` (64 MiB).
+pub fn decompress(algo: nix_util.compression_algo.CompressionAlgo, data: [u8]) -> Vec<u8> fails { CompressionError } {
+    decompress_with_limit(algo, data, DEFAULT_MAX_OUT)?
+}

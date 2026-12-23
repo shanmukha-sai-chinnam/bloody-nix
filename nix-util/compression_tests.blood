@@ -1,0 +1,60 @@
+namespace nix_util.compression
+
+// Tests for pure-Blood `none`, `gzip`, and `zstd` compression/decompression round-trips
+// plus NAR + Zstd end-to-end compression (matching Nix binary cache `.nar.zst`!).
+
+test "none, gzip, and zstd round-trip with empty and repetitive payloads" {
+    let algos: [nix_util.compression_algo.CompressionAlgo] = [.None, .Gzip, .Zstd]
+    let payload: [u8] = "bloody-nix bloody-nix bloody-nix bloody-nix bloody-nix 0123456789!"
+    let empty: [u8] = []
+
+    for i in 0..algos.len() {
+        let algo = algos[i]
+
+        let c_empty = compress(algo, empty)?
+        let d_empty = decompress(algo, c_empty.view_of())?
+        assert d_empty.len() == 0
+
+        let c = compress(algo, payload)?
+        let d = decompress(algo, c.view_of())?
+        assert d.len() == payload.len()
+        assert std.text.from_utf8_slice(d.view_of())? == "bloody-nix bloody-nix bloody-nix bloody-nix bloody-nix 0123456789!"
+        if algo != .None {
+            assert c.len() < payload.len()
+        }
+    }
+}
+
+test "decompress enforces max_out and rejects unsupported algorithms" {
+    let big: [u8] = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    let compressed = compress(.Zstd, big)?
+    let too_big = try {
+        let _ = decompress_with_limit(.Zstd, compressed.view_of(), 8)?
+        false
+    } catch {
+        CompressionError.Zstd { err } => err == .OutputTooLarge
+        CompressionError.UnsupportedAlgo { .. } => false
+        CompressionError.Gzip { .. } => false
+        CompressionError.OutputTooLarge => true
+    }
+    assert too_big
+
+    let unsup = try {
+        let _ = compress(.Xz, big)?
+        false
+    } catch {
+        CompressionError.UnsupportedAlgo { algo } => algo == .Xz
+        CompressionError.Gzip { .. } => false
+        CompressionError.Zstd { .. } => false
+        CompressionError.OutputTooLarge => false
+    }
+    assert unsup
+}
+
+test "nar compressed with zstd round-trips exact sha256 digest" {
+    let nar = nix_util.nar.dump_string("hello nix binary cache!")
+    let orig_hash = nix_util.hash.hash_bytes(.SHA256, nar.view_of())
+    let zst = compress(.Zstd, nar.view_of())?
+    let restored = decompress(.Zstd, zst.view_of())?
+    assert nix_util.hash.hash_bytes(.SHA256, restored.view_of()) == orig_hash
+}

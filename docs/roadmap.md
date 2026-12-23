@@ -10,7 +10,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 2 | Local check runner (`scripts/check.sh`) + GitHub Actions CI | Done |
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
-| Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (18 units ported) | In progress (118 / 118 tests) |
+| Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (20 units ported) | In progress (125 / 125 tests) |
 | Phase 6 | High (`processes`, `async`, platform backends, `libstore`, `libexpr`, `libcmd`) | Planned |
 
 ## Easy — Pure Logic (18 / 18 files · 3,136 C++ lines)
@@ -63,13 +63,14 @@ OS FD and Boost.Coroutine2 stream classes from `serialise.cc` are deferred to Me
 | `config-global.cc` | `nix-util/config_global.blood` | 76 | `config_global_tests.blood` (`GlobalConfig` registry, `unknown_settings`, newline guard) |
 | `nar-cache.cc` | `nix-util/nar_cache.blood` | 85 | `nar_cache_tests.blood` (in-memory `Hash -> NarAccessor` cache) |
 | `logging.cc`, `tee-logger.cc` | `nix-util/logging.blood` | 656 | `logging_tests.blood` (exact wire IDs, `@nix` JSON lines, `MemoryLogger`, `TeeLogger`) |
+| `args.cc` | `nix-util/args.blood` | 711 | `args_tests.blood` (`parse_shebang_content`, `expand_compound_flags`, `Completion`, `needs_completion`) |
+| `compression.cc` | `nix-util/compression.blood` | 530 | `compression_tests.blood` (zero-FFI `none`/`gzip`/`zstd` + `.nar.zst` round-trip) |
 
 ### Remaining
 
 - `fs-sink.cc`
-- `args.cc`
 - `file-system.cc`, `file-descriptor.cc`, `posix-source-accessor.cc`
-- `compression.cc` (`std.compress.zstd`), `tarfile.cc`
+- `tarfile.cc`
 
 ## High — OS, Concurrency, Upper Layers
 

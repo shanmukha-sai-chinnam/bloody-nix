@@ -1,0 +1,112 @@
+namespace nix_util.args
+
+// Tests mirroring `src/libutil-tests/args.cc` plus `expand_compound_flags`,
+// `make_completion`, and `needs_completion`.
+
+test "parse_shebang_content basic and empty" {
+    let r = parse_shebang_content("hi there")?
+    assert r.len() == 2
+    assert r[0] == "hi"
+    assert r[1] == "there"
+
+    assert parse_shebang_content("")?.len() == 0
+}
+
+test "parse_shebang_content double backticks and markdown code blocks" {
+    let r1 = parse_shebang_content("``\"ain't that nice\"``")?
+    assert r1.len() == 1 && r1[0] == "\"ain't that nice\""
+
+    let r2 = parse_shebang_content("````")?
+    assert r2.len() == 1 && r2[0] == ""
+
+    let r3 = parse_shebang_content("``# I'm markdown section about `coolFunction` ``")?
+    assert r3.len() == 1 && r3[0] == "# I'm markdown section about `coolFunction`"
+
+    let r4 = parse_shebang_content("``Example 1\n```nix\na: a\n``` ``")?
+    assert r4.len() == 1 && r4[0] == "Example 1\n``nix\na: a\n``"
+
+    let r5 = parse_shebang_content("``Example 1\n````nix\na: a\n```` ``")?
+    assert r5.len() == 1 && r5[0] == "Example 1\n```nix\na: a\n```"
+
+    let r6 = parse_shebang_content("``` ``")?
+    assert r6.len() == 1 && r6[0] == "`"
+
+    let r7 = parse_shebang_content("```  ``")?
+    assert r7.len() == 1 && r7[0] == "` "
+
+    let r8 = parse_shebang_content("````` ``")?
+    assert r8.len() == 1 && r8[0] == "``"
+
+    let r9 = parse_shebang_content("```` ``` `` ````` `` `````` ``")?
+    assert r9.len() == 4
+    assert r9[0] == ""
+    assert r9[1] == "`"
+    assert r9[2] == "``"
+    assert r9[3] == "```"
+}
+
+test "parse_shebang_content rejects invalid syntax" {
+    let single = try {
+        let _ = parse_shebang_content("`bad`")?
+        false
+    } catch {
+        ArgsError.SingleBacktick => true
+        ArgsError.UnsupportedUnquotedChar { .. } => false
+        ArgsError.LeadingHash => false
+        ArgsError.UnterminatedQuote => false
+    }
+    assert single
+
+    let reserved = try {
+        let _ = parse_shebang_content("$$HOME")?
+        false
+    } catch {
+        ArgsError.UnsupportedUnquotedChar { ch } => ch == '$'
+        ArgsError.SingleBacktick => false
+        ArgsError.LeadingHash => false
+        ArgsError.UnterminatedQuote => false
+    }
+    assert reserved
+
+    let hash_lead = try {
+        let _ = parse_shebang_content("#comment")?
+        false
+    } catch {
+        ArgsError.LeadingHash => true
+        ArgsError.SingleBacktick => false
+        ArgsError.UnsupportedUnquotedChar { .. } => false
+        ArgsError.UnterminatedQuote => false
+    }
+    assert hash_lead
+
+    let unterm = try {
+        let _ = parse_shebang_content("``oops")?
+        false
+    } catch {
+        ArgsError.UnterminatedQuote => true
+        ArgsError.SingleBacktick => false
+        ArgsError.UnsupportedUnquotedChar { .. } => false
+        ArgsError.LeadingHash => false
+    }
+    assert unterm
+}
+
+test "expand_compound_flags, make_completion, and needs_completion" {
+    let expanded = expand_compound_flags(["-qlf", "-j3", "--", "-abc"])
+    assert expanded.len() == 7
+    assert expanded[0] == "-q"
+    assert expanded[1] == "-l"
+    assert expanded[2] == "-f"
+    assert expanded[3] == "-j"
+    assert expanded[4] == "3"
+    assert expanded[5] == "--"
+    assert expanded[6] == "-abc"
+
+    let c1 = make_completion("build", "  First sentence. Second sentence.  ")
+    assert c1.description == "First sentence [...]"
+    let c2 = make_completion("eval", "Single sentence.")
+    assert c2.description == "Single sentence"
+
+    assert needs_completion("foo___COMPLETE___") == .Some("foo")
+    assert needs_completion("plain").is_none()
+}
