@@ -24,11 +24,15 @@ bnix/
     ├── compression_algo.blood
     ├── english.blood
     ├── experimental_features.blood
+    ├── file_content_address.blood
     ├── filename.blood
+    ├── git.blood
     ├── hash.blood
     ├── hilite.blood
     ├── json_utils.blood
+    ├── merkle_files.blood
     ├── nar.blood
+    ├── nar_listing.blood
     ├── pos_table.blood
     ├── position.blood
     ├── serialise.blood
@@ -72,7 +76,11 @@ bnix/
 | `serialise` | `FdSink`/`FdSource`/`Buffered*`/`Tee*`/`SizedSource`/`LengthSource`/`Lambda*`/`ChainSource`/`EnsureRead`/`sourceToSink`/`sinkToSource` | Deferred (OS FDs / Boost.Coroutine2); wire framing + `FramedWriter`/`decode_framed` ported |
 | `url` | Boost.URL error text, `operator<<`, Windows drive-letter paths, warning logs | Typed `BadUrlKind`; Unix paths; pure RFC 3986 parser + `fix_git_url` + `parse_url_relative` |
 | `hash` | `BLAKE3` digest, `HashSink` streaming, `Hash::random`, `xpSettings` gating | Uses Blood `std.crypto.{md5,sha1,sha256,sha512}` (zero FFI); `BLAKE3` fails with `UnsupportedAlgo` |
-| `nar` | OS filesystem traversal (`dumpPath(fs::path)`), macOS `use-case-hack` | Pure `nix-archive-1` dump/parse/hash over `NarNode` reusing `serialise`, `filename`, `hash` |
+| `nar` | OS filesystem traversal (`dumpPath(fs::path)`), macOS `use-case-hack` | Pure `nix-archive-1` dump/parse/hash over `NarNode` with zero-copy parser cursor |
+| `file_content_address` | OS `SourcePath` / `FileSystemObjectSink` overloads | In-memory `NarNode` dispatch for `flat`, `nar`, and `git` |
+| `nar_listing` | `SourceAccessor` overloads | Zero-copy `parse_nar_listing` (records `file_size`/`nar_offset`), `list_nar_deep`/`shallow` |
+| `merkle_files` | `DirectorySink` abstract class | `Mode`, `decode_mode`, `mode_octal`, `TreeEntry` |
+| `git` | OS `SourcePath` / `DirectorySink` overloads | Blob/tree dump, parse, hash, `parse_ls_remote_line` over `NarNode` |
 
 ## Toolchain Notes
 

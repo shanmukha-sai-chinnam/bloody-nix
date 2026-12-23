@@ -1,0 +1,50 @@
+namespace nix_util.merkle_files
+
+// Port of `nix::merkle::{Mode, TreeEntry, decodeMode}` from `src/libutil/merkle-files.cc`
+// and `src/libutil/include/nix/util/merkle-files.hh`.
+// Deferred/C++-only: `DirectorySink` abstract class.
+
+/// Git/Merkle file modes (octal values stored as `u32`).
+@derive(Copy, Eq, std.Hash, Show)
+pub enum Mode {
+    Directory
+    Regular
+    Executable
+    Symlink
+}
+
+/// Returns the raw Git octal mode value.
+pub fn raw_mode(m: Mode) -> u32 {
+    match m {
+        .Directory => 16384  // 0o040000
+        .Regular => 33188    // 0o100644
+        .Executable => 33261 // 0o100755
+        .Symlink => 40960    // 0o120000
+    }
+}
+
+/// Returns the canonical octal string for a Git tree entry (no leading 0 for directories).
+pub fn mode_octal(m: Mode) -> str {
+    match m {
+        .Directory => "40000"
+        .Regular => "100644"
+        .Executable => "100755"
+        .Symlink => "120000"
+    }
+}
+
+/// Decodes a raw octal mode into `Mode`.
+pub fn decode_mode(raw: u32) -> Option<Mode> {
+    if raw == 16384 { return .Some(.Directory) }
+    if raw == 33188 { return .Some(.Regular) }
+    if raw == 33261 { return .Some(.Executable) }
+    if raw == 40960 { return .Some(.Symlink) }
+    .None
+}
+
+/// An entry in a Merkle/Git directory tree.
+@derive(Eq, Show)
+pub struct TreeEntry {
+    mode: Mode
+    hash: nix_util.hash.Hash
+}

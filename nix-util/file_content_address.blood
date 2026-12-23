@@ -1,0 +1,119 @@
+namespace nix_util.file_content_address
+
+// Port of `FileSerialisationMethod`, `FileIngestionMethod`, parse/render helpers,
+// and in-memory `dump_node`/`hash_node` from `src/libutil/file-content-address.cc`
+// and `src/libutil/include/nix/util/file-content-address.hh`.
+// Deferred: OS `SourcePath` / `FileSystemObjectSink` overloads.
+
+/// Serialization format for file-system objects.
+@derive(Copy, Eq, std.Hash, Show)
+pub enum FileSerialisationMethod {
+    Flat
+    NixArchive
+}
+
+/// Content-addressing ingestion method for file-system objects.
+@derive(Copy, Eq, std.Hash, Show)
+pub enum FileIngestionMethod {
+    Flat
+    NixArchive
+    Git
+}
+
+/// Errors raised when parsing or hashing file content-addressing methods.
+@derive(Eq, Show)
+pub enum ContentAddressError {
+    UnknownSerialisationMethod { input: str }
+    UnknownIngestionMethod { input: str }
+    FlatRequiresRegularFile
+    UnsupportedGitMethod
+    Archive { err: nix_util.nar.BadArchive }
+    Hash { err: nix_util.hash.BadHash }
+    Git { err: nix_util.git.GitError }
+}
+
+/// Parses `"flat"` or `"nar"` into `FileSerialisationMethod`.
+pub fn parse_serialisation_method(input: str) -> FileSerialisationMethod fails { ContentAddressError } {
+    if input == "flat" {
+        return .Flat
+    }
+    if input == "nar" {
+        return .NixArchive
+    }
+    fail ContentAddressError.UnknownSerialisationMethod { input: input.clone() }
+}
+
+/// Renders a `FileSerialisationMethod` as `"flat"` or `"nar"`.
+pub fn render_serialisation_method(method: FileSerialisationMethod) -> str {
+    match method {
+        .Flat => "flat"
+        .NixArchive => "nar"
+    }
+}
+
+/// Parses `"flat"`, `"nar"`, or `"git"` into `FileIngestionMethod`.
+pub fn parse_ingestion_method(input: str) -> FileIngestionMethod fails { ContentAddressError } {
+    if input == "flat" {
+        return .Flat
+    }
+    if input == "nar" {
+        return .NixArchive
+    }
+    if input == "git" {
+        return .Git
+    }
+    fail ContentAddressError.UnknownIngestionMethod { input: input.clone() }
+}
+
+/// Renders a `FileIngestionMethod` as `"flat"`, `"nar"`, or `"git"`.
+pub fn render_ingestion_method(method: FileIngestionMethod) -> str {
+    match method {
+        .Flat => "flat"
+        .NixArchive => "nar"
+        .Git => "git"
+    }
+}
+
+/// Serializes an in-memory `NarNode` according to `method`.
+pub fn dump_node(node: nix_util.nar.NarNode, method: FileSerialisationMethod) -> Vec<u8> fails { ContentAddressError } {
+    match method {
+        .Flat => match node {
+            .Regular { contents, .. } => contents.clone()
+            .Symlink { .. } => { fail ContentAddressError.FlatRequiresRegularFile }
+            .Directory { .. } => { fail ContentAddressError.FlatRequiresRegularFile }
+        }
+        .NixArchive => nix_util.nar.dump_node_archive(node) catch {
+            err => { fail ContentAddressError.Archive { err: err } }
+        }
+    }
+}
+
+/// Hashes an in-memory `NarNode` using `method` and `algo` (`hashPath`).
+pub fn hash_node_serialisation(node: nix_util.nar.NarNode, method: FileSerialisationMethod, algo: nix_util.hash.HashAlgorithm) -> nix_util.hash.HashResult fails { ContentAddressError } {
+    let raw = dump_node(node, method)?
+    let h = nix_util.hash.hash_bytes(algo, raw.view_of()) catch {
+        err => { fail ContentAddressError.Hash { err: err } }
+    }
+    nix_util.hash.HashResult { hash: h, num_bytes_digested: raw.len() }
+}
+
+/// Hashes an in-memory `NarNode` under `FileIngestionMethod`.
+/// Returns `(hash, .Some(size))` for `Flat`/`NixArchive`, and `(hash, .None)` for `Git`.
+pub fn hash_node_ingestion(node: nix_util.nar.NarNode, method: FileIngestionMethod, algo: nix_util.hash.HashAlgorithm) -> (nix_util.hash.Hash, Option<u64>) fails { ContentAddressError } {
+    match method {
+        .Flat => {
+            let res = hash_node_serialisation(node, .Flat, algo)?
+            (res.hash, .Some(res.num_bytes_digested))
+        }
+        .NixArchive => {
+            let res = hash_node_serialisation(node, .NixArchive, algo)?
+            (res.hash, .Some(res.num_bytes_digested))
+        }
+        .Git => {
+            let te = nix_util.git.dump_hash_node(algo, node) catch {
+                err => { fail ContentAddressError.Git { err: err } }
+            }
+            (te.hash, .None)
+        }
+    }
+}

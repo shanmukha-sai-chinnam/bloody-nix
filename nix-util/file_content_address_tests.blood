@@ -1,0 +1,60 @@
+namespace nix_util.file_content_address_tests
+
+test "file_content_address parse and render round trips" {
+    let s_flat = nix_util.file_content_address.parse_serialisation_method("flat")?
+    assert nix_util.file_content_address.render_serialisation_method(s_flat) == "flat"
+    let s_nar = nix_util.file_content_address.parse_serialisation_method("nar")?
+    assert nix_util.file_content_address.render_serialisation_method(s_nar) == "nar"
+
+    let i_flat = nix_util.file_content_address.parse_ingestion_method("flat")?
+    assert nix_util.file_content_address.render_ingestion_method(i_flat) == "flat"
+    let i_nar = nix_util.file_content_address.parse_ingestion_method("nar")?
+    assert nix_util.file_content_address.render_ingestion_method(i_nar) == "nar"
+    let i_git = nix_util.file_content_address.parse_ingestion_method("git")?
+    assert nix_util.file_content_address.render_ingestion_method(i_git) == "git"
+
+    let bad_s = try {
+        let _ = nix_util.file_content_address.parse_serialisation_method("git")?
+        false
+    } catch {
+        nix_util.file_content_address.ContentAddressError.UnknownSerialisationMethod { input } => input == "git"
+        nix_util.file_content_address.ContentAddressError.UnknownIngestionMethod { .. } => false
+        nix_util.file_content_address.ContentAddressError.FlatRequiresRegularFile => false
+        nix_util.file_content_address.ContentAddressError.UnsupportedGitMethod => false
+        nix_util.file_content_address.ContentAddressError.Archive { .. } => false
+        nix_util.file_content_address.ContentAddressError.Hash { .. } => false
+        nix_util.file_content_address.ContentAddressError.Git { .. } => false
+    }
+    assert bad_s
+}
+
+test "file_content_address hashes flat and nar matching nix 2.35.6" {
+    let node: nix_util.nar.NarNode = .Regular { executable: false, contents: std.bytes.of_str("abc") }
+
+    let (flat_h, flat_sz) = nix_util.file_content_address.hash_node_ingestion(node, .Flat, .SHA256)?
+    assert flat_h.to_str(.SRI, true) == "sha256-ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0="
+    assert flat_sz == .Some(3)
+
+    let (nar_h, nar_sz) = nix_util.file_content_address.hash_node_ingestion(node, .NixArchive, .SHA256)?
+    assert nar_h.to_str(.SRI, true) == "sha256-EacbR1TYEvSuogFhxTO9qhEqxchTAT5l06qWQLVzUjA="
+    assert nar_sz.is_some()
+
+    let (git_h, git_sz) = nix_util.file_content_address.hash_node_ingestion(node, .Git, .SHA1)?
+    assert git_h.to_str(.Base16, false) == "f2ba8f84ab5c1bce84a7b441cb1959cfc7093b7f"
+    assert git_sz.is_none()
+
+    let sym: nix_util.nar.NarNode = .Symlink { target: "abc" }
+    let flat_sym = try {
+        let _ = nix_util.file_content_address.dump_node(sym, .Flat)?
+        false
+    } catch {
+        nix_util.file_content_address.ContentAddressError.FlatRequiresRegularFile => true
+        nix_util.file_content_address.ContentAddressError.UnknownSerialisationMethod { .. } => false
+        nix_util.file_content_address.ContentAddressError.UnknownIngestionMethod { .. } => false
+        nix_util.file_content_address.ContentAddressError.UnsupportedGitMethod => false
+        nix_util.file_content_address.ContentAddressError.Archive { .. } => false
+        nix_util.file_content_address.ContentAddressError.Hash { .. } => false
+        nix_util.file_content_address.ContentAddressError.Git { .. } => false
+    }
+    assert flat_sym
+}

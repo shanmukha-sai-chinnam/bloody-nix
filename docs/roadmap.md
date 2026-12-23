@@ -10,7 +10,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 2 | Local check runner (`scripts/check.sh`) + GitHub Actions CI | Done |
 | Phase 3 | `hash.cc` + `archive.cc` NAR (`std.crypto`, verified vs `nix 2.35.6`) | Done (66 / 66 tests) |
 | Phase 4 | Benchmarks at scale (SHA-256 & NAR vs C++/OpenSSL) | Done |
-| Phase 5 | Remaining Medium `libutil` (CLI, config, FS, logging, compression/crypto FFI) | Planned |
+| Phase 5 | Remaining Medium `libutil` (content-address, NAR listing, git, merkle, CLI, config, FS, FFI) | In progress (4 done · 71 / 71 tests) |
 | Phase 6 | High (`processes`, `async`, platform backends, `libstore`, `libexpr`, `libcmd`) | Planned |
 
 ## Easy — Pure Logic
@@ -42,16 +42,20 @@ All Easy pure-logic files are complete (OS FD / Boost.Coroutine2 parts of `seria
 
 ## Medium — Hashing, NAR, I/O, FFI
 
-### Done (Phase 3 · pure Blood via `std.crypto`)
+### Done (Phase 3 & 5 · pure Blood)
 
 | Upstream File | Blood Module | Tests | Notes |
 |---|---|---|---|
 | `hash.cc` | `nix-util/hash.blood` | `hash_tests.blood` | MD5, SHA-1, SHA-256, SHA-512, SRI/Nix32/Base16/Base64, `compress_hash` (BLAKE3 deferred) |
-| `archive.cc` | `nix-util/nar.blood` | `nar_tests.blood` | `nix-archive-1` dump/parse/hash over `NarNode` (FS traversal & `use-case-hack` deferred) |
+| `archive.cc` | `nix-util/nar.blood` | `nar_tests.blood` | `nix-archive-1` dump/parse/hash over `NarNode`, zero-copy parser (FS traversal & `use-case-hack` deferred) |
+| `file-content-address.cc` | `nix-util/file_content_address.blood` | `file_content_address_tests.blood` | `flat`, `nar`, `git` ingestion & serialization over `NarNode` |
+| `nar-listing.cc` | `nix-util/nar_listing.blood` | `nar_listing_tests.blood` | Deep/shallow listings + `parse_nar_listing` recording exact `file_size`/`nar_offset` |
+| `merkle-files.cc` | `nix-util/merkle_files.blood` | `git_tests.blood` | `Mode`, `decode_mode`, `mode_octal`, `TreeEntry` |
+| `git.cc` | `nix-util/git.blood` | `git_tests.blood` | Blob/tree dump, parse, hash, `parse_ls_remote_line` (verified vs `git` CLI) |
 
 ### Remaining
 
-- `file-content-address.cc`, `merkle-files.cc`, `bnix-hash` CLI wrapper
+- `bnix-hash` CLI wrapper
 - `archive.cc`, `nar-listing.cc`, `nar-accessor.cc`, `nar-cache.cc`, `fs-sink.cc`
 - `args.cc`, `configuration.cc`, `config-global.cc`, `environment-variables.cc`
 - `file-system.cc`, `file-descriptor.cc`, `source-accessor.cc`, `memory-source-accessor.cc`, `posix-source-accessor.cc`

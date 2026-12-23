@@ -1,0 +1,64 @@
+namespace nix_util.nar_listing_tests
+
+test "parse_nar_listing records exact file_size and nar_offset without copying contents" {
+    let payload = std.bytes.of_str("hello world")
+    let sub_entries: Vec<nix_util.nar.NarEntry> = [
+        nix_util.nar.NarEntry {
+            name: "msg.txt",
+            node: .Regular { executable: true, contents: payload.clone() },
+        },
+        nix_util.nar.NarEntry {
+            name: "ref",
+            node: .Symlink { target: "msg.txt" },
+        },
+    ]
+    let tree: nix_util.nar.NarNode = .Directory { entries: sub_entries }
+    let nar_bytes = nix_util.nar.dump_node_archive(tree)?
+
+    let listing = nix_util.nar_listing.parse_nar_listing(nar_bytes.view_of())?
+    match listing {
+        .Directory { entries } => {
+            assert entries.len() == 2
+            assert entries[0].name == "msg.txt"
+            match entries[0].node {
+                .Regular { executable, contents } => {
+                    assert executable == true
+                    assert contents.file_size == .Some(11)
+                    let .Some(off) = contents.nar_offset else {
+                        assert false
+                        return
+                    }
+                    // Bytes at nar_offset..nar_offset+file_size match exact payload!
+                    let sliced = nar_bytes.view_of()[off..(off + 11)]
+                    for i in 0..11 {
+                        assert sliced[i] == payload[i]
+                    }
+                }
+                .Symlink { .. } => assert false
+                .Directory { .. } => assert false
+            }
+            assert entries[1].name == "ref"
+            assert entries[1].node == .Symlink { target: "msg.txt" }
+        }
+        .Regular { .. } => assert false
+        .Symlink { .. } => assert false
+    }
+
+    let deep = nix_util.nar_listing.list_nar_deep(tree)
+    match deep {
+        .Directory { entries } => assert entries.len() == 2
+        .Regular { .. } => assert false
+        .Symlink { .. } => assert false
+    }
+
+    let shallow = nix_util.nar_listing.list_nar_shallow(tree)
+    match shallow {
+        .Directory { entry_names } => {
+            assert entry_names.len() == 2
+            assert entry_names[0] == "msg.txt"
+            assert entry_names[1] == "ref"
+        }
+        .Regular { .. } => assert false
+        .Symlink { .. } => assert false
+    }
+}

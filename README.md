@@ -22,12 +22,12 @@
 | Phase 2 | Local check script + GitHub Actions CI | Complete · CI passing |
 | Phase 3 | Hashing + NAR serialization (`hash`, `nar` via `std.crypto`) | Complete · 66 / 66 tests (verified vs `nix 2.35.6`) |
 | Phase 4 | Benchmarks at scale (SHA-256 & NAR vs C++/OpenSSL) | Complete · see [benchmarks](docs/benchmarks.md) |
-| Phase 5 | Remaining Medium `libutil` (CLI, config, FS, logging, FFI) | Planned |
+| Phase 5 | Remaining Medium `libutil` (content-address, NAR listing, git, merkle, CLI, config, FS, FFI) | In progress · 4 ported |
 | Phase 6 | High (`processes`, `async`, platforms, `libstore`, `libexpr`, `libcmd`) | Planned |
 
 | Package | Ported Modules | Tests |
 |---|---|---:|
-| `nix_util` | `base16`, `base64`, `base_nix32`, `canon_path`, `checked_arithmetic`, `compression_algo`, `english`, `experimental_features`, `filename`, `hash`, `hilite`, `json_utils`, `nar`, `pos_table`, `position`, `serialise`, `strings`, `suggestions`, `table`, `url`, `xml_writer` | 66 / 66 passing |
+| `nix_util` | `base16`, `base64`, `base_nix32`, `canon_path`, `checked_arithmetic`, `compression_algo`, `english`, `experimental_features`, `file_content_address`, `filename`, `git`, `hash`, `hilite`, `json_utils`, `merkle_files`, `nar`, `nar_listing`, `pos_table`, `position`, `serialise`, `strings`, `suggestions`, `table`, `url`, `xml_writer` | 71 / 71 passing |
 
 Reference C++ commit: `NixOS/nix` `1e58ec10a440517a3ff81decac8d501f369ac3d6` (local sparse checkout at `upstream/nix`, git-ignored).
 

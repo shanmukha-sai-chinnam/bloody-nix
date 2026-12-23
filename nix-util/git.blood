@@ -1,0 +1,278 @@
+namespace nix_util.git
+
+// Port of pure Git object framing, hashing, tree parsing, and `ls-remote` parsing
+// from `src/libutil/git.cc` and `src/libutil/include/nix/util/git.hh`.
+// Deferred: OS `SourcePath` / `DirectorySink` overloads (uses `nix_util.nar.NarNode`).
+
+/// Git object kind recognized by Nix.
+@derive(Copy, Eq, std.Hash, Show)
+pub enum ObjectType {
+    Blob
+    Tree
+}
+
+/// Parsed entry from a raw Git tree object.
+@derive(Eq, Show)
+pub struct ParsedTreeEntry {
+    name: str
+    entry: nix_util.merkle_files.TreeEntry
+}
+
+/// Kind of ref line emitted by `git ls-remote --symref`.
+@derive(Copy, Eq, Show)
+pub enum LsRemoteKind {
+    Symbolic
+    Object
+}
+
+/// Parsed line from `git ls-remote --symref`.
+@derive(Eq, Show)
+pub struct LsRemoteRefLine {
+    kind: LsRemoteKind
+    target: str
+    reference: Option<str>
+}
+
+/// Errors raised while parsing or dumping Git objects.
+@derive(Eq, Show)
+pub enum GitError {
+    InvalidObjectType
+    InvalidSize { raw: str }
+    InvalidMode { raw: str }
+    UnsupportedHashAlgo { algo: nix_util.hash.HashAlgorithm }
+    InvalidFilename { name: str }
+    UnexpectedEof
+    Hash { err: nix_util.hash.BadHash }
+}
+
+priv fn parse_u64_dec(s: str) -> u64 fails { GitError } {
+    if s.len() == 0 {
+        fail GitError.InvalidSize { raw: s.clone() }
+    }
+    std.num.parse_u64(s) catch {
+        _ => { fail GitError.InvalidSize { raw: s.clone() } }
+    }
+}
+
+priv fn parse_u32_oct(s: str) -> u32 fails { GitError } {
+    let sb: [u8] = s
+    if sb.len() == 0 {
+        fail GitError.InvalidMode { raw: s.clone() }
+    }
+    let val: u64 = 0
+    for i in 0..sb.len() {
+        let c = sb[i]
+        if c < '0' || c > '7' {
+            fail GitError.InvalidMode { raw: s.clone() }
+        }
+        val = val * 8 + (c - '0').to_u64()
+        if val > 4294967295 {
+            fail GitError.InvalidMode { raw: s.clone() }
+        }
+    }
+    val.to_u32()
+}
+
+priv fn read_until(data: [u8], mut pos: u64, stop: u8) -> str fails { GitError } {
+    let start = pos
+    while pos < data.len() && data[pos] != stop {
+        pos = pos + 1
+    }
+    if pos >= data.len() {
+        fail GitError.UnexpectedEof
+    }
+    let out = std.bytes.Bytes.with_capacity(pos - start)
+    out.push_bytes(data[start..pos])
+    pos = pos + 1
+    out.into_str_lossy()
+}
+
+/// Writes the Git blob header `blob <size>\0`.
+pub fn dump_blob_bytes(data: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(16 + data.len())
+    out.push_str("blob ")
+    out.push_u64(data.len())
+    out.push_byte(0)
+    out.push_bytes(data)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Dumps a Git tree from `(name, TreeEntry)` pairs (directories sorted with trailing `'/'`
+/// per Git's exact sorting rule, then stripped before serializing).
+pub fn dump_tree(entries: [ParsedTreeEntry]) -> Vec<u8> {
+    let keyed = Vec.with_capacity<ParsedTreeEntry>(entries.len())
+    for e in entries {
+        let sort_name = if e.entry.mode is .Directory && !e.name.ends_with("/") {
+            "${e.name}/"
+        } else {
+            e.name.clone()
+        }
+        keyed.push(ParsedTreeEntry { name: sort_name, entry: e.entry.clone() })
+    }
+    keyed.sort_by { (a: ParsedTreeEntry, b: ParsedTreeEntry) -> std.Ordering => a.name.cmp(b.name) }
+
+    let body = std.bytes.Bytes.new()
+    for e in keyed {
+        let raw_name = if e.entry.mode is .Directory && e.name.ends_with("/") {
+            e.name[0..(e.name.len() - 1)].clone()
+        } else {
+            e.name.clone()
+        }
+        body.push_str(nix_util.merkle_files.mode_octal(e.entry.mode))
+        body.push_byte(' ')
+        body.push_str(raw_name)
+        body.push_byte(0)
+        body.push_bytes(e.entry.hash.bytes.view_of())
+    }
+
+    let out = std.bytes.Bytes.with_capacity(16 + body.len())
+    out.push_str("tree ")
+    out.push_u64(body.len())
+    out.push_byte(0)
+    out.push_bytes(body.view_of())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Recursively hashes a `NarNode` using Git object framing (`git::dumpHash`).
+pub fn dump_hash_node(algo: nix_util.hash.HashAlgorithm, node: nix_util.nar.NarNode) -> nix_util.merkle_files.TreeEntry fails { GitError } {
+    match algo {
+        .SHA1 => {}
+        .SHA256 => {}
+        other => { fail GitError.UnsupportedHashAlgo { algo: other } }
+    }
+    match node {
+        .Regular { executable, contents } => {
+            let blob = dump_blob_bytes(contents.view_of())
+            let h = nix_util.hash.hash_bytes(algo, blob.view_of()) catch {
+                err => { fail GitError.Hash { err: err } }
+            }
+            let mode: nix_util.merkle_files.Mode = if executable { .Executable } else { .Regular }
+            nix_util.merkle_files.TreeEntry { mode: mode, hash: h }
+        }
+        .Symlink { target } => {
+            let tb: [u8] = target
+            let blob = dump_blob_bytes(tb)
+            let h = nix_util.hash.hash_bytes(algo, blob.view_of()) catch {
+                err => { fail GitError.Hash { err: err } }
+            }
+            nix_util.merkle_files.TreeEntry { mode: .Symlink, hash: h }
+        }
+        .Directory { entries } => {
+            let tree_entries = Vec.with_capacity<ParsedTreeEntry>(entries.len())
+            for e in entries {
+                let te = dump_hash_node(algo, e.node)?
+                tree_entries.push(ParsedTreeEntry { name: e.name.clone(), entry: te })
+            }
+            let tree_raw = dump_tree(tree_entries.view_of())
+            let h = nix_util.hash.hash_bytes(algo, tree_raw.view_of()) catch {
+                err => { fail GitError.Hash { err: err } }
+            }
+            nix_util.merkle_files.TreeEntry { mode: .Directory, hash: h }
+        }
+    }
+}
+
+/// Parses a Git object prefix (`"blob "` or `"tree "`).
+pub fn parse_object_type(data: [u8], mut pos: u64) -> ObjectType fails { GitError } {
+    if 5 > data.len() - pos {
+        fail GitError.UnexpectedEof
+    }
+    let out = std.bytes.Bytes.with_capacity(5)
+    out.push_bytes(data[pos..(pos + 5)])
+    pos = pos + 5
+    let prefix = out.into_str_lossy()
+    if prefix == "blob " { return .Blob }
+    if prefix == "tree " { return .Tree }
+    fail GitError.InvalidObjectType
+}
+
+/// Parses the decimal blob size prefix ending at `\0`.
+pub fn parse_blob_size(data: [u8], mut pos: u64) -> u64 fails { GitError } {
+    let raw = read_until(data, mut pos, 0)?
+    parse_u64_dec(raw)?
+}
+
+/// Parses a raw Git tree body (after `"tree "`) into validated `ParsedTreeEntry` items.
+pub fn parse_tree_body(data: [u8], mut pos: u64, algo: nix_util.hash.HashAlgorithm) -> Vec<ParsedTreeEntry> fails { GitError } {
+    match algo {
+        .SHA1 => {}
+        .SHA256 => {}
+        other => { fail GitError.UnsupportedHashAlgo { algo: other } }
+    }
+    let size_raw = read_until(data, mut pos, 0)?
+    let tree_size = parse_u64_dec(size_raw)?
+    if tree_size > data.len() - pos {
+        fail GitError.UnexpectedEof
+    }
+    let end = pos + tree_size
+    let hash_size = nix_util.hash.regular_hash_size(algo)
+    let out: Vec<ParsedTreeEntry> = []
+
+    while pos < end {
+        let mode_str = read_until(data, mut pos, ' ')?
+        let raw_m = parse_u32_oct(mode_str)?
+        let .Some(mode) = nix_util.merkle_files.decode_mode(raw_m) else {
+            fail GitError.InvalidMode { raw: mode_str }
+        }
+        let name = read_until(data, mut pos, 0)?
+        if nix_util.filename.why_invalid(name).is_some() {
+            fail GitError.InvalidFilename { name: name }
+        }
+        if hash_size > end - pos {
+            fail GitError.UnexpectedEof
+        }
+        let h_buf = std.bytes.Bytes.with_capacity(hash_size)
+        h_buf.push_bytes(data[pos..(pos + hash_size)])
+        pos = pos + hash_size
+        let h = nix_util.hash.Hash { algo: algo, bytes: std.bytes.Bytes.into_vec(move h_buf) }
+        out.push(ParsedTreeEntry { name: name, entry: nix_util.merkle_files.TreeEntry { mode: mode, hash: h } })
+    }
+    out
+}
+
+/// Parses a single line from `git ls-remote --symref` (`parseLsRemoteLine`).
+pub fn parse_ls_remote_line(line: str) -> Option<LsRemoteRefLine> {
+    if line.len() == 0 {
+        return .None
+    }
+    let kind: LsRemoteKind = .Object
+    let rest = line.clone()
+    if line.starts_with("ref: ") {
+        kind = .Symbolic
+        let i: u64 = 5
+        let lb: [u8] = line
+        while i < lb.len() && lb[i] == ' ' {
+            i = i + 1
+        }
+        rest = line[i..lb.len()].clone()
+    }
+    let rb: [u8] = rest
+    if rb.len() == 0 {
+        return .None
+    }
+    let t_end: u64 = 0
+    while t_end < rb.len() && rb[t_end] != ' ' && rb[t_end] != '\t' && rb[t_end] != '\n' && rb[t_end] != '\r' {
+        t_end = t_end + 1
+    }
+    if t_end == 0 {
+        return .None
+    }
+    let target = rest[0..t_end].clone()
+    if t_end == rb.len() {
+        return .Some(LsRemoteRefLine { kind: kind, target: target, reference: .None })
+    }
+    // Must be separated by one or more tabs.
+    if rb[t_end] != '\t' {
+        return .None
+    }
+    let ref_start = t_end
+    while ref_start < rb.len() && rb[ref_start] == '\t' {
+        ref_start = ref_start + 1
+    }
+    let ref_name = rest[ref_start..rb.len()].clone()
+    .Some(LsRemoteRefLine {
+        kind: kind,
+        target: target,
+        reference: if ref_name.len() == 0 { .None } else { .Some(ref_name) },
+    })
+}

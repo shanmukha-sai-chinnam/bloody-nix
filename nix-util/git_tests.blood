@@ -1,0 +1,48 @@
+namespace nix_util.git_tests
+
+// Verified directly against `git hash-object` and `git write-tree`.
+
+test "git blob and tree hashing match real git CLI" {
+    let blob: nix_util.nar.NarNode = .Regular { executable: false, contents: std.bytes.of_str("abc") }
+    let blob_entry = nix_util.git.dump_hash_node(.SHA1, blob)?
+    assert blob_entry.mode == .Regular
+    assert blob_entry.hash.to_str(.Base16, false) == "f2ba8f84ab5c1bce84a7b441cb1959cfc7093b7f"
+
+    // Matches `git write-tree` for: a.txt ("hi\n"), run.sh ("#!/bin/sh\n", +x), link -> a.txt
+    let entries: Vec<nix_util.nar.NarEntry> = [
+        nix_util.nar.NarEntry { name: "run.sh", node: .Regular { executable: true, contents: std.bytes.of_str("#!/bin/sh\n") } },
+        nix_util.nar.NarEntry { name: "link", node: .Symlink { target: "a.txt" } },
+        nix_util.nar.NarEntry { name: "a.txt", node: .Regular { executable: false, contents: std.bytes.of_str("hi\n") } },
+    ]
+    let dir: nix_util.nar.NarNode = .Directory { entries: entries }
+    let tree_entry = nix_util.git.dump_hash_node(.SHA1, dir)?
+    assert tree_entry.mode == .Directory
+    assert tree_entry.hash.to_str(.Base16, false) == "0cbe783b3b416b0835542505dd97b6e1b22e0615"
+
+    // Round-trip tree wire format through parse_object_type + parse_tree_body
+    let p_entries: Vec<nix_util.git.ParsedTreeEntry> = [
+        nix_util.git.ParsedTreeEntry { name: "a.txt", entry: nix_util.git.dump_hash_node(.SHA1, .Regular { executable: false, contents: std.bytes.of_str("hi\n") })? },
+        nix_util.git.ParsedTreeEntry { name: "link", entry: nix_util.git.dump_hash_node(.SHA1, .Symlink { target: "a.txt" })? },
+        nix_util.git.ParsedTreeEntry { name: "run.sh", entry: nix_util.git.dump_hash_node(.SHA1, .Regular { executable: true, contents: std.bytes.of_str("#!/bin/sh\n") })? },
+    ]
+    let raw = nix_util.git.dump_tree(p_entries.view_of())
+    let pos: u64 = 0
+    assert nix_util.git.parse_object_type(raw.view_of(), mut pos)? == .Tree
+    let parsed = nix_util.git.parse_tree_body(raw.view_of(), mut pos, .SHA1)?
+    assert parsed.len() == 3
+    assert parsed[0].name == "a.txt" && parsed[0].entry.mode == .Regular
+    assert parsed[1].name == "link" && parsed[1].entry.mode == .Symlink
+    assert parsed[2].name == "run.sh" && parsed[2].entry.mode == .Executable
+}
+
+test "git parse_ls_remote_line and merkle decode_mode" {
+    let sym = nix_util.git.parse_ls_remote_line("ref: refs/heads/main\tHEAD")
+    assert sym == .Some(nix_util.git.LsRemoteRefLine { kind: .Symbolic, target: "refs/heads/main", reference: .Some("HEAD") })
+
+    let obj = nix_util.git.parse_ls_remote_line("0cbe783b3b416b0835542505dd97b6e1b22e0615\trefs/heads/main")
+    assert obj == .Some(nix_util.git.LsRemoteRefLine { kind: .Object, target: "0cbe783b3b416b0835542505dd97b6e1b22e0615", reference: .Some("refs/heads/main") })
+
+    assert nix_util.git.parse_ls_remote_line("").is_none()
+    assert nix_util.merkle_files.decode_mode(nix_util.merkle_files.raw_mode(.Executable)) == .Some(.Executable)
+    assert nix_util.merkle_files.decode_mode(12345).is_none()
+}
