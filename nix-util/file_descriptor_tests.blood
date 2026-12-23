@@ -1,0 +1,132 @@
+namespace nix_util.file_descriptor
+
+// Ports tests from `upstream/nix/src/libutil-tests/file-descriptor.cc`.
+
+test "read_line handles lines, partial EOF, empty lines, NUL bytes, and EOF errors" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.with_prefix("bloody-nix-fd-line")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let path = "${tmp.path()}/lines"
+
+        let wf = std.sys.Fs.open(path, .ReadWriteCreateTrunc)?
+        defer std.sys.Fs.close_quiet(move wf)
+        write_line(wf, "hello")?
+        write_line(wf, "world")?
+        write_line(wf, "")?
+        write_line(wf, "")?
+        let nul_line = std.bytes.Bytes.new()
+        nul_line.push_byte('a')
+        nul_line.push_byte(0u8)
+        nul_line.push_byte('b')
+        nul_line.push_byte('\n')
+        write_full(wf, nul_line.view_of())?
+        write_full(wf, std.bytes.of_str("partial").view_of())?
+
+        let rf = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move rf)
+        assert read_line_str(rf, false, '\n')? == "hello"
+        assert read_line_str(rf, false, '\n')? == "world"
+        assert read_line_str(rf, false, '\n')? == ""
+        assert read_line_str(rf, false, '\n')? == ""
+        let bin = read_line(rf, false, '\n')?
+        assert bin.len() == 3 && bin[0] == 'a' && bin[1] == 0u8 && bin[2] == 'b'
+        assert read_line_str(rf, true, '\n')? == "partial"
+        assert read_line_str(rf, true, '\n')? == ""
+
+        let eof_err = try {
+            let _ = read_line(rf, false, '\n')?
+            false
+        } catch {
+            FdError.EndOfFile { .. } => true
+            FdError.Io { .. } => false
+            FdError.InvalidUtf8 => false
+            FdError.Overflow => false
+        }
+        assert eof_err
+    }
+}
+
+test "read_full, drain_fd, read_file, and copy_fd_range across >64 KiB chunks" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.with_prefix("bloody-nix-fd-range")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let src_path = "${tmp.path()}/src"
+        let dst_path = "${tmp.path()}/dst"
+
+        // Deterministic 192 KiB + 1024 B payload (matches upstream CopyFdRangeTest).
+        let total: u64 = 192 * 1024 + 1024
+        let payload = std.bytes.Bytes.with_capacity(total)
+        for i in 0..total {
+            payload.push_byte(((i * 37 + 13) % 256).to_u8())
+        }
+        let pv = payload.view_of()
+
+        let sf = std.sys.Fs.open(src_path, .ReadWriteCreateTrunc)?
+        defer std.sys.Fs.close_quiet(move sf)
+        write_full(sf, pv)?
+        sync_descriptor(sf)?
+        assert get_file_size(sf)? == total
+
+        // Copy full file
+        let df = std.sys.Fs.open(dst_path, .ReadWriteCreateTrunc)?
+        defer std.sys.Fs.close_quiet(move df)
+        copy_fd_range(sf, 0, total, df, 0)?
+        let got_full = read_file(df)?
+        assert got_full.len() == total
+        assert nix_util.hash.hash_bytes(.SHA256, got_full.view_of()) ==
+            nix_util.hash.hash_bytes(.SHA256, pv)
+
+        // Copy slice with non-zero offset
+        let off: u64 = 4096
+        let slice_path = "${tmp.path()}/slice"
+        let df2 = std.sys.Fs.open(slice_path, .ReadWriteCreateTrunc)?
+        defer std.sys.Fs.close_quiet(move df2)
+        copy_fd_range(sf, off, total - off, df2, 0)?
+        let got_slice = drain_fd(df2, DrainFdOpts { size: total - off, expected: true })?
+        assert nix_util.hash.hash_bytes(.SHA256, got_slice.view_of()) ==
+            nix_util.hash.hash_bytes(.SHA256, pv[off..total])
+
+        // EOF when expected length exceeds file size
+        let short_eof = try {
+            let _ = read_full(df2, total + 1)?
+            false
+        } catch {
+            FdError.EndOfFile { .. } => true
+            FdError.Io { .. } => false
+            FdError.InvalidUtf8 => false
+            FdError.Overflow => false
+        }
+        assert short_eof
+
+        let range_eof = try {
+            copy_fd_range(sf, total - 10, 20, df2, 0)?
+            false
+        } catch {
+            FdError.EndOfFile { .. } => true
+            FdError.Io { .. } => false
+            FdError.InvalidUtf8 => false
+            FdError.Overflow => false
+        }
+        assert range_eof
+
+        // Zero-length copy is a no-op
+        copy_fd_range(sf, 0, 0, df2, 0)?
+    }
+}
+
+test "open_null_fd accepts writes and drains empty" {
+    provide { std.sys.SystemFs } {
+        let fd = open_null_fd()?
+        defer std.sys.Fs.close_quiet(move fd)
+        write_full(fd, std.bytes.of_str("garbage").view_of())?
+        assert drain_fd(fd, default_drain_opts())?.len() == 0
+    }
+}
+
+test "FdError.message includes IoKind" {
+    let msg = FdError.Io {
+        op: "opening /dev/null",
+        err: std.sys.IoError { kind: .Denied, path: "/dev/null" },
+    }.message()
+    assert msg == "opening /dev/null '/dev/null': permission denied"
+}

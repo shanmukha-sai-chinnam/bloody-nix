@@ -1,0 +1,234 @@
+namespace nix_util.file_descriptor
+
+// Port of `src/libutil/file-descriptor.cc` (`313` lines) and
+// `src/libutil/include/nix/util/file-descriptor.hh` using Blood's zero-FFI
+// `std.sys.Fs` capability service and linear `std.os.Fd` handles.
+//
+// Deferred / C++-only items (require POSIX `std.os.Libc` / `.Ffi` -> Phase 6.2):
+// - `retryOnBlock` (`poll()`), non-blocking `drainFD` (`fcntl(F_GETFL/F_SETFL, O_NONBLOCK)`),
+//   `checkInterrupt()` signal flag, `pty` `EIO` -> EOF mapping.
+// - `Pipe`, `SelfPipe`, `dupDescriptor`, `closeOnExec`, `closeExtraFDs`, `seek`.
+// - `copy_file_range` CoW fast-path (`dynamic_cast<FdSink>`) and `AutoCloseFD::startFsync`
+//   (`sync_file_range`); Blood uses `defer std.sys.Fs.close_quiet(move fd)` instead of RAII `AutoCloseFD`.
+
+pub const COPY_BUFFER_SIZE: u64 = 65536
+
+/// Typed errors raised by file-descriptor operations (includes `nix::EndOfFile`).
+@derive(Eq, Show)
+pub enum FdError {
+    EndOfFile { context: str }
+    Io { op: str, err: std.sys.IoError }
+    InvalidUtf8
+    Overflow
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn FdError.message(err: FdError) -> str {
+    match err {
+        .EndOfFile { context } => context.clone()
+        .Io { op, err: io_err } => "${op} '${io_err.path}': ${nix_util.error.io_kind_label(io_err.kind)}"
+        .InvalidUtf8 => "invalid UTF-8 in line"
+        .Overflow => "file offset overflow"
+    }
+}
+
+/// Options for `drain_fd` (ports `nix::DrainFdOpts`).
+@derive(Copy, Eq, Show)
+pub struct DrainFdOpts {
+    size: u64
+    expected: bool
+}
+
+pub fn default_drain_opts() -> DrainFdOpts {
+    DrainFdOpts { size: 0, expected: false }
+}
+
+/// Returns the byte size of an open file descriptor (ports `nix::getFileSize`).
+pub fn get_file_size(fd: std.os.Fd) -> u64 needs { std.sys.Fs } fails { FdError } {
+    std.sys.Fs.size(fd) catch {
+        err => { fail .Io { op: "getting file size", err: err } }
+    }
+}
+
+/// Performs a blocking sync on `fd` (ports `nix::syncDescriptor`).
+pub fn sync_descriptor(fd: std.os.Fd) needs { std.sys.Fs } fails { FdError } {
+    std.sys.Fs.sync(fd, .Stable) catch {
+        err => { fail .Io { op: "syncing file descriptor", err: err } }
+    }
+}
+
+/// Writes all bytes of `data` to `fd` (ports `nix::writeFull`).
+pub fn write_full(fd: std.os.Fd, data: [u8]) needs { std.sys.Fs } fails { FdError } {
+    if data.len() == 0 {
+        return ()
+    }
+    std.sys.Fs.write_all(fd, data) catch {
+        err => { fail .Io { op: "writing file descriptor", err: err } }
+    }
+}
+
+/// Writes `line` followed by `'\n'` to `fd` (ports `nix::writeLine`).
+pub fn write_line(fd: std.os.Fd, line: str) needs { std.sys.Fs } fails { FdError } {
+    let raw = std.bytes.of_str(line)
+    let buf = std.bytes.Bytes.with_capacity(raw.len() + 1)
+    buf.push_bytes(raw.view_of())
+    buf.push_byte('\n')
+    write_full(fd, buf.view_of())?
+}
+
+/// Reads exactly `count` bytes from `fd` or fails with `FdError.EndOfFile`
+/// (ports `nix::readFull`).
+pub fn read_full(fd: std.os.Fd, count: u64) -> Vec<u8> needs { std.sys.Fs } fails { FdError } {
+    let out = std.bytes.Bytes.with_capacity(count)
+    let remaining = count
+    while remaining > 0 {
+        let chunk = if remaining < COPY_BUFFER_SIZE { remaining } else { COPY_BUFFER_SIZE }
+        let n = std.sys.Fs.read_some_max(fd, mut out, chunk) catch {
+            err => { fail .Io { op: "reading file descriptor", err: err } }
+        }
+        if n == 0 {
+            fail .EndOfFile { context: "unexpected end-of-file" }
+        }
+        if n > remaining {
+            fail .Overflow
+        }
+        remaining -= n
+    }
+    out.into_vec()
+}
+
+/// Reads a single terminated line from `fd`, preserving embedded NUL bytes
+/// (ports `nix::readLine`).
+pub fn read_line(
+    fd: std.os.Fd,
+    eof_ok: bool,
+    terminator: u8,
+) -> Vec<u8> needs { std.sys.Fs } fails { FdError } {
+    let out = std.bytes.Bytes.new()
+    let byte_buf = std.bytes.Bytes.with_capacity(1)
+    loop {
+        byte_buf.clear()
+        let n = std.sys.Fs.read_some_max(fd, mut byte_buf, 1) catch {
+            err => { fail .Io { op: "reading line", err: err } }
+        }
+        if n == 0 {
+            if eof_ok {
+                return out.into_vec()
+            } else {
+                fail .EndOfFile { context: "unexpected EOF reading a line" }
+            }
+        }
+        let ch = byte_buf.view_of()[0]
+        if ch == terminator {
+            return out.into_vec()
+        }
+        out.push_byte(ch)
+    }
+}
+
+/// UTF-8 string convenience wrapper around `read_line`.
+pub fn read_line_str(
+    fd: std.os.Fd,
+    eof_ok: bool,
+    terminator: u8,
+) -> str needs { std.sys.Fs } fails { FdError } {
+    let raw = read_line(fd, eof_ok, terminator)?
+    std.text.from_utf8_slice(raw.view_of()) catch {
+        _ => { fail .InvalidUtf8 }
+    }
+}
+
+/// Drains `fd` until EOF (or until `opts.size` bytes when `opts.expected` is true)
+/// (ports `nix::drainFD`).
+pub fn drain_fd(
+    fd: std.os.Fd,
+    opts: DrainFdOpts,
+) -> Vec<u8> needs { std.sys.Fs } fails { FdError } {
+    let reserve = if opts.expected { 0 } else { opts.size }
+    let out = std.bytes.Bytes.with_capacity(reserve)
+    let bytes_read: u64 = 0
+    loop {
+        let to_read = if opts.expected {
+            if bytes_read >= opts.size {
+                break
+            }
+            let rem = opts.size - bytes_read
+            if rem < COPY_BUFFER_SIZE { rem } else { COPY_BUFFER_SIZE }
+        } else {
+            COPY_BUFFER_SIZE
+        }
+        let n = std.sys.Fs.read_some_max(fd, mut out, to_read) catch {
+            err => { fail .Io { op: "draining file descriptor", err: err } }
+        }
+        if n == 0 {
+            if opts.expected && bytes_read < opts.size {
+                fail .EndOfFile { context: "unexpected end-of-file" }
+            }
+            break
+        }
+        if n > u64.MAX - bytes_read {
+            fail .Overflow
+        }
+        bytes_read += n
+    }
+    out.into_vec()
+}
+
+/// Reads all remaining bytes of `fd`, using `get_file_size` as a reservation hint
+/// (ports `nix::readFile(Descriptor)`). Works for `/proc` files whose reported size is 0.
+pub fn read_file(fd: std.os.Fd) -> Vec<u8> needs { std.sys.Fs } fails { FdError } {
+    let hint = get_file_size(fd)?
+    drain_fd(fd, DrainFdOpts { size: hint, expected: false })?
+}
+
+/// Copies `nbytes` starting at `src_offset` in `src` to `dst_offset` in `dst`
+/// in 64 KiB chunks (ports `nix::copyFdRange`).
+pub fn copy_fd_range(
+    src: std.os.Fd,
+    src_offset: u64,
+    nbytes: u64,
+    dst: std.os.Fd,
+    dst_offset: u64,
+) needs { std.sys.Fs } fails { FdError } {
+    if nbytes == 0 {
+        return ()
+    }
+    let left = nbytes
+    let roff = src_offset
+    let woff = dst_offset
+    let buf = std.bytes.Bytes.with_capacity(COPY_BUFFER_SIZE)
+    while left > 0 {
+        let limit = if left < COPY_BUFFER_SIZE { left } else { COPY_BUFFER_SIZE }
+        buf.clear()
+        let n = std.sys.Fs.read_at(src, roff, limit, mut buf) catch {
+            err => { fail .Io { op: "reading range", err: err } }
+        }
+        if n == 0 {
+            fail .EndOfFile { context: "unexpected end-of-file reading range" }
+        }
+        if n > left || n > u64.MAX - roff || n > u64.MAX - woff {
+            fail .Overflow
+        }
+        let written: u64 = 0
+        let view = buf.view_of()
+        while written < n {
+            let w = std.sys.Fs.write_at(dst, woff + written, view[written..n]) catch {
+                err => { fail .Io { op: "writing range", err: err } }
+            }
+            if w == 0 || w > n - written {
+                fail .Overflow
+            }
+            written += w
+        }
+        roff += n
+        woff += n
+        left -= n
+    }
+}
+
+/// Opens `/dev/null` for reading and writing (ports `nix::openNullFD`).
+pub fn open_null_fd() -> std.os.Fd needs { std.sys.Fs } fails { FdError } {
+    std.sys.Fs.open("/dev/null", .ReadWrite) catch {
+        err => { fail .Io { op: "opening /dev/null", err: err } }
+    }
+}

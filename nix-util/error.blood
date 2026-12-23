@@ -226,6 +226,24 @@ pub struct SystemError {
     msg: str
 }
 
+/// Returns a short human-readable label for a portable `std.sys.IoKind`.
+pub fn io_kind_label(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "not found"
+        .Denied => "permission denied"
+        .Exists => "already exists"
+        .NotDir => "not a directory"
+        .IsDir => "is a directory"
+        .Invalid => "invalid argument"
+        .NotEmpty => "directory not empty"
+        .TimedOut => "timed out"
+        .BrokenPipe => "broken pipe"
+        .UnexpectedEof => "unexpected EOF"
+        .WouldBlock => "would block"
+        .Other { .. } => "system error"
+    }
+}
+
 /// Constructs a `SystemError` from a portable `std.sys.IoKind` and context message.
 pub fn SystemError.new(kind: std.sys.IoKind, msg: str) -> SystemError {
     SystemError { kind: kind, msg: msg.clone() }

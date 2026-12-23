@@ -51,6 +51,7 @@ bloody-nix/
     ├── error.blood
     ├── experimental_features.blood
     ├── file_content_address.blood
+    ├── file_descriptor.blood
     ├── filename.blood
     ├── fs_nar.blood
     ├── fs_sink.blood
@@ -131,6 +132,7 @@ bloody-nix/
 | `args` | Virtual `Args`/`MultiCommand`/`RootArgs` dispatch, `glob`, `ifstream` shebang | Exact `parse_shebang_content` state machine, `expand_compound_flags`, `Completion`, `needs_completion` |
 | `compression` | `xz`, `bzip2`, `br`, streaming `CompressionSink` | Pure-Blood `std.compress.gzip` + `std.compress.zstd` (zero FFI) with `max_out` limit; others fail `UnsupportedAlgo` |
 | `fs_sink` | `*at`-FD traversal, `fchmod`, `RestoreSinkHooks`, `preallocate-contents`, virtual vtables | Zero-FFI `std.sys.Fs` (`OpenHow.CreateNew`, `create_dir_mode`, `symlink`, `sync`), `RegularFileSink`, `NullFileSystemObjectSink`, `MemorySink` |
+| `file_descriptor` | `retryOnBlock`/`poll`, `fcntl`, `Pipe`/`SelfPipe`, `dupDescriptor`, `closeExtraFDs`, `copy_file_range`, `pty` `EIO` (deferred to Phase 6.2) | Zero-FFI `std.sys.Fs` (`read_full`, binary-safe `read_line`, `write_full`/`write_line`, `drain_fd`, `read_file`, 64 KiB `copy_fd_range`, `open_null_fd`, `sync_descriptor`) + shared `error.io_kind_label` |
 
 ## Toolchain Notes
 

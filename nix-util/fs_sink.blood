@@ -29,23 +29,6 @@ pub enum SinkError {
     Archive { err: nix_util.nar.BadArchive }
 }
 
-priv fn io_kind_label(kind: std.sys.IoKind) -> str {
-    match kind {
-        .NotFound => "not found"
-        .Denied => "permission denied"
-        .Exists => "already exists"
-        .NotDir => "not a directory"
-        .IsDir => "is a directory"
-        .Invalid => "invalid argument"
-        .NotEmpty => "directory not empty"
-        .TimedOut => "timed out"
-        .BrokenPipe => "broken pipe"
-        .UnexpectedEof => "unexpected EOF"
-        .WouldBlock => "would block"
-        .Other { .. } => "system error"
-    }
-}
-
 /// Formats a human-readable diagnostic message for `err`.
 pub fn SinkError.message(err: SinkError) -> str {
     match err {
@@ -53,7 +36,7 @@ pub fn SinkError.message(err: SinkError) -> str {
         .InvalidFilename { name, msg } => "invalid restore filename '${name}': ${msg}"
         .UnsupportedFileType { path, type_name } => "file '${path}' has an unsupported type of ${type_name}"
         .Accessor { err: aerr } => aerr.message()
-        .Io { op, err: io_err } => "${op} '${io_err.path}': ${io_kind_label(io_err.kind)}"
+        .Io { op, err: io_err } => "${op} '${io_err.path}': ${nix_util.error.io_kind_label(io_err.kind)}"
         .Archive { .. } => "invalid archive while restoring"
     }
 }
