@@ -1,0 +1,49 @@
+namespace nix_util.fs_nar
+
+// End-to-end filesystem tests for `fs_nar` using an isolated `std.test.TempDir`
+// and verified `nix 2.35.6` hash vectors.
+
+test "fs_nar hashes file and recursive directory matching nix 2.35.6" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.with_prefix("bloody-nix-fs-nar")?
+        defer std.test.TempDir.close_quiet(move tmp)
+
+        let dir = tmp.path()
+        let abc_path = "${dir}/abc.txt"
+        std.sys.Fs.write(abc_path, std.bytes.of_str("abc"))?
+
+        let h_sha256 = hash_fs_file(abc_path, .SHA256)?
+        assert h_sha256.to_str(.SRI, true) == "sha256-ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0="
+
+        let h_blake3 = hash_fs_file(abc_path, .BLAKE3)?
+        assert h_blake3.to_str(.SRI, true) == "blake3-ZDezrDhGUTP/tjt1JzqNtUjFWEZdedsD/TWcbNW9nYU="
+
+        let nar_h = hash_fs_path(abc_path, .SHA256)?
+        assert nar_h.to_str(.SRI, true) == "sha256-EacbR1TYEvSuogFhxTO9qhEqxchTAT5l06qWQLVzUjA="
+
+        // Directory with regular file + subdir
+        let tree = "${dir}/tree"
+        let sub = "${tree}/sub"
+        std.sys.Fs.create_dir(tree)?
+        std.sys.Fs.create_dir(sub)?
+        std.sys.Fs.write("${tree}/a.txt", std.bytes.of_str("hi\n"))?
+        std.sys.Fs.write("${sub}/b.txt", std.bytes.of_str("abc"))?
+
+        let raw_nar = dump_fs_path(tree)?
+        let parsed = nix_util.nar.parse_dump(raw_nar.view_of())?
+        let re_dumped = nix_util.nar.dump_node_archive(parsed)?
+        assert nix_util.hash.hash_bytes(.SHA256, raw_nar.view_of()) ==
+            nix_util.hash.hash_bytes(.SHA256, re_dumped.view_of())
+
+        // Reject missing path cleanly with FsNarError.Io
+        let missing = try {
+            let _ = hash_fs_file("${dir}/does-not-exist", .SHA256)?
+            false
+        } catch {
+            FsNarError.Io { .. } => true
+            FsNarError.UnsupportedFileType { .. } => false
+            FsNarError.Archive { .. } => false
+        }
+        assert missing
+    }
+}

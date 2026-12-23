@@ -10,7 +10,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 2 | Local check runner (`scripts/check.sh`) + GitHub Actions CI | Done |
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
-| Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (20 units ported) | In progress (125 / 125 tests) |
+| Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (20 units ported) | In progress (126 / 126 tests) |
 | Phase 6 | High (`processes`, `async`, platform backends, `libstore`, `libexpr`, `libcmd`) | Planned |
 
 ## Easy — Pure Logic (18 / 18 files · 3,136 C++ lines)
@@ -45,7 +45,7 @@ OS FD and Boost.Coroutine2 stream classes from `serialise.cc` are deferred to Me
 | Upstream File | Blood Module | C++ Lines | Tests / Verification |
 |---|---|---:|---|
 | `hash.cc` | `nix-util/hash.blood` | 559 | `hash_tests.blood` (MD5, SHA-1, SHA-256, SHA-512, BLAKE3, `AlgoMismatch`) |
-| `archive.cc` | `nix-util/nar.blood`, `nix-util/fs_nar.blood` | 334 | `nar_tests.blood` + CLI parity vs `nix 2.35.6` (`use-case-hack` deferred) |
+| `archive.cc` | `nix-util/nar.blood`, `nix-util/fs_nar.blood` | 334 | `nar_tests.blood`, `fs_nar_tests.blood` + CLI parity vs `nix 2.35.6` (`use-case-hack` deferred) |
 | `file-content-address.cc` | `nix-util/file_content_address.blood` | 115 | `file_content_address_tests.blood` (`flat`, `nar`, `git`) |
 | `nar-listing.cc` | `nix-util/nar_listing.blood` | 201 | `nar_listing_tests.blood` (zero-copy offsets, `TrailingBytes` rejection) |
 | `merkle-files.cc` | `nix-util/merkle_files.blood` | 7 | `git_tests.blood` |

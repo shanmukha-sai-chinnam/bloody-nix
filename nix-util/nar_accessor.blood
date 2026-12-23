@@ -20,13 +20,11 @@ pub struct NarAccessor {
 /// (ports `makeNarAccessor(std::string && nar)`).
 pub fn from_nar_bytes(nar: [u8]) -> NarAccessor fails { nix_util.nar.BadArchive } {
     let listing = nix_util.nar_listing.parse_nar_listing(nar)?
-    let copy = Vec.with_capacity<u8>(nar.len())
-    for i in 0..nar.len() {
-        copy.push(nar[i])
-    }
+    let copy_buf = std.bytes.Bytes.with_capacity(nar.len())
+    copy_buf.push_bytes(nar)
     NarAccessor {
         listing: listing,
-        nar_bytes: .Some(copy),
+        nar_bytes: .Some(std.bytes.Bytes.into_vec(move copy_buf)),
         display: nix_util.source_accessor.default_path_display(),
     }
 }
