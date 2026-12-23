@@ -1,0 +1,25 @@
+{
+  "bloody-nix-safety-gate": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./hooks/safety_gate.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
+  "bloody-nix-session-context": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 ./hooks/session_context.py",
+        "timeout": 5
+      }
+    ]
+  }
+}

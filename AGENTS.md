@@ -1,22 +1,54 @@
 # bloody-nix
 
-Incremental port of Nix (C++, https://github.com/NixOS/nix) to Blood.
+Incremental port of [Nix](https://github.com/NixOS/nix) (C++) to [Blood](https://github.com/anomalyco/blood).
 
-- Workspace root: `workspace.blood`
-- Reference C++ checkout (git-ignored): `upstream/nix` (commit `1e58ec10a440517a3ff81decac8d501f369ac3d6`, sparse: `src/libutil`, `src/libutil-tests`)
-- Verify changes with:
-  `blood check && blood lint && blood test --engine vm && blood test --engine native --release`
-  (Default `--engine native --dev` fails linking on NixOS-WSL `ld.bfd` binutils 2.46 + `clang 21` TLS mismatch.)
-- Do not create a GitHub remote, commit, or push until explicitly asked.
+- **Repository:** `https://github.com/shanmukha-sai-chinnam/bloody-nix` (`main`)
+- **Live page:** `https://shanmukha-sai-chinnam.github.io/bloody-nix/`
+- **Workspace:** `workspace.blood` (`nix-util`, `bloody-nix-hash`)
+- **Reference C++ checkout (git-ignored):** `upstream/nix` at commit `1e58ec10a440517a3ff81decac8d501f369ac3d6` (sparse: `src/libutil`, `src/libutil-tests`)
+- **Toolchain:** Blood `0.0.19` (`~/.blood/bin/blood`), Nix `2.35.6`, Clang `21.1.8`, glibc `2.44`, binutils `2.46` (`ld.bfd`)
 
-## Porting & Parity Checklist (every module / phase)
+## Verification
 
-1. **Read full upstream trio before coding:** `.hh`, `.cc`, and matching `src/libutil-tests/*.cc` (plus any `*-shared.cc` / `*-inline.hh`).
-2. **Account for every public declaration:** port every function, overload, default helper, enum variant, and error condition — or explicitly record each omitted/deferred/C++-only item in the module header comment and `docs/architecture.md`.
-3. **Check Blood safety & complexity pitfalls before finishing:**
-   - Guard unsigned underflow, `u8`/shift-by-width traps, and `start + len` overflow (`len > total - start`).
-   - Prefer typed errors over `assert`/panic; preserve C++ error-check precedence when specified.
-   - Avoid `O(N²)` buffer shrink/copy loops in hot paths.
-   - No silent `empty_catch_swallow`; propagate with `?` or return an explicit fallback/error.
-4. **Port upstream tests & key edge cases** (empty, boundary, invalid-input error positions/kinds, overflow, and `nix` CLI cross-checks for hash/encoding formats).
-5. **Update docs at phase end:** `README.md`, `docs/roadmap.md` (file + C++ line counts), and `docs/architecture.md` (intentional/deferred differences).
+Always run:
+
+```sh
+./scripts/check.sh
+```
+
+It runs `blood check`, `blood lint`, `BLOOD_TEST_VM=1 blood test --release` (VM lane for pure tests, native for host tests), and `blood test --engine native --release`.
+
+> On NixOS-WSL (`ld.bfd` binutils `2.46` + `clang 21`), bare `blood test` (`--engine native --dev`) fails linking with a `__blood_heap_allocs` TLS mismatch. Use `./scripts/check.sh` or `--release`. A `.agents/hooks.json` `PreToolUse` hook enforces this.
+
+## Antigravity Workflow (`.agents/`)
+
+- Skills:
+  - `.agents/skills/port-nix-module/SKILL.md` — porting a `src/libutil` module to `nix-util`
+  - `.agents/skills/bloody-nix-audit/SKILL.md` — x10 correctness, sanitizer, and CLI parity audit
+  - `.agents/skills/release-and-pages/SKILL.md` — doc sync, SVG/JS checks, push, and CI/Pages verification
+- Hooks (`.agents/hooks.json`):
+  - `safety_gate.py` (`PreToolUse`) — blocks broken `--engine native --dev` test runs and asks before destructive git/`upstream` commands
+  - `session_context.py` (`SessionStart`) — injects current `HEAD`, module count, test count, and Blood version
+
+## Porting & Parity Checklist
+
+1. **Read the full upstream trio first:** `.hh`, `.cc`, and `src/libutil-tests/*.cc` (plus `*-inline.hh` / `*-shared.cc`).
+2. **Account for every public declaration:** port every function, overload, default helper, enum variant, and error condition — or record omitted/deferred/C++-only items in the module header and `docs/architecture.md`.
+3. **Reuse existing `nix_util` modules and Blood stdlib** (`std.sig` in `~/.blood/toolchains/v0.0.19/share/skill/std.sig`) instead of duplicating helpers.
+4. **Safety & complexity:**
+   - Guard unsigned underflow, `u8` shift-by-8 traps, and `start + len` overflow (`len > total - start`).
+   - Return typed errors instead of `assert`/panic; preserve C++ error-check precedence.
+   - Use `std.bytes.Bytes.with_capacity` + `push_bytes` instead of byte-by-byte or `O(N²)` copy loops.
+   - No `empty_catch_swallow` or `silent_catch`; propagate with `?` or return an explicit fallback/error.
+5. **Tests & parity:** port upstream tests plus empty, boundary, invalid-input, trailing-byte, and `nix 2.35.6` / `git` / RFC cross-checks.
+6. **Docs:** update `README.md`, `docs/roadmap.md` (with C++ line counts), `docs/architecture.md`, and `docs/index.html` stats when counts change.
+
+## Blood 0.0.19 Gotchas
+
+- Inherent methods: `pub fn Type.method(p: Type, ...)` (no `impl Type`, no `self` parameter name).
+- Mutability goes before the parameter name: `mut x: T` (not `x: mut T`); write `mut x` at call sites.
+- No `if let`: use `if expr is .Some(v) { ... }` or `let .Some(v) = expr else { ... }`.
+- `catch` arms must name the error type (`MyError.Variant`), not bare/leading-dot variants.
+- `std.os.args()` excludes `argv[0]`.
+- Top-level constants use `pub const`, not `pub let`.
+- `std.bytes.Bytes.view_of()` replaces `.as_slice()`; `std.text.from_utf8_slice` reads `[u8]`.
