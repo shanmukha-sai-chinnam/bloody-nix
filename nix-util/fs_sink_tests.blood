@@ -176,8 +176,77 @@ test "RestoreSink restores tree, single file, and refuses existing entry or trai
 
         // restore_nar_to_path round-trips a serialized NAR back to disk
         let nar_bytes = nix_util.nar.dump_node_archive(from.get_nar_node(root)?)?
+        let mem_rt = restore_nar_to_memory(nar_bytes.view_of())?
+        assert to_nar_hash(mem_rt, root)? == to_nar_hash(from, root)?
+
         let out_nar = "${dir}/from_nar"
-        restore_nar_to_path(out_nar, nar_bytes.view_of(), false)?
+        restore_nar_to_path(out_nar, nar_bytes.view_of(), true)?
         assert nix_util.fs_nar.hash_fs_path(out_nar, .SHA256)? == to_nar_hash(from, root)?
+
+        // Verify executable bit preserved on script and cleared on regular file
+        let script_st = std.sys.Fs.lstat("${out_nar}/script")?
+        let file_st = std.sys.Fs.lstat("${out_nar}/file")?
+        assert (script_st.mode & 73u16) != 0u16
+        assert (file_st.mode & 73u16) == 0u16
+
+        // Trailing slash succeeds for directories
+        let dir_only = "${dir}/dir_only/"
+        let dir_cp = nix_util.canon_path.parse("/dir")?
+        restore_from_memory_to_path(dir_only, from, dir_cp, false)?
+        assert nix_util.fs_nar.hash_fs_path("${dir}/dir_only", .SHA256)? == to_nar_hash(from, dir_cp)?
+
+        // Reject trailing garbage in NAR passed to restore_nar_to_path
+        let bad_nar = std.bytes.Bytes.with_capacity(nar_bytes.len() + 1)
+        bad_nar.push_bytes(nar_bytes.view_of())
+        bad_nar.push_byte(0u8)
+        let bad_res = try {
+            restore_nar_to_path("${dir}/bad_nar", bad_nar.view_of(), false)?
+            false
+        } catch {
+            SinkError.Archive { .. } => true
+            SinkError.EmptyPath => false
+            SinkError.InvalidFilename { .. } => false
+            SinkError.UnsupportedFileType { .. } => false
+            SinkError.Accessor { .. } => false
+            SinkError.Io { .. } => false
+        }
+        assert bad_res
     }
+}
+
+test "parse_restore_target rejects .. and multiple slashes and SinkError formats IoKind" {
+    let dotdot = try {
+        let _ = parse_restore_target("a/..")?
+        false
+    } catch {
+        SinkError.InvalidFilename { .. } => true
+        SinkError.EmptyPath => false
+        SinkError.UnsupportedFileType { .. } => false
+        SinkError.Accessor { .. } => false
+        SinkError.Io { .. } => false
+        SinkError.Archive { .. } => false
+    }
+    assert dotdot
+
+    let multi_root = try {
+        let _ = parse_restore_target("///")?
+        false
+    } catch {
+        SinkError.InvalidFilename { .. } => true
+        SinkError.EmptyPath => false
+        SinkError.UnsupportedFileType { .. } => false
+        SinkError.Accessor { .. } => false
+        SinkError.Io { .. } => false
+        SinkError.Archive { .. } => false
+    }
+    assert multi_root
+
+    let dup_slash = parse_restore_target("a//b")?
+    assert dup_slash.display_path == "a/b"
+
+    let msg = SinkError.Io {
+        op: "creating file",
+        err: std.sys.IoError { kind: .Exists, path: "/tmp/x" },
+    }.message()
+    assert msg == "creating file '/tmp/x': already exists"
 }

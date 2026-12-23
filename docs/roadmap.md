@@ -10,7 +10,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 2 | Local check runner (`scripts/check.sh`) + GitHub Actions CI | Done |
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
-| Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (21 units ported) | In progress (131 / 131 tests) |
+| Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (21 units ported) | In progress (132 / 132 tests) |
 | Phase 6 | Split into 6.1–6.6 (helpers/accessors, OS/IPC, concurrency, `libstore`, `libexpr`, `libcmd`) | Planned |
 
 ## Easy — Pure Logic (18 / 18 files · 3,136 C++ lines)

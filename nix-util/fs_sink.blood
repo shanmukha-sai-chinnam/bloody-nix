@@ -29,6 +29,23 @@ pub enum SinkError {
     Archive { err: nix_util.nar.BadArchive }
 }
 
+priv fn io_kind_label(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "not found"
+        .Denied => "permission denied"
+        .Exists => "already exists"
+        .NotDir => "not a directory"
+        .IsDir => "is a directory"
+        .Invalid => "invalid argument"
+        .NotEmpty => "directory not empty"
+        .TimedOut => "timed out"
+        .BrokenPipe => "broken pipe"
+        .UnexpectedEof => "unexpected EOF"
+        .WouldBlock => "would block"
+        .Other { .. } => "system error"
+    }
+}
+
 /// Formats a human-readable diagnostic message for `err`.
 pub fn SinkError.message(err: SinkError) -> str {
     match err {
@@ -36,7 +53,7 @@ pub fn SinkError.message(err: SinkError) -> str {
         .InvalidFilename { name, msg } => "invalid restore filename '${name}': ${msg}"
         .UnsupportedFileType { path, type_name } => "file '${path}' has an unsupported type of ${type_name}"
         .Accessor { err: aerr } => aerr.message()
-        .Io { op, err: io_err } => "${op} '${io_err.path}'"
+        .Io { op, err: io_err } => "${op} '${io_err.path}': ${io_kind_label(io_err.kind)}"
         .Archive { .. } => "invalid archive while restoring"
     }
 }
@@ -321,20 +338,12 @@ pub fn parse_restore_target(dst_path: str) -> RestoreTarget fails { SinkError } 
     let valid = nix_util.filename.parse(name_str) catch {
         err => { fail .InvalidFilename { name: name_str.clone(), msg: err.message() } }
     }
-    let display = join_path(parent_path, valid.as_str())
+    let display = nix_util.fs_nar.join_path(parent_path, valid.as_str())
     RestoreTarget {
         parent_path: parent_path,
         name: valid.as_str(),
         must_be_directory: had_trailing_slash,
         display_path: display,
-    }
-}
-
-priv fn join_path(dir: str, name: str) -> str {
-    if dir == "/" {
-        "/${name}"
-    } else {
-        "${dir}/${name}"
     }
 }
 
@@ -398,7 +407,7 @@ priv fn restore_node_fs(
                 let _ = nix_util.filename.parse(cname) catch {
                     err => { fail .InvalidFilename { name: cname.clone(), msg: err.message() } }
                 }
-                let cpath = join_path(path, cname)
+                let cpath = nix_util.fs_nar.join_path(path, cname)
                 restore_node_fs(cpath, false, start_fsync, entries[i].node.clone())?
             }
         }
@@ -451,7 +460,7 @@ priv fn restore_from_memory_fs(
             }
             for i in 0..entries.len() {
                 let cname = entries[i].name.as_str()
-                let cpath = join_path(path, cname)
+                let cpath = nix_util.fs_nar.join_path(path, cname)
                 let child_cp = child_canon_path(from_path, cname)?
                 restore_from_memory_fs(cpath, false, start_fsync, from, child_cp)?
             }

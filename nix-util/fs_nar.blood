@@ -20,7 +20,8 @@ pub fn FsNarError.message(err: FsNarError) -> str {
     }
 }
 
-priv fn join_path(dir: str, name: str) -> str {
+/// Joins a directory path and a single entry name without introducing `//`.
+pub fn join_path(dir: str, name: str) -> str {
     if dir == "/" {
         "/${name}"
     } else if dir.ends_with("/") {
