@@ -1,0 +1,103 @@
+namespace nix_util.hash_tests
+
+// Port of RFC test vectors from `src/libutil-tests/hash.cc` plus `nix 2.35.6` cross-checks.
+
+test "hash known MD5, SHA1, SHA256, and SHA512 vectors" {
+    assert nix_util.hash.hash_str(.MD5, "")?.to_str(.Base16, true) ==
+        "md5:d41d8cd98f00b204e9800998ecf8427e"
+    assert nix_util.hash.hash_str(.MD5, "abc")?.to_str(.Base16, true) ==
+        "md5:900150983cd24fb0d6963f7d28e17f72"
+
+    assert nix_util.hash.hash_str(.SHA1, "abc")?.to_str(.Base16, true) ==
+        "sha1:a9993e364706816aba3e25717850c26c9cd0d89d"
+    assert nix_util.hash.hash_str(.SHA1, "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")?.to_str(.Base16, true) ==
+        "sha1:84983e441c3bd26ebaae4aa1f95129e5e54670f1"
+
+    let sha256_abc = nix_util.hash.hash_str(.SHA256, "abc")?
+    assert sha256_abc.to_str(.Base16, true) ==
+        "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    // Cross-checked against `nix hash file --sri` (Nix 2.35.6).
+    assert sha256_abc.to_str(.SRI, true) ==
+        "sha256-ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0="
+    assert sha256_abc.git_short_rev() == "ba7816b"
+
+    assert nix_util.hash.hash_str(.SHA256, "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")?.to_str(.Base16, true) ==
+        "sha256:248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+
+    assert nix_util.hash.hash_str(.SHA512, "abc")?.to_str(.Base16, true) ==
+        "sha512:ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+
+    // Empty SHA-256 matches `nix hash convert`.
+    assert nix_util.hash.hash_str(.SHA256, "")?.to_str(.Nix32, false) ==
+        "0mdqa9w1p6cmli6976v4wi0sw9r4p5prkj7lzfd1877wk11c9c73"
+}
+
+test "hash format round trips, parsing, and errors" {
+    let fmts: Vec<nix_util.hash.HashFormat> = [.Base64, .Nix32, .Base16, .SRI]
+    for fmt in fmts {
+        let name = nix_util.hash.print_hash_format(fmt)
+        assert nix_util.hash.parse_hash_format(name)? == fmt
+        assert nix_util.hash.parse_hash_format_opt(name) == .Some(fmt)
+    }
+    assert nix_util.hash.parse_hash_format_opt("sha0042").is_none()
+
+    let h = nix_util.hash.hash_str(.SHA256, "abc")?
+    for fmt in fmts {
+        let encoded = h.to_str(fmt, true)
+        let (parsed, parsed_fmt) = nix_util.hash.parse_any_returning_format(encoded, .None)?
+        assert parsed == h
+        assert parsed_fmt == fmt
+    }
+
+    assert nix_util.hash.parse_explicit_format_unprefixed(
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        .SHA256,
+        .Base16
+    )? == h
+
+    // Wrong algo length & wrong base format fail cleanly.
+    let wrong_algo = try {
+        let _ = nix_util.hash.parse_explicit_format_unprefixed(
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            .SHA1,
+            .Base16
+        )?
+        false
+    } catch {
+        nix_util.hash.BadHash.WrongLength { .. } => true
+        nix_util.hash.BadHash.UnknownAlgo { .. } => false
+        nix_util.hash.BadHash.UnknownFormat { .. } => false
+        nix_util.hash.BadHash.MissingAlgo => false
+        nix_util.hash.BadHash.UnsupportedAlgo { .. } => false
+        nix_util.hash.BadHash.WrongFormat { .. } => false
+        nix_util.hash.BadHash.InvalidSri => false
+        nix_util.hash.BadHash.Format { .. } => false
+    }
+    assert wrong_algo
+
+    // BLAKE3 reports UnsupportedAlgo clearly instead of panicking.
+    let b3_err = try {
+        let _ = nix_util.hash.hash_str(.BLAKE3, "abc")?
+        false
+    } catch {
+        nix_util.hash.BadHash.UnsupportedAlgo { algo } => algo == .BLAKE3
+        nix_util.hash.BadHash.UnknownAlgo { .. } => false
+        nix_util.hash.BadHash.UnknownFormat { .. } => false
+        nix_util.hash.BadHash.MissingAlgo => false
+        nix_util.hash.BadHash.WrongLength { .. } => false
+        nix_util.hash.BadHash.WrongFormat { .. } => false
+        nix_util.hash.BadHash.InvalidSri => false
+        nix_util.hash.BadHash.Format { .. } => false
+    }
+    assert b3_err
+
+    // compress_hash cyclic XOR
+    let compressed = nix_util.hash.compress_hash(h, 20)
+    assert compressed.bytes.len() == 20
+    assert compressed.bytes[0] == (h.bytes[0] ^ h.bytes[20])
+    assert compressed.bytes[12] == h.bytes[12]
+
+    // new_hash_allow_empty
+    let z = nix_util.hash.new_hash_allow_empty("", .Some(.SHA256))?
+    assert z == nix_util.hash.zero(.SHA256)
+}

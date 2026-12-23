@@ -25,8 +25,10 @@ bnix/
     ├── english.blood
     ├── experimental_features.blood
     ├── filename.blood
+    ├── hash.blood
     ├── hilite.blood
     ├── json_utils.blood
+    ├── nar.blood
     ├── pos_table.blood
     ├── position.blood
     ├── serialise.blood
@@ -69,6 +71,8 @@ bnix/
 | `experimental_features` | `operator<<`, `json_avoids_null` specialization | Omitted (C++-only; use `show_feature`); concise descriptions |
 | `serialise` | `FdSink`/`FdSource`/`Buffered*`/`Tee*`/`SizedSource`/`LengthSource`/`Lambda*`/`ChainSource`/`EnsureRead`/`sourceToSink`/`sinkToSource` | Deferred (OS FDs / Boost.Coroutine2); wire framing + `FramedWriter`/`decode_framed` ported |
 | `url` | Boost.URL error text, `operator<<`, Windows drive-letter paths, warning logs | Typed `BadUrlKind`; Unix paths; pure RFC 3986 parser + `fix_git_url` + `parse_url_relative` |
+| `hash` | `BLAKE3` digest, `HashSink` streaming, `Hash::random`, `xpSettings` gating | Uses Blood `std.crypto.{md5,sha1,sha256,sha512}` (zero FFI); `BLAKE3` fails with `UnsupportedAlgo` |
+| `nar` | OS filesystem traversal (`dumpPath(fs::path)`), macOS `use-case-hack` | Pure `nix-archive-1` dump/parse/hash over `NarNode` reusing `serialise`, `filename`, `hash` |
 
 ## Toolchain Notes
 

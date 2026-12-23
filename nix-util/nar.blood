@@ -1,0 +1,237 @@
+namespace nix_util.nar
+
+// Port of `nix-archive-1` NAR serialization & parsing from `src/libutil/archive.cc`
+// and `src/libutil/include/nix/util/archive.hh` over an in-memory `NarNode` tree.
+// Reuses `nix_util.serialise`, `nix_util.filename`, and `nix_util.hash`.
+// Deferred: OS filesystem traversal (`dumpPath(fs::path)`) and macOS `use-case-hack`.
+
+pub const NAR_VERSION_MAGIC_1: str = "nix-archive-1"
+pub const NAR_MAX_DEPTH: u64 = 64
+pub const NAR_MAX_TAG: u64 = 32
+pub const NAR_MAX_NAME: u64 = 255
+pub const NAR_MAX_TARGET: u64 = 4095
+
+/// Errors raised while serialising or parsing a NAR archive.
+@derive(Eq, Show)
+pub enum BadArchive {
+    InvalidMagic
+    ExpectedTag { expected: str, got: str }
+    UnknownNodeType { got: str }
+    ExecutableHasValue
+    InvalidFilename { name: str }
+    UnsortedDirectory
+    InvalidSymlinkTarget
+    MaxDepthExceeded
+    Serialise { err: nix_util.serialise.SerialiseError }
+}
+
+/// Single named entry inside a NAR directory node.
+@derive(Eq, Show)
+pub struct NarEntry {
+    name: str
+    node: NarNode
+}
+
+/// In-memory representation of a Nix Archive (`nix-archive-1`) node.
+@derive(Eq, Show)
+pub enum NarNode {
+    Regular { executable: bool, contents: Vec<u8> }
+    Symlink { target: str }
+    Directory { entries: Vec<NarEntry> }
+}
+
+priv fn read_str_max(mut r: nix_util.serialise.WireReader, max: u64) -> str fails { BadArchive } {
+    r.read_string_max(max) catch { err => { fail BadArchive.Serialise { err: err } } }
+}
+
+priv fn expect_tag(mut r: nix_util.serialise.WireReader, expected: str) fails { BadArchive } {
+    let got = read_str_max(mut r, NAR_MAX_TAG)?
+    if got != expected {
+        fail BadArchive.ExpectedTag { expected: expected.clone(), got: got }
+    }
+}
+
+priv fn dump_node(mut w: nix_util.serialise.WireWriter, node: NarNode, depth: u64) fails { BadArchive } {
+    if depth >= NAR_MAX_DEPTH {
+        fail BadArchive.MaxDepthExceeded
+    }
+    w.write_str("(")
+    match node {
+        .Regular { executable, contents } => {
+            w.write_str("type")
+            w.write_str("regular")
+            if executable {
+                w.write_str("executable")
+                w.write_str("")
+            }
+            w.write_str("contents")
+            w.write_bytes_framed(contents.view_of())
+        }
+        .Symlink { target } => {
+            let tb: [u8] = target
+            if tb.len() == 0 {
+                fail BadArchive.InvalidSymlinkTarget
+            }
+            for i in 0..tb.len() {
+                if tb[i] == 0 {
+                    fail BadArchive.InvalidSymlinkTarget
+                }
+            }
+            w.write_str("type")
+            w.write_str("symlink")
+            w.write_str("target")
+            w.write_str(target)
+        }
+        .Directory { entries } => {
+            w.write_str("type")
+            w.write_str("directory")
+            // Sort entries lexicographically by unsigned byte order, validating filenames.
+            let sorted = Vec.with_capacity<NarEntry>(entries.len())
+            for e in entries {
+                if nix_util.filename.why_invalid(e.name).is_some() {
+                    fail BadArchive.InvalidFilename { name: e.name.clone() }
+                }
+                sorted.push(e.clone())
+            }
+            sorted.sort_by { (a: NarEntry, b: NarEntry) -> std.Ordering => a.name.cmp(b.name) }
+            for i in 0..sorted.len() {
+                if i > 0 && sorted[i].name == sorted[i - 1].name {
+                    fail BadArchive.UnsortedDirectory
+                }
+                w.write_str("entry")
+                w.write_str("(")
+                w.write_str("name")
+                w.write_str(sorted[i].name)
+                w.write_str("node")
+                dump_node(mut w, sorted[i].node, depth + 1)?
+                w.write_str(")")
+            }
+        }
+    }
+    w.write_str(")")
+}
+
+/// Serializes a single regular file's raw bytes as a NAR archive (`dumpString`).
+pub fn dump_bytes(data: [u8]) -> Vec<u8> {
+    let w = nix_util.serialise.writer()
+    w.write_str(NAR_VERSION_MAGIC_1)
+    w.write_str("(")
+    w.write_str("type")
+    w.write_str("regular")
+    w.write_str("contents")
+    w.write_bytes_framed(data)
+    w.write_str(")")
+    w.into_vec()
+}
+
+/// Serializes a UTF-8 string as a regular-file NAR archive (`dumpString`).
+pub fn dump_string(s: str) -> Vec<u8> {
+    let bs: [u8] = s
+    dump_bytes(bs)
+}
+
+/// Serializes a `NarNode` tree into deterministic `nix-archive-1` bytes.
+pub fn dump_node_archive(node: NarNode) -> Vec<u8> fails { BadArchive } {
+    let w = nix_util.serialise.writer()
+    w.write_str(NAR_VERSION_MAGIC_1)
+    dump_node(mut w, node, 0)?
+    w.into_vec()
+}
+
+priv fn parse_node(mut r: nix_util.serialise.WireReader, depth: u64) -> NarNode fails { BadArchive } {
+    if depth >= NAR_MAX_DEPTH {
+        fail BadArchive.MaxDepthExceeded
+    }
+    expect_tag(mut r, "(")?
+    expect_tag(mut r, "type")?
+    let node_type = read_str_max(mut r, NAR_MAX_TAG)?
+
+    if node_type == "regular" {
+        let tag = read_str_max(mut r, NAR_MAX_TAG)?
+        let executable = false
+        if tag == "executable" {
+            let marker = read_str_max(mut r, 0)?
+            if marker.len() != 0 {
+                fail BadArchive.ExecutableHasValue
+            }
+            executable = true
+            tag = read_str_max(mut r, NAR_MAX_TAG)?
+        }
+        if tag != "contents" {
+            fail BadArchive.ExpectedTag { expected: "contents", got: tag }
+        }
+        let contents = r.read_bytes_framed(nix_util.checked_arithmetic.U64_MAX) catch {
+            err => { fail BadArchive.Serialise { err: err } }
+        }
+        expect_tag(mut r, ")")?
+        return .Regular { executable: executable, contents: contents }
+    }
+
+    if node_type == "directory" {
+        let entries: Vec<NarEntry> = []
+        let has_prev = false
+        let prev_name = ""
+        while true {
+            let tag = read_str_max(mut r, NAR_MAX_TAG)?
+            if tag == ")" {
+                break
+            }
+            if tag != "entry" {
+                fail BadArchive.ExpectedTag { expected: "entry", got: tag }
+            }
+            expect_tag(mut r, "(")?
+            expect_tag(mut r, "name")?
+            let name = read_str_max(mut r, NAR_MAX_NAME)?
+            if nix_util.filename.why_invalid(name).is_some() {
+                fail BadArchive.InvalidFilename { name: name }
+            }
+            if has_prev && !(prev_name < name) {
+                fail BadArchive.UnsortedDirectory
+            }
+            prev_name = name.clone()
+            has_prev = true
+            expect_tag(mut r, "node")?
+            let child = parse_node(mut r, depth + 1)?
+            expect_tag(mut r, ")")?
+            entries.push(NarEntry { name: name, node: child })
+        }
+        return .Directory { entries: entries }
+    }
+
+    if node_type == "symlink" {
+        expect_tag(mut r, "target")?
+        let target = read_str_max(mut r, NAR_MAX_TARGET)?
+        let tb: [u8] = target
+        if tb.len() == 0 {
+            fail BadArchive.InvalidSymlinkTarget
+        }
+        for i in 0..tb.len() {
+            if tb[i] == 0 {
+                fail BadArchive.InvalidSymlinkTarget
+            }
+        }
+        expect_tag(mut r, ")")?
+        return .Symlink { target: target }
+    }
+
+    fail BadArchive.UnknownNodeType { got: node_type }
+}
+
+/// Parses a `nix-archive-1` byte slice into a validated `NarNode` tree (`parseDump`).
+pub fn parse_dump(data: [u8]) -> NarNode fails { BadArchive } {
+    let r = nix_util.serialise.reader_from_slice(data)
+    let magic = r.read_string_max(NAR_VERSION_MAGIC_1.len()) catch {
+        _ => { fail BadArchive.InvalidMagic }
+    }
+    if magic != NAR_VERSION_MAGIC_1 {
+        fail BadArchive.InvalidMagic
+    }
+    parse_node(mut r, 0)?
+}
+
+/// Validates and hashes a serialized NAR archive using `algo`.
+pub fn hash_nar_node(node: NarNode, algo: nix_util.hash.HashAlgorithm) -> nix_util.hash.HashResult fails { BadArchive, nix_util.hash.BadHash } {
+    let bytes = dump_node_archive(node)?
+    let h = nix_util.hash.hash_bytes(algo, bytes.view_of())?
+    nix_util.hash.HashResult { hash: h, num_bytes_digested: bytes.len() }
+}

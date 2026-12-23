@@ -1,0 +1,165 @@
+namespace nix_util.nar_tests
+
+// NAR round-trip and exact `nix hash path` cross-checks (verified against Nix 2.35.6).
+
+priv fn bytes_of(s: str) -> Vec<u8> {
+    std.bytes.of_str(s)
+}
+
+test "nar matches nix 2.35.6 hash path for regular file" {
+    let nar_bytes = nix_util.nar.dump_string("abc")
+    let h = nix_util.hash.hash_bytes(.SHA256, nar_bytes.view_of())?
+    assert h.to_str(.SRI, true) == "sha256-EacbR1TYEvSuogFhxTO9qhEqxchTAT5l06qWQLVzUjA="
+
+    let parsed = nix_util.nar.parse_dump(nar_bytes.view_of())?
+    assert parsed == .Regular { executable: false, contents: bytes_of("abc") }
+}
+
+test "nar matches nix 2.35.6 hash path for directory tree with symlink and executable" {
+    // Matches:
+    //   dir/a.txt      ("hi\n")
+    //   dir/link       -> a.txt
+    //   dir/sub/run.sh ("#!/bin/sh\n", executable)
+    // Intentionally inserted out of order to prove deterministic sorting.
+    let sub_entries: Vec<nix_util.nar.NarEntry> = [
+        nix_util.nar.NarEntry {
+            name: "run.sh",
+            node: .Regular { executable: true, contents: bytes_of("#!/bin/sh\n") },
+        },
+    ]
+    let root_entries: Vec<nix_util.nar.NarEntry> = [
+        nix_util.nar.NarEntry {
+            name: "sub",
+            node: .Directory { entries: sub_entries },
+        },
+        nix_util.nar.NarEntry {
+            name: "link",
+            node: .Symlink { target: "a.txt" },
+        },
+        nix_util.nar.NarEntry {
+            name: "a.txt",
+            node: .Regular { executable: false, contents: bytes_of("hi\n") },
+        },
+    ]
+    let tree: nix_util.nar.NarNode = .Directory { entries: root_entries }
+
+    let res = nix_util.nar.hash_nar_node(tree, .SHA256)?
+    assert res.hash.to_str(.SRI, true) == "sha256-4W3AJF2i+oHjh04tSqssSbCYmEoAokP4M5AvxnMenrI="
+    assert res.hash.to_str(.Nix32, false) == "1cly3rrwcbwh6gw478h09ac9ic295jmllbafhziq3ym2bljc0vg1"
+
+    let nar_bytes = nix_util.nar.dump_node_archive(tree)?
+    let parsed = nix_util.nar.parse_dump(nar_bytes.view_of())?
+    // Parsed directory entries must be sorted: a.txt, link, sub.
+    match parsed {
+        .Directory { entries } => {
+            assert entries.len() == 3
+            assert entries[0].name == "a.txt"
+            assert entries[1].name == "link"
+            assert entries[2].name == "sub"
+        }
+        _ => assert false
+    }
+}
+
+test "nar rejects invalid magic, unsorted directory, bad filename, and empty symlink" {
+    let bad_magic = try {
+        let _ = nix_util.nar.parse_dump(bytes_of("not-a-nar").view_of())?
+        false
+    } catch {
+        nix_util.nar.BadArchive.InvalidMagic => true
+        nix_util.nar.BadArchive.ExpectedTag { .. } => false
+        nix_util.nar.BadArchive.UnknownNodeType { .. } => false
+        nix_util.nar.BadArchive.ExecutableHasValue => false
+        nix_util.nar.BadArchive.InvalidFilename { .. } => false
+        nix_util.nar.BadArchive.UnsortedDirectory => false
+        nix_util.nar.BadArchive.InvalidSymlinkTarget => false
+        nix_util.nar.BadArchive.MaxDepthExceeded => false
+        nix_util.nar.BadArchive.Serialise { .. } => false
+    }
+    assert bad_magic
+
+    // Unsorted entries (b before a) on wire must fail UnsortedDirectory.
+    let w = nix_util.serialise.writer()
+    w.write_str(nix_util.nar.NAR_VERSION_MAGIC_1)
+    w.write_str("(")
+    w.write_str("type")
+    w.write_str("directory")
+    w.write_str("entry")
+    w.write_str("(")
+    w.write_str("name")
+    w.write_str("b")
+    w.write_str("node")
+    w.write_str("(")
+    w.write_str("type")
+    w.write_str("symlink")
+    w.write_str("target")
+    w.write_str("x")
+    w.write_str(")")
+    w.write_str(")")
+    w.write_str("entry")
+    w.write_str("(")
+    w.write_str("name")
+    w.write_str("a")
+    w.write_str("node")
+    w.write_str("(")
+    w.write_str("type")
+    w.write_str("symlink")
+    w.write_str("target")
+    w.write_str("x")
+    w.write_str(")")
+    w.write_str(")")
+    w.write_str(")")
+
+    let unsorted = try {
+        let _ = nix_util.nar.parse_dump(w.into_vec().view_of())?
+        false
+    } catch {
+        nix_util.nar.BadArchive.UnsortedDirectory => true
+        nix_util.nar.BadArchive.InvalidMagic => false
+        nix_util.nar.BadArchive.ExpectedTag { .. } => false
+        nix_util.nar.BadArchive.UnknownNodeType { .. } => false
+        nix_util.nar.BadArchive.ExecutableHasValue => false
+        nix_util.nar.BadArchive.InvalidFilename { .. } => false
+        nix_util.nar.BadArchive.InvalidSymlinkTarget => false
+        nix_util.nar.BadArchive.MaxDepthExceeded => false
+        nix_util.nar.BadArchive.Serialise { .. } => false
+    }
+    assert unsorted
+
+    let empty_link: nix_util.nar.NarNode = .Symlink { target: "" }
+    let bad_link = try {
+        let _ = nix_util.nar.dump_node_archive(empty_link)?
+        false
+    } catch {
+        nix_util.nar.BadArchive.InvalidSymlinkTarget => true
+        nix_util.nar.BadArchive.InvalidMagic => false
+        nix_util.nar.BadArchive.ExpectedTag { .. } => false
+        nix_util.nar.BadArchive.UnknownNodeType { .. } => false
+        nix_util.nar.BadArchive.ExecutableHasValue => false
+        nix_util.nar.BadArchive.InvalidFilename { .. } => false
+        nix_util.nar.BadArchive.UnsortedDirectory => false
+        nix_util.nar.BadArchive.MaxDepthExceeded => false
+        nix_util.nar.BadArchive.Serialise { .. } => false
+    }
+    assert bad_link
+
+    let bad_name_entries: Vec<nix_util.nar.NarEntry> = [
+        nix_util.nar.NarEntry { name: "a/b", node: .Symlink { target: "x" } }
+    ]
+    let bad_name_dir: nix_util.nar.NarNode = .Directory { entries: bad_name_entries }
+    let bad_name = try {
+        let _ = nix_util.nar.dump_node_archive(bad_name_dir)?
+        false
+    } catch {
+        nix_util.nar.BadArchive.InvalidFilename { name } => name == "a/b"
+        nix_util.nar.BadArchive.InvalidMagic => false
+        nix_util.nar.BadArchive.ExpectedTag { .. } => false
+        nix_util.nar.BadArchive.UnknownNodeType { .. } => false
+        nix_util.nar.BadArchive.ExecutableHasValue => false
+        nix_util.nar.BadArchive.UnsortedDirectory => false
+        nix_util.nar.BadArchive.InvalidSymlinkTarget => false
+        nix_util.nar.BadArchive.MaxDepthExceeded => false
+        nix_util.nar.BadArchive.Serialise { .. } => false
+    }
+    assert bad_name
+}

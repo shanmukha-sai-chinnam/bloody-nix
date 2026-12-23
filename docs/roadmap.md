@@ -8,7 +8,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 |---|---|---|
 | Phase 1 | Easy `libutil` (`1.0`–`1.3`, 18 / 18 pure-logic files) | Done (61 / 61 tests) |
 | Phase 2 | Local check runner (`scripts/check.sh`) + GitHub Actions CI | Done |
-| Phase 3 | `hash.cc`, `file-content-address.cc`, `archive.cc` NAR → `bnix-hash` | Planned |
+| Phase 3 | `hash.cc` + `archive.cc` NAR (`std.crypto`, verified vs `nix 2.35.6`) | Done (66 / 66 tests) |
 | Phase 4 | Benchmarks at scale (SHA-256 & NAR vs C++) | Planned |
 | Phase 5 | Remaining Medium `libutil` (CLI, config, FS, logging, compression/crypto FFI) | Planned |
 | Phase 6 | High (`processes`, `async`, platform backends, `libstore`, `libexpr`, `libcmd`) | Planned |
@@ -42,7 +42,16 @@ All Easy pure-logic files are complete (OS FD / Boost.Coroutine2 parts of `seria
 
 ## Medium — Hashing, NAR, I/O, FFI
 
-- `hash.cc`, `file-content-address.cc`, `merkle-files.cc` (SHA-256/512/1, MD5, BLAKE3)
+### Done (Phase 3 · pure Blood via `std.crypto`)
+
+| Upstream File | Blood Module | Tests | Notes |
+|---|---|---|---|
+| `hash.cc` | `nix-util/hash.blood` | `hash_tests.blood` | MD5, SHA-1, SHA-256, SHA-512, SRI/Nix32/Base16/Base64, `compress_hash` (BLAKE3 deferred) |
+| `archive.cc` | `nix-util/nar.blood` | `nar_tests.blood` | `nix-archive-1` dump/parse/hash over `NarNode` (FS traversal & `use-case-hack` deferred) |
+
+### Remaining
+
+- `file-content-address.cc`, `merkle-files.cc`, `bnix-hash` CLI wrapper
 - `archive.cc`, `nar-listing.cc`, `nar-accessor.cc`, `nar-cache.cc`, `fs-sink.cc`
 - `args.cc`, `configuration.cc`, `config-global.cc`, `environment-variables.cc`
 - `file-system.cc`, `file-descriptor.cc`, `source-accessor.cc`, `memory-source-accessor.cc`, `posix-source-accessor.cc`

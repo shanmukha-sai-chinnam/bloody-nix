@@ -1,0 +1,334 @@
+namespace nix_util.hash
+
+// Port of `nix::Hash`, `HashAlgorithm`, `HashFormat`, `hashString`, `compressHash`,
+// and hash parsing/formatting from `src/libutil/hash.cc` and `include/nix/util/hash.hh`.
+// Uses Blood's built-in `std.crypto.{md5,sha1,sha256,sha512}` (pure Blood, zero FFI).
+// Deferred/omitted: `BLAKE3` digest computation (not in `std.crypto` yet), `HashSink`
+// streaming wrapper, `Hash::random`, and `ExperimentalFeatureSettings` gating.
+
+/// Supported Nix hash algorithms.
+@derive(Copy, Eq, std.Hash, Show)
+pub enum HashAlgorithm {
+    MD5
+    SHA1
+    SHA256
+    SHA512
+    BLAKE3
+}
+
+/// Supported Nix hash encoding formats.
+@derive(Copy, Eq, std.Hash, Show)
+pub enum HashFormat {
+    Base64
+    Nix32
+    Base16
+    SRI
+}
+
+/// Errors raised when parsing or computing Nix hashes.
+@derive(Eq, Show)
+pub enum BadHash {
+    UnknownAlgo { name: str }
+    UnknownFormat { name: str }
+    MissingAlgo
+    UnsupportedAlgo { algo: HashAlgorithm }
+    WrongLength { expected: u64, got: u64 }
+    WrongFormat { expected: HashFormat }
+    InvalidSri
+    Format { err: nix_util.FormatError }
+}
+
+/// Concrete hash digest paired with its algorithm.
+@derive(Eq, std.Hash, Show)
+pub struct Hash {
+    algo: HashAlgorithm
+    bytes: Vec<u8>
+}
+
+/// Final hash and number of bytes digested.
+@derive(Eq, Show)
+pub struct HashResult {
+    hash: Hash
+    num_bytes_digested: u64
+}
+
+/// Returns the digest size in bytes for `algo`.
+pub fn regular_hash_size(algo: HashAlgorithm) -> u64 {
+    match algo {
+        .MD5 => 16
+        .SHA1 => 20
+        .SHA256 => 32
+        .SHA512 => 64
+        .BLAKE3 => 32
+    }
+}
+
+/// Returns the canonical name of `algo`.
+pub fn print_hash_algo(algo: HashAlgorithm) -> str {
+    match algo {
+        .MD5 => "md5"
+        .SHA1 => "sha1"
+        .SHA256 => "sha256"
+        .SHA512 => "sha512"
+        .BLAKE3 => "blake3"
+    }
+}
+
+/// Parses a hash algorithm name, returning `.None` if unknown.
+pub fn parse_hash_algo_opt(s: str) -> Option<HashAlgorithm> {
+    if s == "md5" { return .Some(.MD5) }
+    if s == "sha1" { return .Some(.SHA1) }
+    if s == "sha256" { return .Some(.SHA256) }
+    if s == "sha512" { return .Some(.SHA512) }
+    if s == "blake3" { return .Some(.BLAKE3) }
+    .None
+}
+
+/// Parses a hash algorithm name, failing with `UnknownAlgo` if unrecognized.
+pub fn parse_hash_algo(s: str) -> HashAlgorithm fails { BadHash } {
+    if parse_hash_algo_opt(s) is .Some(ha) {
+        return ha
+    }
+    fail BadHash.UnknownAlgo { name: s.clone() }
+}
+
+/// Returns the canonical name of `fmt`.
+pub fn print_hash_format(fmt: HashFormat) -> str {
+    match fmt {
+        .Base64 => "base64"
+        .Nix32 => "nix32"
+        .Base16 => "base16"
+        .SRI => "sri"
+    }
+}
+
+/// Parses a hash format name, returning `.None` if unknown.
+pub fn parse_hash_format_opt(s: str) -> Option<HashFormat> {
+    if s == "base64" { return .Some(.Base64) }
+    if s == "nix32" || s == "base32" { return .Some(.Nix32) }
+    if s == "base16" { return .Some(.Base16) }
+    if s == "sri" { return .Some(.SRI) }
+    .None
+}
+
+/// Parses a hash format name, failing with `UnknownFormat` if unrecognized.
+pub fn parse_hash_format(s: str) -> HashFormat fails { BadHash } {
+    if parse_hash_format_opt(s) is .Some(fmt) {
+        return fmt
+    }
+    fail BadHash.UnknownFormat { name: s.clone() }
+}
+
+/// Creates a zero-filled hash for `algo`.
+pub fn zero(algo: HashAlgorithm) -> Hash {
+    let size = regular_hash_size(algo)
+    let buf = Vec.with_capacity<u8>(size)
+    for _ in 0..size {
+        buf.push(0)
+    }
+    Hash { algo: algo, bytes: buf }
+}
+
+priv fn vec_from_bytes(bs: [u8]) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(bs.len())
+    for i in 0..bs.len() {
+        out.push(bs[i])
+    }
+    out
+}
+
+/// Computes the hash of `data` using `algo`.
+/// `BLAKE3` returns `BadHash.UnsupportedAlgo` until implemented.
+pub fn hash_bytes(algo: HashAlgorithm, data: [u8]) -> Hash fails { BadHash } {
+    let digest: Vec<u8> = match algo {
+        .MD5 => {
+            let d = std.crypto.md5(data)
+            vec_from_bytes(d)
+        }
+        .SHA1 => {
+            let d = std.crypto.sha1(data)
+            vec_from_bytes(d)
+        }
+        .SHA256 => {
+            let d = std.crypto.sha256(data)
+            vec_from_bytes(d)
+        }
+        .SHA512 => {
+            let d = std.crypto.sha512(data)
+            vec_from_bytes(d)
+        }
+        .BLAKE3 => {
+            fail BadHash.UnsupportedAlgo { algo: .BLAKE3 }
+        }
+    }
+    Hash { algo: algo, bytes: digest }
+}
+
+/// Computes the hash of a UTF-8 string `s` using `algo`.
+pub fn hash_str(algo: HashAlgorithm, s: str) -> Hash fails { BadHash } {
+    let bs: [u8] = s
+    hash_bytes(algo, bs)?
+}
+
+/// Formats `h` in `fmt`, optionally prefixing with `<algo>:` (always `<algo>-` for `SRI`).
+pub fn Hash.to_str(h: Hash, fmt: HashFormat, include_algo: bool) -> str {
+    let view = h.bytes.view_of()
+    match fmt {
+        .SRI => "${print_hash_algo(h.algo)}-${nix_util.base64.encode(view)}"
+        .Base16 => {
+            let enc = nix_util.base16.encode(view)
+            if include_algo { "${print_hash_algo(h.algo)}:${enc}" } else { enc }
+        }
+        .Nix32 => {
+            let enc = nix_util.base_nix32.encode(view)
+            if include_algo { "${print_hash_algo(h.algo)}:${enc}" } else { enc }
+        }
+        .Base64 => {
+            let enc = nix_util.base64.encode(view)
+            if include_algo { "${print_hash_algo(h.algo)}:${enc}" } else { enc }
+        }
+    }
+}
+
+/// Returns the lowercase hex representation (`Hash::gitRev`).
+pub fn Hash.git_rev(h: Hash) -> str {
+    h.to_str(.Base16, false)
+}
+
+/// Returns the first 7 characters of `git_rev()` (`Hash::gitShortRev`).
+pub fn Hash.git_short_rev(h: Hash) -> str {
+    let rev = h.git_rev()
+    let end = if rev.len() < 7 { rev.len() } else { 7 }
+    rev[0..end].clone()
+}
+
+/// Compresses `h` to `new_size` bytes by cyclically XORing bytes (`compressHash`).
+pub fn compress_hash(h: Hash, new_size: u64) -> Hash {
+    let out = Vec.with_capacity<u8>(new_size)
+    for _ in 0..new_size {
+        out.push(0)
+    }
+    if new_size == 0 {
+        return Hash { algo: h.algo, bytes: out }
+    }
+    for i in 0..h.bytes.len() {
+        let idx = i % new_size
+        out[idx] = out[idx] ^ h.bytes[i]
+    }
+    Hash { algo: h.algo, bytes: out }
+}
+
+priv fn find_byte(bs: [u8], ch: u8) -> Option<u64> {
+    for i in 0..bs.len() {
+        if bs[i] == ch {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Parses an unprefixed hash in an explicit base format (`Base16`, `Nix32`, or `Base64`).
+pub fn parse_explicit_format_unprefixed(s: str, algo: HashAlgorithm, fmt: HashFormat) -> Hash fails { BadHash } {
+    let expected_len = regular_hash_size(algo)
+    let raw: Vec<u8> = match fmt {
+        .Base16 => {
+            if s.len() != nix_util.base16.encoded_len(expected_len) {
+                fail BadHash.WrongLength { expected: nix_util.base16.encoded_len(expected_len), got: s.len() }
+            }
+            nix_util.base16.decode(s) catch { err => { fail BadHash.Format { err: err } } }
+        }
+        .Nix32 => {
+            if s.len() != nix_util.base_nix32.encoded_len(expected_len) {
+                fail BadHash.WrongLength { expected: nix_util.base_nix32.encoded_len(expected_len), got: s.len() }
+            }
+            nix_util.base_nix32.decode(s) catch { err => { fail BadHash.Format { err: err } } }
+        }
+        .Base64 => {
+            if s.len() != nix_util.base64.encoded_len(expected_len) {
+                fail BadHash.WrongLength { expected: nix_util.base64.encoded_len(expected_len), got: s.len() }
+            }
+            nix_util.base64.decode(s) catch { err => { fail BadHash.Format { err: err } } }
+        }
+        .SRI => {
+            fail BadHash.WrongFormat { expected: .SRI }
+        }
+    }
+    if raw.len() != expected_len {
+        fail BadHash.WrongLength { expected: expected_len, got: raw.len() }
+    }
+    Hash { algo: algo, bytes: raw }
+}
+
+/// Parses an unprefixed non-SRI hash by inferring format from string length.
+pub fn parse_non_sri_unprefixed(s: str, algo: HashAlgorithm) -> (Hash, HashFormat) fails { BadHash } {
+    let size = regular_hash_size(algo)
+    if s.len() == nix_util.base16.encoded_len(size) {
+        return (parse_explicit_format_unprefixed(s, algo, .Base16)?, .Base16)
+    }
+    if s.len() == nix_util.base_nix32.encoded_len(size) {
+        return (parse_explicit_format_unprefixed(s, algo, .Nix32)?, .Nix32)
+    }
+    if s.len() == nix_util.base64.encoded_len(size) {
+        return (parse_explicit_format_unprefixed(s, algo, .Base64)?, .Base64)
+    }
+    fail BadHash.WrongLength { expected: size, got: s.len() }
+}
+
+/// Parses an SRI hash string `<algo>-<base64>`.
+pub fn parse_sri(s: str) -> Hash fails { BadHash } {
+    let bs: [u8] = s
+    let .Some(dash) = find_byte(bs, '-') else {
+        fail BadHash.InvalidSri
+    }
+    let algo_name = s[0..dash].clone()
+    let algo = parse_hash_algo(algo_name)?
+    let b64 = s[(dash + 1)..bs.len()].clone()
+    let raw = nix_util.base64.decode(b64) catch { err => { fail BadHash.Format { err: err } } }
+    let expected = regular_hash_size(algo)
+    if raw.len() != expected {
+        fail BadHash.WrongLength { expected: expected, got: raw.len() }
+    }
+    Hash { algo: algo, bytes: raw }
+}
+
+/// Parses any Nix hash representation (`<algo>:<base>`, `<algo>-<base64>`, or bare `<base>`).
+pub fn parse_any_returning_format(s: str, opt_algo: Option<HashAlgorithm>) -> (Hash, HashFormat) fails { BadHash } {
+    let bs: [u8] = s
+    if find_byte(bs, '-') is .Some(dash) {
+        let maybe_algo = s[0..dash].clone()
+        if parse_hash_algo_opt(maybe_algo) is .Some(_) {
+            return (parse_sri(s)?, .SRI)
+        }
+    }
+    if find_byte(bs, ':') is .Some(colon) {
+        let algo = parse_hash_algo(s[0..colon].clone())?
+        let rest = s[(colon + 1)..bs.len()].clone()
+        return parse_non_sri_unprefixed(rest, algo)?
+    }
+    let .Some(algo) = opt_algo else {
+        fail BadHash.MissingAlgo
+    }
+    parse_non_sri_unprefixed(s, algo)?
+}
+
+/// Parses any Nix hash representation (`Hash::parseAny`).
+pub fn parse_any(s: str, opt_algo: Option<HashAlgorithm>) -> Hash fails { BadHash } {
+    let (h, _) = parse_any_returning_format(s, opt_algo)?
+    h
+}
+
+/// Parses a prefixed Nix hash string (`Hash::parseAnyPrefixed`).
+pub fn parse_any_prefixed(s: str) -> Hash fails { BadHash } {
+    parse_any(s, .None)?
+}
+
+/// Defaults an empty string to a zero-filled hash for `opt_algo` (`newHashAllowEmpty`).
+pub fn new_hash_allow_empty(s: str, opt_algo: Option<HashAlgorithm>) -> Hash fails { BadHash } {
+    if s.len() == 0 {
+        let .Some(algo) = opt_algo else {
+            fail BadHash.MissingAlgo
+        }
+        return zero(algo)
+    }
+    parse_any(s, opt_algo)?
+}
