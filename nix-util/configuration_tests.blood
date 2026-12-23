@@ -150,3 +150,21 @@ test "typed parsers: bool, map, experimental_features, abs_path" {
     }
     assert bad_path.contains("paths cannot be empty")
 }
+
+test "apply_config skips nix-path when NIX_PATH env is present" {
+    let c = new()
+    c.add_setting(SettingEntry {
+        name: "nix-path",
+        description: "search path",
+        aliases: [],
+        value: .List { value: ["default"] },
+        overridden: false,
+        excluded_from_full_serialisation: false,
+        experimental_feature: .None,
+    })?
+    c.apply_config("nix-path = overridden\nextra-nix-path = bonus\n", "/etc/nix/nix.conf", true)?
+    assert c.get("nix-path") == .Some(.List { value: ["default"] })
+
+    c.apply_config("nix-path = overridden\nextra-nix-path = bonus\n", "/etc/nix/nix.conf", false)?
+    assert c.get("nix-path") == .Some(.List { value: ["overridden", "bonus"] })
+}

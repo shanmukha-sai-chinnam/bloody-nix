@@ -22,6 +22,7 @@ pub enum BadArchive {
     UnsortedDirectory
     InvalidSymlinkTarget
     MaxDepthExceeded
+    TrailingBytes { remaining: u64 }
     Serialise { err: nix_util.serialise.SerialiseError }
 }
 
@@ -285,7 +286,11 @@ pub fn parse_dump(data: [u8]) -> NarNode fails { BadArchive } {
     if magic != NAR_VERSION_MAGIC_1 {
         fail BadArchive.InvalidMagic
     }
-    parse_node_at(data, mut pos, 0)?
+    let node = parse_node_at(data, mut pos, 0)?
+    if pos != data.len() {
+        fail BadArchive.TrailingBytes { remaining: data.len() - pos }
+    }
+    node
 }
 
 /// Validates and hashes a serialized NAR archive using `algo`.

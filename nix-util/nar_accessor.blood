@@ -97,13 +97,7 @@ priv fn get_node(
 ) -> nix_util.nar_listing.NarListing fails { nix_util.source_accessor.AccessorError } {
     match find_node(a, path) {
         .Some(node) => node
-        .None => {
-            let msg = std.bytes.Bytes.new()
-            msg.push_str("NAR file does not contain path '")
-            msg.push_str(path.abs())
-            msg.push_byte('\'')
-            fail .FileNotFound { path: msg.into_str_lossy() }
-        }
+        .None => fail .FileNotFound { path: a.show_path(path) }
     }
 }
 
@@ -159,7 +153,7 @@ pub fn NarAccessor.read_directory(
             }
             out
         }
-        _ => fail .NotADirectory { path: path.abs() }
+        _ => fail .NotADirectory { path: a.show_path(path) }
     }
 }
 
@@ -171,7 +165,7 @@ pub fn NarAccessor.read_link(
     let node = get_node(a, path)?
     match node {
         .Symlink { target } => target.clone()
-        _ => fail .NotASymlink { path: path.abs() }
+        _ => fail .NotASymlink { path: a.show_path(path) }
     }
 }
 
@@ -209,6 +203,6 @@ pub fn NarAccessor.read_file(
             }
             out
         }
-        _ => fail .NotARegularFile { path: path.abs() }
+        _ => fail .NotARegularFile { path: a.show_path(path) }
     }
 }

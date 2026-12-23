@@ -3,25 +3,32 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#080508">
+<meta name="theme-color" content="#070407">
 <meta name="description" content="bloody-nix — Nix, rewritten in Blood. An incremental, memory-safe port of NixOS/nix with parity tests.">
+<meta property="og:title" content="bloody-nix — Nix in Blood">
+<meta property="og:description" content="An incremental, memory-safe port of NixOS/nix to Blood. 33 modules, 107/107 tests passing, up to 4.93x faster SHA-256 than OpenSSL on small digests.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://shanmukha-sai-chinnam.github.io/bloody-nix/">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="bloody-nix — Nix in Blood">
+<meta name="twitter:description" content="Nix, rewritten in Blood — incremental port with parity tests &amp; live benchmarks.">
 <title>bloody-nix — Nix in Blood</title>
 <link rel="icon" type="image/svg+xml" href="assets/bloody-nix-logo.svg">
 <style>
   :root {
     color-scheme: dark;
-    --bg: #080508;
-    --ink: #fbf8f5;
-    --muted: #c8b8bc;
-    --blood-bright: #ff1e38;
-    --blood-mid: #b80015;
-    --blood-dark: #4a0009;
-    --glass: rgba(21, 16, 18, 0.72);
-    --glass-hover: rgba(54, 32, 36, 0.85);
+    --bg: #070407;
+    --ink: #fbf6f6;
+    --muted: #cab8bc;
+    --blood-bright: #ff213d;
+    --blood-mid: #b80016;
+    --blood-deep: #430009;
+    --glass: rgba(18, 12, 15, 0.72);
+    --glass-hover: rgba(54, 24, 30, 0.86);
     --line: 1px solid rgba(255, 255, 255, 0.14);
+    --line-red: 1px solid rgba(255, 58, 82, 0.28);
     --pad: clamp(18px, 3vw, 48px);
     --mono: ui-monospace, "SFMono-Regular", "JetBrains Mono", Menlo, Consolas, monospace;
-    --display: ui-monospace, "SFMono-Regular", "JetBrains Mono", Menlo, Consolas, monospace;
   }
 
   * { box-sizing: border-box; }
@@ -31,21 +38,21 @@
     height: 100%;
     background: var(--bg);
     color: var(--ink);
-    font: 400 14px/1.4 var(--mono);
+    font: 400 14px/1.45 var(--mono);
     overflow: hidden;
     user-select: none;
     -webkit-font-smoothing: antialiased;
   }
 
-  /* Deep crimson vignette backdrop */
+  /* Deep obsidian-blood layered atmospheric background */
   .vignette {
     position: fixed;
     inset: 0;
     pointer-events: none;
     z-index: 0;
     background:
-      radial-gradient(ellipse 65% 55% at 50% 42%, rgba(155, 0, 20, 0.22), rgba(45, 0, 8, 0.12) 48%, rgba(8, 5, 8, 0.96) 100%),
-      radial-gradient(ellipse 90% 20% at 50% 100%, rgba(130, 0, 18, 0.34), transparent 72%);
+      radial-gradient(ellipse 58% 50% at 50% 41%, rgba(175, 0, 22, 0.26), rgba(65, 0, 10, 0.14) 48%, rgba(7, 4, 7, 0.96) 100%),
+      radial-gradient(ellipse 100% 24% at 50% 100%, rgba(145, 0, 20, 0.36), transparent 72%);
   }
 
   canvas#stage {
@@ -58,25 +65,36 @@
     cursor: crosshair;
   }
 
+  /* Subtle film-grain texture overlay for premium cinema depth */
+  .grain {
+    position: fixed;
+    inset: 0;
+    z-index: 2;
+    pointer-events: none;
+    opacity: 0.045;
+    background-image: radial-gradient(rgba(255, 255, 255, 0.65) 0.5px, transparent 0.5px);
+    background-size: 4px 4px;
+  }
+
   /* Custom Mitosis-style cursor ring */
   #cursor {
     position: fixed;
     width: 28px;
     height: 28px;
     pointer-events: none;
-    z-index: 20;
+    z-index: 30;
     transform: translate(-50%, -50%);
-    border: 1px solid rgba(255, 255, 255, 0.48);
+    border: 1px solid rgba(255, 255, 255, 0.44);
     border-radius: 50%;
     transition: width 0.18s ease, height 0.18s ease, opacity 0.2s ease, border-color 0.18s ease;
     opacity: 0;
   }
   #cursor.active { opacity: 1; }
   #cursor.down {
-    width: 54px;
-    height: 54px;
-    border-color: #ff5b69;
-    box-shadow: 0 0 22px rgba(255, 20, 44, 0.55), inset 0 0 14px rgba(255, 20, 44, 0.45);
+    width: 56px;
+    height: 56px;
+    border-color: #ff6270;
+    box-shadow: 0 0 26px rgba(255, 20, 44, 0.6), inset 0 0 16px rgba(255, 20, 44, 0.45);
   }
   #cursor.down::after {
     content: "";
@@ -84,69 +102,59 @@
     inset: -1px;
     border-radius: 50%;
     border: 1px solid #ff4048;
-    animation: pulse-ring 0.65s infinite ease-out;
+    animation: pulse-ring 0.62s infinite ease-out;
   }
   @keyframes pulse-ring {
-    from { transform: scale(1.9); opacity: 0; }
-    to { transform: scale(0.35); opacity: 0.9; }
+    from { transform: scale(1.95); opacity: 0; }
+    to { transform: scale(0.32); opacity: 0.9; }
   }
 
-  /* Floating header */
   header, footer {
     position: fixed;
     left: var(--pad);
     right: var(--pad);
-    z-index: 10;
+    z-index: 12;
     display: flex;
     align-items: center;
     justify-content: space-between;
     pointer-events: none;
     transition: opacity 0.35s ease;
   }
-  header {
-    top: max(22px, env(safe-area-inset-top));
-  }
-  footer {
-    bottom: max(24px, env(safe-area-inset-bottom));
-    min-height: 54px;
-  }
+  header { top: max(22px, env(safe-area-inset-top)); }
+  footer { bottom: max(22px, env(safe-area-inset-bottom)); min-height: 54px; }
 
   .brand {
-    display: flex;
+    display: inline-flex;
     align-items: center;
     gap: 10px;
-    font: 700 20px/1 var(--display);
-    letter-spacing: 0.08em;
+    font: 700 18px/1 var(--mono);
+    letter-spacing: 0.1em;
     text-transform: uppercase;
     text-decoration: none;
     color: var(--ink);
     pointer-events: auto;
-    text-shadow: 0 2px 18px rgba(220, 0, 26, 0.45);
+    text-shadow: 0 2px 18px rgba(220, 0, 26, 0.55);
   }
   .brand img {
-    width: 34px;
-    height: 38px;
-    filter: drop-shadow(0 0 10px rgba(220, 0, 26, 0.6));
+    width: 32px;
+    height: 36px;
+    filter: drop-shadow(0 0 12px rgba(225, 0, 28, 0.65));
   }
 
-  .tools {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
+  .tools { display: flex; align-items: center; gap: 8px; }
 
-  .pill, .round, nav {
+  .pill, .round, nav.modes, aside#drawer {
     background: var(--glass);
     border: var(--line);
-    backdrop-filter: blur(22px);
-    -webkit-backdrop-filter: blur(22px);
-    border-radius: 40px;
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.45);
+    backdrop-filter: blur(24px);
+    -webkit-backdrop-filter: blur(24px);
+    box-shadow: 0 10px 36px rgba(0, 0, 0, 0.55);
   }
+  .pill, .round, nav.modes { border-radius: 40px; }
 
   button, a.pill {
     font: 500 12px/1 var(--mono);
-    letter-spacing: 0.05em;
+    letter-spacing: 0.055em;
     text-transform: uppercase;
     color: var(--ink);
     border: 0;
@@ -159,51 +167,34 @@
     cursor: pointer;
     text-decoration: none;
     pointer-events: auto;
-    transition: background 0.2s ease, color 0.2s ease, transform 0.16s ease, border-color 0.2s ease;
+    transition: background 0.2s ease, color 0.2s ease, transform 0.16s ease, border-color 0.2s ease, box-shadow 0.2s ease;
   }
-  .pill {
-    height: 40px;
-    padding: 0 16px;
-    background: var(--glass);
-    border: var(--line);
-  }
-  .round {
-    width: 40px;
-    height: 40px;
-  }
+  .pill { height: 40px; padding: 0 16px; background: var(--glass); border: var(--line); }
+  .round { width: 40px; height: 40px; }
   .pill:hover, .round:hover {
     background: var(--glass-hover);
-    border-color: rgba(255, 70, 90, 0.35);
+    border-color: rgba(255, 76, 98, 0.42);
     color: #fff;
+    box-shadow: 0 10px 32px rgba(180, 0, 22, 0.28);
   }
-  button:active, a.pill:active {
-    transform: scale(0.95);
-  }
-  button:focus-visible, a:focus-visible {
-    outline: 2px solid var(--blood-bright);
-    outline-offset: 3px;
-  }
+  button:active, a.pill:active { transform: scale(0.95); }
+  button:focus-visible, a:focus-visible { outline: 2px solid var(--blood-bright); outline-offset: 3px; }
   .icon {
-    width: 17px;
-    height: 17px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.7;
-    stroke-linecap: round;
-    stroke-linejoin: round;
+    width: 17px; height: 17px; fill: none; stroke: currentColor;
+    stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round;
   }
 
   /* Centerpiece hero */
   main.hero {
     position: fixed;
     inset: 0;
-    z-index: 5;
+    z-index: 6;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
     text-align: center;
-    padding: 0 20px 64px;
+    padding: 0 20px 68px;
     pointer-events: none;
     transition: opacity 0.35s ease;
   }
@@ -213,89 +204,101 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    margin-bottom: 8px;
-    animation: float 5.2s ease-in-out infinite;
+    margin-bottom: 6px;
+    animation: float 5.6s ease-in-out infinite;
   }
   @keyframes float {
     0%, 100% { transform: translateY(0); }
-    50% { transform: translateY(-7px); }
+    50% { transform: translateY(-6px); }
   }
   .emblem-glow {
     position: absolute;
-    width: 240px;
-    height: 240px;
+    width: 280px;
+    height: 280px;
     border-radius: 50%;
-    background: radial-gradient(circle, rgba(204, 0, 24, 0.36) 0%, rgba(120, 0, 14, 0.14) 45%, transparent 72%);
-    filter: blur(18px);
-    animation: breathe 4s ease-in-out infinite;
+    background: radial-gradient(circle, rgba(220, 0, 28, 0.42) 0%, rgba(125, 0, 15, 0.16) 44%, transparent 72%);
+    filter: blur(22px);
+    animation: breathe 3.8s ease-in-out infinite;
   }
   @keyframes breathe {
-    0%, 100% { transform: scale(0.96); opacity: 0.72; }
-    50% { transform: scale(1.08); opacity: 1; }
+    0%, 100% { transform: scale(0.94); opacity: 0.7; }
+    50% { transform: scale(1.1); opacity: 1; }
   }
   .emblem {
     position: relative;
-    width: clamp(148px, 24vw, 220px);
+    width: clamp(148px, 24vw, 214px);
     height: auto;
-    filter: drop-shadow(0 12px 32px rgba(180, 0, 20, 0.55));
+    filter: drop-shadow(0 16px 38px rgba(200, 0, 24, 0.58));
   }
 
-  /* Bloody wordmark with animated SVG drips */
+  /* Metallic blood-shimmer wordmark */
   .title-wrap {
     position: relative;
     display: inline-block;
-    margin: 4px 0 10px;
+    margin: 2px 0 10px;
   }
   h1.wordmark {
     margin: 0;
-    font: 900 clamp(40px, 8vw, 88px)/0.95 var(--display);
-    letter-spacing: 0.05em;
+    font: 900 clamp(42px, 8.2vw, 90px)/0.95 var(--mono);
+    letter-spacing: 0.045em;
     text-transform: uppercase;
-    background: linear-gradient(180deg, #fff5f6 0%, #ffd0d5 32%, #d9001b 70%, #6d000d 100%);
+    background: linear-gradient(
+      115deg,
+      #ffeef0 0%,
+      #ffd1d6 22%,
+      #ff1e3a 48%,
+      #fff5f6 54%,
+      #b80016 74%,
+      #59000b 100%
+    );
+    background-size: 220% 100%;
     -webkit-background-clip: text;
     background-clip: text;
     color: transparent;
-    filter: drop-shadow(0 4px 24px rgba(210, 0, 24, 0.45));
+    filter: drop-shadow(0 6px 26px rgba(215, 0, 26, 0.48));
+    animation: shimmer 6.5s ease-in-out infinite;
     position: relative;
     z-index: 2;
   }
+  @keyframes shimmer {
+    0%, 100% { background-position: 0% 50%; }
+    50% { background-position: 100% 50%; }
+  }
+
   .title-drips {
     display: block;
     width: 100%;
-    height: clamp(28px, 4.4vw, 48px);
-    margin-top: -10px;
+    height: clamp(26px, 4.2vw, 44px);
+    margin-top: -11px;
     overflow: visible;
     pointer-events: none;
   }
-  .drip-anim {
-    transform-origin: top center;
-    animation: stretch-drip 3.8s ease-in-out infinite;
-  }
-  .drip-anim.d2 { animation-duration: 4.9s; animation-delay: -1.4s; }
+  .drip-anim { transform-origin: top center; animation: stretch-drip 3.9s ease-in-out infinite; }
+  .drip-anim.d2 { animation-duration: 5.1s; animation-delay: -1.4s; }
   .drip-anim.d3 { animation-duration: 3.4s; animation-delay: -2.2s; }
-  .drip-anim.d4 { animation-duration: 5.3s; animation-delay: -0.7s; }
-  .drip-anim.d5 { animation-duration: 4.2s; animation-delay: -2.9s; }
+  .drip-anim.d4 { animation-duration: 5.4s; animation-delay: -0.7s; }
+  .drip-anim.d5 { animation-duration: 4.3s; animation-delay: -2.9s; }
   @keyframes stretch-drip {
-    0%, 100% { transform: scaleY(0.82); }
-    55% { transform: scaleY(1.22); }
-    70% { transform: scaleY(0.95); }
+    0%, 100% { transform: scaleY(0.84); }
+    58% { transform: scaleY(1.24); }
+    72% { transform: scaleY(0.95); }
   }
 
   .tagline {
     margin: 0 0 18px;
-    font-size: clamp(13px, 1.8vw, 16px);
-    color: #efe2e5;
-    text-shadow: 0 2px 12px rgba(0, 0, 0, 0.9);
-    letter-spacing: 0.02em;
+    font-size: clamp(13px, 1.7vw, 15px);
+    color: #f3e6e9;
+    text-shadow: 0 2px 14px rgba(0, 0, 0, 0.95);
+    letter-spacing: 0.025em;
   }
   .tagline .drop-emoji {
     display: inline-block;
-    filter: drop-shadow(0 0 8px rgba(255, 24, 48, 0.8));
-    animation: pulse-drop 2.2s ease-in-out infinite;
+    filter: drop-shadow(0 0 10px rgba(255, 24, 48, 0.9));
+    animation: pulse-drop 2.1s ease-in-out infinite;
   }
   @keyframes pulse-drop {
     0%, 100% { transform: translateY(0) scale(1); }
-    50% { transform: translateY(2px) scale(1.1); }
+    50% { transform: translateY(2px) scale(1.12); }
   }
 
   .stats {
@@ -310,30 +313,74 @@
     border-radius: 999px;
     font-size: 11px;
     letter-spacing: 0.04em;
-    color: #f4d8dd;
-    background: rgba(28, 12, 16, 0.72);
-    border: 1px solid rgba(255, 48, 72, 0.25);
+    color: #f4dce0;
+    background: rgba(24, 10, 14, 0.74);
+    border: var(--line-red);
     backdrop-filter: blur(12px);
   }
-  .badge b { color: #ff4a5f; font-weight: 600; }
+  .badge b { color: #ff4f64; font-weight: 700; }
 
-  .cta-row {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: center;
-    gap: 10px;
-  }
+  .cta-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
   .cta-primary {
-    background: linear-gradient(135deg, #c80018, #74000e);
-    border: 1px solid rgba(255, 110, 126, 0.45);
-    box-shadow: 0 6px 24px rgba(190, 0, 22, 0.45);
+    background: linear-gradient(135deg, #d1001a, #6c000d);
+    border: 1px solid rgba(255, 118, 134, 0.5);
+    box-shadow: 0 8px 28px rgba(200, 0, 24, 0.45);
   }
   .cta-primary:hover {
-    background: linear-gradient(135deg, #e6001c, #8e0011);
-    border-color: rgba(255, 160, 170, 0.65);
+    background: linear-gradient(135deg, #eb001d, #8a0011);
+    border-color: rgba(255, 165, 175, 0.72);
   }
 
-  /* Bottom centered sculpture/mode switcher (exact Mitosis layout) */
+  /* Collapsible glassmorphic progress & benchmark drawer */
+  aside#drawer {
+    position: fixed;
+    top: 76px;
+    right: var(--pad);
+    z-index: 20;
+    width: min(340px, calc(100vw - 2 * var(--pad)));
+    padding: 20px 22px;
+    border-radius: 22px;
+    border: var(--line-red);
+    background: rgba(16, 10, 13, 0.88);
+    transform: translateY(-10px) scale(0.98);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.24s ease, transform 0.24s ease;
+  }
+  aside#drawer.open {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    pointer-events: auto;
+  }
+  aside#drawer h2 {
+    margin: 0 0 14px;
+    font: 700 13px/1 var(--mono);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #ffd6db;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .metric-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .metric {
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.035);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+  }
+  .metric strong { display: block; font-size: 16px; color: #ff4f64; }
+  .metric span { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+  .phase-row { margin: 8px 0; font-size: 11px; color: #e8d8dc; }
+  .phase-row .bar-head { display: flex; justify-content: space-between; margin-bottom: 4px; }
+  .phase-row .bar { height: 5px; border-radius: 99px; background: rgba(255, 255, 255, 0.09); overflow: hidden; }
+  .phase-row .bar i { display: block; height: 100%; background: linear-gradient(90deg, #7a000f, #ff213d); border-radius: 99px; }
+
   nav.modes {
     position: absolute;
     left: 50%;
@@ -350,97 +397,56 @@
     border-radius: 30px;
     color: #c2b6ba;
     font-size: 12px;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
   }
-  nav.modes button:hover {
-    background: rgba(255, 255, 255, 0.09);
-    color: #fff;
-  }
+  nav.modes button:hover { background: rgba(255, 255, 255, 0.09); color: #fff; }
   nav.modes button[aria-pressed="true"] {
     background: #faf6f4;
     color: #180d0d;
-    box-shadow: 0 2px 12px rgba(255, 40, 64, 0.25);
+    box-shadow: 0 2px 14px rgba(255, 40, 64, 0.3);
   }
 
   #tip {
     position: fixed;
     left: 50%;
     transform: translateX(-50%);
-    bottom: calc(max(24px, env(safe-area-inset-bottom)) + 64px);
-    z-index: 10;
+    bottom: calc(max(22px, env(safe-area-inset-bottom)) + 64px);
+    z-index: 12;
     margin: 0;
     padding: 6px 14px;
     border-radius: 24px;
-    background: rgba(12, 6, 8, 0.68);
-    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(12, 6, 8, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.09);
     backdrop-filter: blur(14px);
     display: inline-flex;
     align-items: center;
     gap: 10px;
     font-size: 11px;
-    letter-spacing: 0.03em;
-    color: rgba(248, 234, 236, 0.72);
+    color: rgba(248, 234, 236, 0.74);
     white-space: nowrap;
     pointer-events: none;
     transition: opacity 0.35s ease;
   }
-  #tip i {
-    width: 3px;
-    height: 3px;
-    border-radius: 50%;
-    background: #ff4852;
-    display: inline-block;
-  }
+  #tip i { width: 3px; height: 3px; border-radius: 50%; background: #ff4852; display: inline-block; }
 
-  /* Hide UI mode (press H) */
-  body.clean header,
-  body.clean footer,
-  body.clean #tip,
-  body.clean main.hero {
-    opacity: 0;
-  }
-  body.clean button,
-  body.clean a,
-  body.clean nav.modes {
-    pointer-events: none;
-  }
+  body.clean header, body.clean footer, body.clean #tip, body.clean main.hero, body.clean aside#drawer { opacity: 0; }
+  body.clean button, body.clean a, body.clean nav.modes, body.clean aside#drawer { pointer-events: none; }
 
-  /* Play/Pause icon toggle */
-  [aria-pressed="true"] .pause-icon,
-  [aria-pressed="false"] .play-icon {
-    display: none;
-  }
+  [aria-pressed="true"] .pause-icon, [aria-pressed="false"] .play-icon { display: none; }
 
-  @media (pointer: coarse) {
-    #cursor { display: none; }
-  }
+  @media (pointer: coarse) { #cursor { display: none; } }
   @media (max-width: 720px) {
-    .brand span { font-size: 15px; }
-    nav.modes {
-      bottom: 54px;
-      width: min(94vw, 390px);
-      justify-content: space-around;
-    }
-    nav.modes button {
-      flex: 1;
-      padding: 0 8px;
-      font-size: 11px;
-      height: 38px;
-    }
-    #tip {
-      bottom: 122px;
-      font-size: 10px;
-      gap: 7px;
-      padding: 5px 10px;
-    }
+    .brand span { font-size: 14px; }
+    nav.modes { bottom: 54px; width: min(94vw, 390px); justify-content: space-around; }
+    nav.modes button { flex: 1; padding: 0 8px; font-size: 11px; height: 38px; }
+    #tip { bottom: 122px; font-size: 10px; gap: 6px; padding: 5px 10px; }
     .hide-mobile { display: none; }
   }
 </style>
 </head>
 <body>
 <div class="vignette"></div>
-<canvas id="stage" aria-label="Animated crimson blood rain background"></canvas>
+<canvas id="stage" aria-label="Interactive animated crimson blood rain sculpture"></canvas>
+<div class="grain"></div>
 <div id="cursor"></div>
 
 <header>
@@ -449,6 +455,9 @@
     <span>bloody-nix</span>
   </a>
   <div class="tools">
+    <button id="stats-toggle" class="pill" title="Project stats (I)" aria-expanded="false" aria-controls="drawer">
+      <span>🩸</span><span class="hide-mobile">Stats</span>
+    </button>
     <a class="pill" href="https://github.com/shanmukha-sai-chinnam/bloody-nix" target="_blank" rel="noreferrer">
       <svg class="icon" viewBox="0 0 24 24"><path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/></svg>
       <span class="hide-mobile">GitHub</span>
@@ -462,10 +471,36 @@
   </div>
 </header>
 
+<aside id="drawer" aria-label="Porting progress and benchmarks">
+  <h2><span>Port Telemetry</span><span style="color:#ff4f64">● LIVE</span></h2>
+  <div class="metric-grid">
+    <div class="metric"><strong>33</strong><span>Modules Ported</span></div>
+    <div class="metric"><strong>107/107</strong><span>Tests Passing</span></div>
+    <div class="metric"><strong>4.93×</strong><span>SHA-256 32B vs SSL</span></div>
+    <div class="metric"><strong>0</strong><span>Lint Findings</span></div>
+  </div>
+  <div class="phase-row">
+    <div class="bar-head"><span>Phase 1–4 · Core, CI, Hash/NAR, Bench</span><span>100%</span></div>
+    <div class="bar"><i style="width:100%"></i></div>
+  </div>
+  <div class="phase-row">
+    <div class="bar-head"><span>Phase 5 · Medium libutil (12 done)</span><span>~60%</span></div>
+    <div class="bar"><i style="width:60%"></i></div>
+  </div>
+  <div class="phase-row">
+    <div class="bar-head"><span>Phase 6 · Async, Store, Expr, CLI</span><span>Planned</span></div>
+    <div class="bar"><i style="width:8%"></i></div>
+  </div>
+  <p style="margin:12px 0 0;font-size:10px;color:#b8a4a8">
+    Cross-checked vs <code>nix 2.35.6</code> &amp; <code>git</code> CLI.<br>
+    Benchmarks: SHA-256 1 MB 1.01× &amp; NAR dump+hash 1.49× faster than C++/OpenSSL 3.5.9.
+  </p>
+</aside>
+
 <main class="hero">
   <div class="emblem-wrap" id="emblem-anchor">
     <div class="emblem-glow"></div>
-    <img class="emblem" src="assets/bloody-nix-logo.svg" alt="bloody-nix dripping blood snowflake emblem">
+    <img class="emblem" id="emblem-img" src="assets/bloody-nix-logo.svg" alt="bloody-nix dripping blood snowflake emblem">
   </div>
 
   <div class="title-wrap">
@@ -473,30 +508,18 @@
     <svg class="title-drips" viewBox="0 0 560 52" preserveAspectRatio="xMidYMin meet" aria-hidden="true">
       <defs>
         <linearGradient id="tdrip" x1="0%" y1="0%" x2="0%" y2="100%">
-          <stop offset="0%" stop-color="#b80015"/>
-          <stop offset="60%" stop-color="#d9001b"/>
-          <stop offset="100%" stop-color="#5a000b"/>
+          <stop offset="0%" stop-color="#a80015"/>
+          <stop offset="60%" stop-color="#e3001e"/>
+          <stop offset="100%" stop-color="#52000a"/>
         </linearGradient>
       </defs>
       <g fill="url(#tdrip)">
-        <g class="drip-anim">
-          <path d="M28,0 C31,4 32,12 32,19 C32,23 29.5,26 29.5,30 C29.5,34 32.5,37 35.8,37 C39.1,37 42,34 42,30 C42,26 39.5,23 39.5,19 C39.5,11 40.5,4 43,0 Z" transform="translate(-8,0)"/>
-        </g>
-        <g class="drip-anim d2">
-          <path d="M118,0 C121,6 122,16 122,25 C122,31 118.5,35 118.5,40 C118.5,44.5 122,48 126,48 C130,48 133.5,44.5 133.5,40 C133.5,35 130,31 130,25 C130,15 131,5 134,0 Z"/>
-        </g>
-        <g class="drip-anim d3">
-          <path d="M222,0 C224,4 225,11 225,16 C225,19.5 222.8,22 222.8,25.2 C222.8,28.5 225.4,31 228.5,31 C231.6,31 234.2,28.5 234.2,25.2 C234.2,22 232,19.5 232,16 C232,10 233,4 235,0 Z"/>
-        </g>
-        <g class="drip-anim d4">
-          <path d="M352,0 C355,6 356,18 356,28 C356,34 352.5,38 352.5,43 C352.5,47.8 356.2,51 360.5,51 C364.8,51 368.5,47.8 368.5,43 C368.5,38 365,34 365,28 C365,17 366,6 369,0 Z"/>
-        </g>
-        <g class="drip-anim d5">
-          <path d="M446,0 C448.5,5 449.5,12 449.5,19 C449.5,23 447,25.5 447,29 C447,32.5 449.8,35.5 453,35.5 C456.2,35.5 459,32.5 459,29 C459,25.5 456.5,23 456.5,19 C456.5,12 457.5,5 460,0 Z"/>
-        </g>
-        <g class="drip-anim d2">
-          <path d="M518,0 C520,4 521,10 521,15 C521,18.5 519,21 519,24 C519,27 521.4,29.5 524.2,29.5 C527,29.5 529.4,27 529.4,24 C529.4,21 527.4,18.5 527.4,15 C527.4,9 528.5,4 530.5,0 Z"/>
-        </g>
+        <g class="drip-anim"><path d="M28,0 C31,4 32,12 32,19 C32,23 29.5,26 29.5,30 C29.5,34 32.5,37 35.8,37 C39.1,37 42,34 42,30 C42,26 39.5,23 39.5,19 C39.5,11 40.5,4 43,0 Z" transform="translate(-8,0)"/></g>
+        <g class="drip-anim d2"><path d="M118,0 C121,6 122,16 122,25 C122,31 118.5,35 118.5,40 C118.5,44.5 122,48 126,48 C130,48 133.5,44.5 133.5,40 C133.5,35 130,31 130,25 C130,15 131,5 134,0 Z"/></g>
+        <g class="drip-anim d3"><path d="M222,0 C224,4 225,11 225,16 C225,19.5 222.8,22 222.8,25.2 C222.8,28.5 225.4,31 228.5,31 C231.6,31 234.2,28.5 234.2,25.2 C234.2,22 232,19.5 232,16 C232,10 233,4 235,0 Z"/></g>
+        <g class="drip-anim d4"><path d="M352,0 C355,6 356,18 356,28 C356,34 352.5,38 352.5,43 C352.5,47.8 356.2,51 360.5,51 C364.8,51 368.5,47.8 368.5,43 C368.5,38 365,34 365,28 C365,17 366,6 369,0 Z"/></g>
+        <g class="drip-anim d5"><path d="M446,0 C448.5,5 449.5,12 449.5,19 C449.5,23 447,25.5 447,29 C447,32.5 449.8,35.5 453,35.5 C456.2,35.5 459,32.5 459,29 C459,25.5 456.5,23 456.5,19 C456.5,12 457.5,5 460,0 Z"/></g>
+        <g class="drip-anim d2"><path d="M518,0 C520,4 521,10 521,15 C521,18.5 519,21 519,24 C519,27 521.4,29.5 524.2,29.5 C527,29.5 529.4,27 529.4,24 C529.4,21 527.4,18.5 527.4,15 C527.4,9 528.5,4 530.5,0 Z"/></g>
       </g>
     </svg>
   </div>
@@ -505,8 +528,8 @@
 
   <div class="stats">
     <span class="badge"><b>33</b> modules</span>
-    <span class="badge"><b>103 / 103</b> tests passing</span>
-    <span class="badge"><b>0</b> lint findings</span>
+    <span class="badge"><b>107 / 107</b> tests passing</span>
+    <span class="badge"><b>4.93×</b> SHA-256 32B vs SSL</span>
     <span class="badge">Blood <b>0.0.19</b></span>
   </div>
 
@@ -523,11 +546,11 @@
   </div>
 </main>
 
-<p id="tip">Click to splash <i></i> Move to part rain <i></i> 1–4 mode <i></i> H hide UI</p>
+<p id="tip">Click to burst <i></i> Drag to paint blood <i></i> 1–4 mode <i></i> I stats <i></i> H hide UI</p>
 
 <footer>
   <button id="splash-btn" class="pill" title="Trigger blood burst">
-    <span>🩸</span><span class="hide-mobile">Splash</span>
+    <span>🩸</span><span class="hide-mobile">Burst</span>
   </button>
 
   <nav class="modes" aria-label="Blood rain modes">
@@ -553,24 +576,41 @@
   const canvas = document.getElementById("stage");
   const ctx = canvas.getContext("2d");
   const cursor = document.getElementById("cursor");
-  const anchor = document.getElementById("emblem-anchor");
+  const emblemImg = document.getElementById("emblem-img");
+  const drawer = document.getElementById("drawer");
+  const statsToggle = document.getElementById("stats-toggle");
   const prefersReduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  // Exact SVG tip coordinates of bloody-nix-logo.svg (viewBox -132 -130 264 296)
+  const SVG_VB = { x: -132, y: -130, w: 264, h: 296 };
+  const LOGO_TIPS = [
+    [-97.0, 6.2],
+    [-93.3, 97.6],
+    [-43.0, 127.0],
+    [16.5, 152.5],
+    [66.8, 115.2],
+    [93.4, 79.0],
+  ];
 
   let W = 0, H = 0, dpr = 1;
   let mode = "rain";
   let paused = prefersReduced;
   let drops = [];
+  let tipDrops = [];
   let splashes = [];
   let ripples = [];
+  let rings = [];
+  let mist = [];
   let pointer = { x: -9999, y: -9999, down: false, active: false };
   let burstTimer = 0;
+  let elapsed = 0;
   let lastT = performance.now();
 
   const CONFIG = {
-    rain:  { count: 145, speed: [260, 620], wind: 18,  dripOnly: false, autoBurst: false },
-    storm: { count: 310, speed: [520, 1080], wind: 120, dripOnly: false, autoBurst: false },
-    drip:  { count: 44,  speed: [110, 290], wind: 0,   dripOnly: true,  autoBurst: false },
-    burst: { count: 95,  speed: [220, 500], wind: 12,  dripOnly: false, autoBurst: true  },
+    rain:  { count: 155, speed: [260, 640], wind: 22,  dripOnly: false, autoBurst: false, tipRate: 0.55 },
+    storm: { count: 340, speed: [560, 1120], wind: 135, dripOnly: false, autoBurst: false, tipRate: 1.0 },
+    drip:  { count: 28,  speed: [100, 260], wind: 0,   dripOnly: true,  autoBurst: false, tipRate: 1.4 },
+    burst: { count: 105, speed: [220, 520], wind: 14,  dripOnly: false, autoBurst: true,  tipRate: 0.8 },
   };
 
   function resize() {
@@ -580,36 +620,50 @@
     canvas.width = Math.floor(W * dpr);
     canvas.height = Math.floor(H * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    seedMist();
+  }
+
+  function seedMist() {
+    mist = [];
+    for (let i = 0; i < 4; i++) {
+      mist.push({
+        bx: 0.25 + (i * 0.17),
+        by: 0.35 + (i % 2) * 0.22,
+        r: 200 + i * 70,
+        speed: 0.18 + i * 0.07,
+        phase: i * 1.9,
+        alpha: 0.075 + (i % 2) * 0.03,
+      });
+    }
   }
 
   function emblemRect() {
-    const r = anchor.getBoundingClientRect();
-    return { cx: r.left + r.width / 2, cy: r.top + r.height / 2, w: r.width, h: r.height, bottom: r.bottom };
+    const r = emblemImg.getBoundingClientRect();
+    return {
+      left: r.left, top: r.top, w: r.width, h: r.height,
+      cx: r.left + r.width / 2, cy: r.top + r.height / 2, bottom: r.bottom,
+    };
+  }
+
+  function mapSvgTip(idx) {
+    const r = emblemRect();
+    const [sx, sy] = LOGO_TIPS[idx];
+    return {
+      x: r.left + ((sx - SVG_VB.x) / SVG_VB.w) * r.w,
+      y: r.top + ((sy - SVG_VB.y) / SVG_VB.h) * r.h,
+    };
   }
 
   function makeDrop(initial = false) {
     const cfg = CONFIG[mode];
-    const z = 0.25 + Math.random() * 0.95; // parallax depth
-    let x, y, vx, vy, r, len;
-    if (cfg.dripOnly) {
-      const er = emblemRect();
-      const spread = er.w * 0.85;
-      x = er.cx + (Math.random() - 0.5) * spread;
-      y = initial ? er.bottom - 10 + Math.random() * (H - er.bottom) : er.bottom - 14 - Math.random() * 18;
-      vx = (Math.random() - 0.5) * 8;
-      vy = (cfg.speed[0] + Math.random() * (cfg.speed[1] - cfg.speed[0])) * z;
-      r = 2.6 + Math.random() * 3.8 * z;
-      len = 10 + r * 2.8;
-    } else {
-      x = Math.random() * (W + 180) - 90;
-      y = initial ? Math.random() * H : -20 - Math.random() * H * 0.35;
-      vx = cfg.wind * (0.65 + Math.random() * 0.65) * z;
-      vy = (cfg.speed[0] + Math.random() * (cfg.speed[1] - cfg.speed[0])) * z;
-      r = 1.1 + z * (mode === "storm" ? 2.4 : 2.9);
-      len = 10 + vy * 0.048;
-    }
-    const hueShift = Math.floor(Math.random() * 12);
-    return { x, y, vx, vy, r, len, z, alpha: 0.3 + z * 0.65, hueShift };
+    const z = 0.2 + Math.random() * 1.0;
+    const x = Math.random() * (W + 240) - 120;
+    const y = initial ? Math.random() * H : -30 - Math.random() * H * 0.35;
+    const vx = cfg.wind * (0.6 + Math.random() * 0.7) * z;
+    const vy = (cfg.speed[0] + Math.random() * (cfg.speed[1] - cfg.speed[0])) * z;
+    const r = 1.0 + z * (mode === "storm" ? 2.5 : 3.0);
+    const len = 10 + vy * 0.05;
+    return { x, y, vx, vy, r, len, z, alpha: (cfg.dripOnly ? 0.2 : 0.28) + z * 0.68, bright: Math.random() > 0.72 };
   }
 
   function seedDrops() {
@@ -618,23 +672,35 @@
     for (let i = 0; i < target; i++) drops.push(makeDrop(true));
   }
 
+  function initTipDrops() {
+    tipDrops = LOGO_TIPS.map((_, idx) => ({
+      idx,
+      state: "hang",
+      timer: Math.random() * 2.4,
+      growDur: 1.4 + Math.random() * 1.8,
+      x: 0, y: 0, vy: 0, r: 0,
+    }));
+  }
+
   function spawnSplash(x, y, power = 1, count = 7, radial = false) {
     for (let i = 0; i < count; i++) {
       const angle = radial
-        ? (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.35
-        : -Math.PI * (0.18 + Math.random() * 0.64);
-      const spd = (radial ? 120 + Math.random() * 340 : 65 + Math.random() * 210) * power;
+        ? (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.32
+        : -Math.PI * (0.16 + Math.random() * 0.68);
+      const spd = (radial ? 130 + Math.random() * 360 : 75 + Math.random() * 230) * power;
       splashes.push({
         x, y,
         vx: Math.cos(angle) * spd,
         vy: Math.sin(angle) * spd,
-        r: (radial ? 2.2 : 1.3) + Math.random() * 2.8 * power,
+        r: (radial ? 2.2 : 1.3) + Math.random() * 2.9 * power,
         life: 0,
         maxLife: 0.45 + Math.random() * 0.55,
       });
     }
-    if (!radial && y > H - 26) {
-      ripples.push({ x, y: H - 4 - Math.random() * 10, rx: 4, maxRx: 22 + Math.random() * 38 * power, life: 0, maxLife: 0.75 });
+    if (radial) {
+      rings.push({ x, y, r: 10, maxR: 130 * power, life: 0, maxLife: 0.65 });
+    } else if (y > H - 28) {
+      ripples.push({ x, y: H - 5 - Math.random() * 10, rx: 4, maxRx: 24 + Math.random() * 44 * power, life: 0, maxLife: 0.8 });
     }
   }
 
@@ -643,94 +709,107 @@
     ctx.translate(x, y);
     ctx.rotate(angle);
 
-    // Motion streak tail
     const tail = ctx.createLinearGradient(0, -len, 0, 0);
-    tail.addColorStop(0, "rgba(120,0,14,0)");
-    tail.addColorStop(0.55, `rgba(180,0,22,${(alpha * 0.42).toFixed(3)})`);
-    tail.addColorStop(1, `rgba(255,24,48,${(alpha * 0.85).toFixed(3)})`);
+    tail.addColorStop(0, "rgba(110,0,14,0)");
+    tail.addColorStop(0.55, `rgba(185,0,22,${(alpha * 0.42).toFixed(3)})`);
+    tail.addColorStop(1, `rgba(255,28,54,${(alpha * 0.88).toFixed(3)})`);
     ctx.fillStyle = tail;
     ctx.beginPath();
     ctx.moveTo(0, -len);
-    ctx.quadraticCurveTo(r * 0.9, -r * 1.4, r, 0);
+    ctx.quadraticCurveTo(r * 0.92, -r * 1.4, r, 0);
     ctx.arc(0, 0, r, 0, Math.PI, false);
-    ctx.quadraticCurveTo(-r * 0.9, -r * 1.4, 0, -len);
+    ctx.quadraticCurveTo(-r * 0.92, -r * 1.4, 0, -len);
     ctx.fill();
 
-    // Plump glossy droplet head
-    const grad = ctx.createRadialGradient(-r * 0.3, -r * 0.25, r * 0.1, 0, 0, r * 1.15);
-    grad.addColorStop(0, `rgba(255,${bright ? 110 : 72},${bright ? 128 : 88},${alpha.toFixed(3)})`);
-    grad.addColorStop(0.45, `rgba(205,0,26,${alpha.toFixed(3)})`);
-    grad.addColorStop(1, `rgba(74,0,9,${alpha.toFixed(3)})`);
+    const grad = ctx.createRadialGradient(-r * 0.3, -r * 0.28, r * 0.1, 0, 0, r * 1.15);
+    grad.addColorStop(0, `rgba(255,${bright ? 132 : 84},${bright ? 148 : 98},${alpha.toFixed(3)})`);
+    grad.addColorStop(0.45, `rgba(212,0,26,${alpha.toFixed(3)})`);
+    grad.addColorStop(1, `rgba(66,0,8,${alpha.toFixed(3)})`);
     ctx.fillStyle = grad;
     ctx.beginPath();
     ctx.arc(0, 0, r, 0, Math.PI * 2);
     ctx.fill();
 
-    // Specular glint
-    if (r >= 2) {
-      ctx.fillStyle = `rgba(255,215,222,${(alpha * 0.55).toFixed(3)})`;
+    if (r >= 2.0) {
+      ctx.fillStyle = `rgba(255,222,228,${(alpha * 0.6).toFixed(3)})`;
       ctx.beginPath();
-      ctx.ellipse(-r * 0.32, -r * 0.28, r * 0.24, r * 0.4, -0.35, 0, Math.PI * 2);
+      ctx.ellipse(-r * 0.32, -r * 0.3, r * 0.24, r * 0.42, -0.35, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.restore();
   }
 
   function step(dt) {
+    elapsed += dt;
     const cfg = CONFIG[mode];
+    const gust = Math.sin(elapsed * 0.55) * (mode === "storm" ? 45 : 14);
 
-    // Auto radial burst behind the emblem in Burst mode
     if (cfg.autoBurst) {
       burstTimer += dt;
-      if (burstTimer >= 1.55) {
+      if (burstTimer >= 1.45) {
         burstTimer = 0;
         const er = emblemRect();
-        spawnSplash(er.cx, er.cy, 1.35, 28, true);
+        spawnSplash(er.cx, er.cy, 1.4, 30, true);
       }
     }
 
-    // Gentle blood trail while dragging
     if (pointer.down && pointer.active) {
       spawnSplash(pointer.x, pointer.y, 0.72, 2, true);
     }
 
-    // Update falling rain drops
+    // Physical logo-tip droplets: swell -> pinch off -> fall -> splash!
+    for (const td of tipDrops) {
+      if (td.state === "hang") {
+        td.timer += dt * cfg.tipRate;
+        const t = Math.min(td.timer / td.growDur, 1);
+        const pos = mapSvgTip(td.idx);
+        td.x = pos.x;
+        td.y = pos.y + t * 4.5;
+        td.r = 1.6 + t * 3.4;
+        if (t >= 1) {
+          td.state = "fall";
+          td.vy = 28;
+        }
+      } else {
+        td.vy += 640 * dt;
+        td.y += td.vy * dt;
+        if (td.y > H - 4) {
+          spawnSplash(td.x, H - 4, 1.05, 7, false);
+          td.state = "hang";
+          td.timer = 0;
+          td.growDur = 1.5 + Math.random() * 2.1;
+          td.r = 0;
+        }
+      }
+    }
+
+    // Update ambient blood rain
     for (let i = 0; i < drops.length; i++) {
       const d = drops[i];
-      if (cfg.dripOnly && d.vy < 440) {
-        d.vy += 170 * dt * d.z;
-      }
-
-      // Pointer repulsion / parting
       if (pointer.active) {
         const dx = d.x - pointer.x;
         const dy = d.y - pointer.y;
         const dist2 = dx * dx + dy * dy;
-        const rad = pointer.down ? 170 : 105;
+        const rad = pointer.down ? 180 : 112;
         if (dist2 < rad * rad && dist2 > 1) {
           const dist = Math.sqrt(dist2);
-          const force = (1 - dist / rad) * (pointer.down ? 560 : 210) * dt;
+          const force = (1 - dist / rad) * (pointer.down ? 580 : 220) * dt;
           d.x += (dx / dist) * force;
           d.y += (dy / dist) * force * 0.35;
         }
       }
-
-      d.x += d.vx * dt;
+      d.x += (d.vx + gust * d.z) * dt;
       d.y += d.vy * dt;
 
       if (d.y > H - 4) {
-        if (d.z > 0.55 || cfg.dripOnly) {
-          spawnSplash(d.x, H - 4, d.z * (mode === "storm" ? 1.15 : 0.85), mode === "storm" ? 5 : 4, false);
+        if (d.z > 0.58) {
+          spawnSplash(d.x, H - 4, d.z * (mode === "storm" ? 1.18 : 0.86), mode === "storm" ? 5 : 4, false);
         }
         drops[i] = makeDrop(false);
-      } else if (d.x > W + 120) {
-        d.x = -60;
-      } else if (d.x < -120) {
-        d.x = W + 60;
-      }
+      } else if (d.x > W + 140) d.x = -80;
+      else if (d.x < -140) d.x = W + 80;
     }
 
-    // Maintain target count
     while (drops.length < cfg.count) drops.push(makeDrop(false));
     if (drops.length > cfg.count) drops.length = cfg.count;
 
@@ -738,24 +817,27 @@
     for (let i = splashes.length - 1; i >= 0; i--) {
       const p = splashes[i];
       p.life += dt;
-      if (p.life >= p.maxLife) {
-        splashes.splice(i, 1);
-        continue;
-      }
-      p.vy += 680 * dt;
+      if (p.life >= p.maxLife) { splashes.splice(i, 1); continue; }
+      p.vy += 700 * dt;
       p.vx *= 0.992;
       p.x += p.vx * dt;
       p.y += p.vy * dt;
     }
 
-    // Update surface ripples
+    // Update expanding shockwave rings
+    for (let i = rings.length - 1; i >= 0; i--) {
+      const rg = rings[i];
+      rg.life += dt;
+      if (rg.life >= rg.maxLife) { rings.splice(i, 1); continue; }
+      const t = rg.life / rg.maxLife;
+      rg.r = 10 + (rg.maxR - 10) * (1 - (1 - t) * (1 - t));
+    }
+
+    // Update floor pool ripples
     for (let i = ripples.length - 1; i >= 0; i--) {
       const rp = ripples[i];
       rp.life += dt;
-      if (rp.life >= rp.maxLife) {
-        ripples.splice(i, 1);
-        continue;
-      }
+      if (rp.life >= rp.maxLife) { ripples.splice(i, 1); continue; }
       const t = rp.life / rp.maxLife;
       rp.rx = 4 + (rp.maxRx - 4) * (1 - (1 - t) * (1 - t));
     }
@@ -764,36 +846,64 @@
   function draw() {
     ctx.clearRect(0, 0, W, H);
 
-    // Subtle pooled crimson sheen along the bottom edge
-    const pool = ctx.createLinearGradient(0, H - 48, 0, H);
-    pool.addColorStop(0, "rgba(80,0,10,0)");
-    pool.addColorStop(0.65, "rgba(95,0,12,0.28)");
-    pool.addColorStop(1, "rgba(155,0,20,0.52)");
-    ctx.fillStyle = pool;
-    ctx.fillRect(0, H - 48, W, 48);
+    // Drifting atmospheric crimson mist plumes
+    for (const m of mist) {
+      const mx = W * m.bx + Math.sin(elapsed * m.speed + m.phase) * 70;
+      const my = H * m.by + Math.cos(elapsed * m.speed * 0.8 + m.phase) * 42;
+      const mg = ctx.createRadialGradient(mx, my, 10, mx, my, m.r);
+      mg.addColorStop(0, `rgba(195,0,26,${m.alpha})`);
+      mg.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = mg;
+      ctx.fillRect(mx - m.r, my - m.r, m.r * 2, m.r * 2);
+    }
 
-    // Bottom ripples
+    // Pooled liquid crimson horizon at bottom
+    const pool = ctx.createLinearGradient(0, H - 56, 0, H);
+    pool.addColorStop(0, "rgba(90,0,12,0)");
+    pool.addColorStop(0.62, "rgba(105,0,14,0.3)");
+    pool.addColorStop(1, "rgba(175,0,22,0.58)");
+    ctx.fillStyle = pool;
+    ctx.fillRect(0, H - 56, W, 56);
+
+    // Floor ripples
     for (const rp of ripples) {
-      const alpha = (1 - rp.life / rp.maxLife) * 0.55;
-      ctx.strokeStyle = `rgba(255,46,66,${alpha.toFixed(3)})`;
+      const alpha = (1 - rp.life / rp.maxLife) * 0.62;
+      ctx.strokeStyle = `rgba(255,54,74,${alpha.toFixed(3)})`;
       ctx.lineWidth = 1.2;
       ctx.beginPath();
       ctx.ellipse(rp.x, rp.y, rp.rx, rp.rx * 0.22, 0, 0, Math.PI * 2);
       ctx.stroke();
     }
 
-    // Falling drops
+    // Click shockwave rings
+    for (const rg of rings) {
+      const alpha = (1 - rg.life / rg.maxLife) * 0.48;
+      ctx.strokeStyle = `rgba(255,64,84,${alpha.toFixed(3)})`;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(rg.x, rg.y, rg.r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // Falling rain drops
+    const gust = Math.sin(elapsed * 0.55) * (mode === "storm" ? 45 : 14);
     for (const d of drops) {
-      const angle = Math.atan2(d.vx, d.vy) * -1;
-      drawTeardrop(d.x, d.y, d.r, d.len, angle, d.alpha, d.hueShift > 8);
+      const angle = Math.atan2(d.vx + gust * d.z, d.vy) * -1;
+      drawTeardrop(d.x, d.y, d.r, d.len, angle, d.alpha, d.bright);
+    }
+
+    // Physical logo-tip droplets
+    for (const td of tipDrops) {
+      const len = td.state === "hang" ? 8 + td.r * 2 : 12 + td.vy * 0.045;
+      drawTeardrop(td.x, td.y, td.r, len, 0, 0.96, true);
     }
 
     // Splash droplets
     for (const p of splashes) {
-      const alpha = (1 - p.life / p.maxLife) * 0.92;
+      const alpha = (1 - p.life / p.maxLife) * 0.94;
       const g = ctx.createRadialGradient(p.x - p.r * 0.25, p.y - p.r * 0.25, 0.2, p.x, p.y, p.r);
-      g.addColorStop(0, `rgba(255,115,130,${alpha.toFixed(3)})`);
-      g.addColorStop(0.55, `rgba(210,0,24,${alpha.toFixed(3)})`);
+      g.addColorStop(0, `rgba(255,130,145,${alpha.toFixed(3)})`);
+      g.addColorStop(0.55, `rgba(218,0,26,${alpha.toFixed(3)})`);
       g.addColorStop(1, `rgba(74,0,10,${(alpha * 0.6).toFixed(3)})`);
       ctx.fillStyle = g;
       ctx.beginPath();
@@ -816,11 +926,11 @@
     document.querySelectorAll("nav.modes button").forEach(btn => {
       btn.setAttribute("aria-pressed", String(btn.dataset.mode === next));
     });
-    burstTimer = 1.4;
+    burstTimer = 1.3;
     seedDrops();
     if (next === "burst") {
       const er = emblemRect();
-      spawnSplash(er.cx, er.cy, 1.35, 32, true);
+      spawnSplash(er.cx, er.cy, 1.4, 34, true);
     }
   }
 
@@ -829,50 +939,41 @@
     document.getElementById("pause").setAttribute("aria-pressed", String(paused));
   }
 
-  // Events
+  function toggleDrawer() {
+    const open = drawer.classList.toggle("open");
+    statsToggle.setAttribute("aria-expanded", String(open));
+  }
+
   addEventListener("resize", () => { resize(); seedDrops(); });
   canvas.addEventListener("pointermove", e => {
-    pointer.x = e.clientX;
-    pointer.y = e.clientY;
-    pointer.active = true;
+    pointer.x = e.clientX; pointer.y = e.clientY; pointer.active = true;
     cursor.classList.add("active");
     cursor.style.left = e.clientX + "px";
     cursor.style.top = e.clientY + "px";
   });
   canvas.addEventListener("pointerleave", () => {
-    pointer.active = false;
-    pointer.down = false;
+    pointer.active = false; pointer.down = false;
     cursor.classList.remove("active", "down");
   });
   canvas.addEventListener("pointerdown", e => {
-    pointer.down = true;
-    pointer.x = e.clientX;
-    pointer.y = e.clientY;
+    pointer.down = true; pointer.x = e.clientX; pointer.y = e.clientY;
     cursor.classList.add("down");
-    spawnSplash(e.clientX, e.clientY, 1.15, 22, true);
+    spawnSplash(e.clientX, e.clientY, 1.25, 24, true);
   });
   addEventListener("pointerup", () => {
-    pointer.down = false;
-    cursor.classList.remove("down");
+    pointer.down = false; cursor.classList.remove("down");
   });
 
-  document.querySelectorAll("nav.modes button").forEach(btn => {
-    btn.addEventListener("click", () => setMode(btn.dataset.mode));
-  });
+  document.querySelectorAll("nav.modes button").forEach(btn => btn.addEventListener("click", () => setMode(btn.dataset.mode)));
   document.getElementById("pause").addEventListener("click", togglePause);
   document.getElementById("pause").setAttribute("aria-pressed", String(paused));
-  document.getElementById("reset").addEventListener("click", () => {
-    splashes = [];
-    ripples = [];
-    seedDrops();
-  });
+  statsToggle.addEventListener("click", toggleDrawer);
+  document.getElementById("reset").addEventListener("click", () => { splashes = []; ripples = []; rings = []; seedDrops(); initTipDrops(); });
   document.getElementById("splash-btn").addEventListener("click", () => {
     const er = emblemRect();
-    spawnSplash(er.cx, er.cy, 1.45, 36, true);
+    spawnSplash(er.cx, er.cy, 1.5, 40, true);
   });
-  document.getElementById("zen").addEventListener("click", () => {
-    document.body.classList.toggle("clean");
-  });
+  document.getElementById("zen").addEventListener("click", () => document.body.classList.toggle("clean"));
   document.getElementById("full").addEventListener("click", () => {
     if (!document.fullscreenElement) document.documentElement.requestFullscreen?.();
     else document.exitFullscreen?.();
@@ -885,8 +986,9 @@
     else if (e.key === "2") setMode("storm");
     else if (e.key === "3") setMode("drip");
     else if (e.key === "4") setMode("burst");
+    else if (e.key === "i" || e.key === "I") toggleDrawer();
     else if (e.key === "h" || e.key === "H") document.body.classList.toggle("clean");
-    else if (e.key === "r" || e.key === "R") { splashes = []; ripples = []; seedDrops(); }
+    else if (e.key === "r" || e.key === "R") { splashes = []; ripples = []; rings = []; seedDrops(); initTipDrops(); }
     else if (e.key === "f" || e.key === "F") {
       if (!document.fullscreenElement) document.documentElement.requestFullscreen?.();
       else document.exitFullscreen?.();
@@ -895,6 +997,7 @@
 
   resize();
   seedDrops();
+  initTipDrops();
   draw();
   requestAnimationFrame(frame);
 })();

@@ -191,7 +191,11 @@ pub fn parse_nar_listing(data: [u8]) -> NarListing fails { nix_util.nar.BadArchi
     if magic != nix_util.nar.NAR_VERSION_MAGIC_1 {
         fail nix_util.nar.BadArchive.InvalidMagic
     }
-    parse_listing_node(data, mut pos, 0)?
+    let listing = parse_listing_node(data, mut pos, 0)?
+    if pos != data.len() {
+        fail nix_util.nar.BadArchive.TrailingBytes { remaining: data.len() - pos }
+    }
+    listing
 }
 
 /// Builds a deep `NarListing` from an in-memory `NarNode` (`listNarDeep`).

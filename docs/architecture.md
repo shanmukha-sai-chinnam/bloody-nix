@@ -88,17 +88,17 @@ bloody-nix/
 | `serialise` | `FdSink`/`FdSource`/`Buffered*`/`Tee*`/`SizedSource`/`LengthSource`/`Lambda*`/`ChainSource`/`EnsureRead`/`sourceToSink`/`sinkToSource` | Deferred (OS FDs / Boost.Coroutine2); wire framing + `FramedWriter`/`decode_framed` ported |
 | `url` | Boost.URL error text, `operator<<`, Windows drive-letter paths, warning logs | Typed `BadUrlKind`; Unix paths; pure RFC 3986 parser + `fix_git_url` + `parse_url_relative` |
 | `hash` | `BLAKE3` digest, `HashSink` streaming, `Hash::random`, `xpSettings` gating | Uses Blood `std.crypto.{md5,sha1,sha256,sha512}` (zero FFI); `BLAKE3` fails with `UnsupportedAlgo` |
-| `nar` | OS filesystem traversal (`dumpPath(fs::path)`), macOS `use-case-hack` | Pure `nix-archive-1` dump/parse/hash over `NarNode` with zero-copy parser cursor |
+| `nar` | OS filesystem traversal (`dumpPath(fs::path)`), macOS `use-case-hack` | Pure `nix-archive-1` dump/parse/hash over `NarNode` with zero-copy parser cursor and `TrailingBytes` rejection |
 | `file_content_address` | OS `SourcePath` / `FileSystemObjectSink` overloads | In-memory `NarNode` dispatch for `flat`, `nar`, and `git` |
-| `nar_listing` | `SourceAccessor` overloads | Zero-copy `parse_nar_listing` (records `file_size`/`nar_offset`), `list_nar_deep`/`shallow` |
+| `nar_listing` | `SourceAccessor` overloads | Zero-copy `parse_nar_listing` (records `file_size`/`nar_offset`, rejects `TrailingBytes`), `list_nar_deep`/`shallow` |
 | `merkle_files` | `DirectorySink` abstract class | `Mode`, `decode_mode`, `mode_octal`, `TreeEntry` |
-| `git` | OS `SourcePath` / `DirectorySink` overloads | Blob/tree dump, parse, hash, `parse_ls_remote_line` over `NarNode` |
+| `git` | OS `SourcePath` / `DirectorySink` overloads | Blob/tree dump, parse (rejects `DuplicateEntry`), hash, `convert_mode`, `parse_ls_remote_line` over `NarNode` |
 | `environment_variables` | Mutates process-global `environ` (`setEnv`/`unsetEnv`/`clearEnv`/`replaceEnv`) | Reads via `std.sys.Env` capability; mutation adapted to pure `std.sys.EnvMap` helpers (`clear_env_map`, `replace_env_map`) |
 | `terminal` | Static `cached[2]`, global `Sync<winsize>` cache, `ptsname_r`, full `widechar_width.h` | Live `should_ansi` evaluation for capability testing; direct `std.sys.Tty.winsize(fd)`; `getPtsName` deferred; compact Unicode 16 width ranges |
 | `error` / `system-error` | `BaseError` exception hierarchy, `throwClone`, `handleExceptions`, `panic`, `unreachable`, `errno`/`WinError`, by-value `tracesSeen` bug in `printSkippedTracesMaybe` | Typed `ErrorInfo`/`ErrorKind`/`SystemError` (`std.sys.IoKind`); `mut seen` actually clears duplicate set after `>5` omitted frames as documented; `_NIX_EVAL_SHOW_UNKNOWN_LOCATIONS` passed via `ErrorFormatOpts` |
 | `source_accessor` | Virtual base class, atomic `number`, `enable_shared_from_this`, `OsCanonPath` errors | Shared value types (`FileType`, `Stat`, `DirEntry`, `AccessorError`, `PathDisplay`) for concrete accessors |
 | `memory_source_accessor` | Separate `fso::VariantT`, `MemorySink` callbacks, JSON characterization glue | Reuses sorted `nix_util.nar.NarNode` directly (zero-copy `hash_path`); `create_*_strict` preserve already-exists errors; `resolve_symlinks` depth limit 1024 |
-| `nar_accessor` | `seekableGetNarBytes(path \| fd)` OS wrappers | Backing NAR byte buffer + metadata-only `NarListing` modes; overflow-guarded range reads |
+| `nar_accessor` | `seekableGetNarBytes(path \| fd)` OS wrappers | Backing NAR byte buffer + metadata-only `NarListing` modes; overflow-guarded range reads; consistent `show_path` errors |
 | `configuration` | `config-global.cc` singleton, `Args` flag bridge, FS `include` expansion, `created == 123` sentinel | `parse_config_directives` emits typed `Assign`/`Include`; `Config` supports aliases, `extra-` append, `experimental-features` first pass, `NIX_PATH` skip, `to_key_value` |
 
 ## Toolchain Notes

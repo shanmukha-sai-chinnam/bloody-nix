@@ -62,3 +62,25 @@ test "parse_nar_listing records exact file_size and nar_offset without copying c
         .Symlink { .. } => assert false
     }
 }
+
+test "nar_listing rejects trailing garbage bytes" {
+    let raw = nix_util.nar.dump_string("ok")
+    raw.push(0x99)
+    raw.push(0x99)
+    let got_trailing = try {
+        let _ = nix_util.nar_listing.parse_nar_listing(raw.view_of())?
+        false
+    } catch {
+        nix_util.nar.BadArchive.TrailingBytes { remaining } => remaining == 2
+        nix_util.nar.BadArchive.InvalidMagic => false
+        nix_util.nar.BadArchive.ExpectedTag { .. } => false
+        nix_util.nar.BadArchive.UnknownNodeType { .. } => false
+        nix_util.nar.BadArchive.ExecutableHasValue => false
+        nix_util.nar.BadArchive.InvalidFilename { .. } => false
+        nix_util.nar.BadArchive.UnsortedDirectory => false
+        nix_util.nar.BadArchive.InvalidSymlinkTarget => false
+        nix_util.nar.BadArchive.MaxDepthExceeded => false
+        nix_util.nar.BadArchive.Serialise { .. } => false
+    }
+    assert got_trailing
+}

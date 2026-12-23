@@ -30,7 +30,7 @@
 
 | Package | Ported Modules | Tests |
 |---|---|---:|
-| `nix_util` | `ansicolor`, `base16`, `base64`, `base_nix32`, `canon_path`, `checked_arithmetic`, `compression_algo`, `configuration`, `english`, `environment_variables`, `error`, `experimental_features`, `file_content_address`, `filename`, `git`, `hash`, `hilite`, `json_utils`, `memory_source_accessor`, `merkle_files`, `nar`, `nar_accessor`, `nar_listing`, `pos_table`, `position`, `serialise`, `source_accessor`, `strings`, `suggestions`, `table`, `terminal`, `url`, `xml_writer` | 103 / 103 passing |
+| `nix_util` | `ansicolor`, `base16`, `base64`, `base_nix32`, `canon_path`, `checked_arithmetic`, `compression_algo`, `configuration`, `english`, `environment_variables`, `error`, `experimental_features`, `file_content_address`, `filename`, `git`, `hash`, `hilite`, `json_utils`, `memory_source_accessor`, `merkle_files`, `nar`, `nar_accessor`, `nar_listing`, `pos_table`, `position`, `serialise`, `source_accessor`, `strings`, `suggestions`, `table`, `terminal`, `url`, `xml_writer` | 107 / 107 passing |
 
 Reference C++ commit: `NixOS/nix` `1e58ec10a440517a3ff81decac8d501f369ac3d6` (local sparse checkout at `upstream/nix`, git-ignored).
 

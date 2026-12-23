@@ -101,5 +101,5 @@ test "nar_accessor metadata-only rejects read_file and checks errors" {
     } catch {
         e => e.message()
     }
-    assert not_found.contains("does not exist")
+    assert not_found == "file '«unknown»/missing' does not exist"
 }

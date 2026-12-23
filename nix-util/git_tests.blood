@@ -46,3 +46,33 @@ test "git parse_ls_remote_line and merkle decode_mode" {
     assert nix_util.merkle_files.decode_mode(nix_util.merkle_files.raw_mode(.Executable)) == .Some(.Executable)
     assert nix_util.merkle_files.decode_mode(12345).is_none()
 }
+
+test "git rejects duplicate tree entries and converts file types" {
+    let te = nix_util.git.dump_hash_node(.SHA1, .Regular { executable: false, contents: std.bytes.of_str("x") })?
+    let dup_entries: Vec<nix_util.git.ParsedTreeEntry> = [
+        nix_util.git.ParsedTreeEntry { name: "dup.txt", entry: te.clone() },
+        nix_util.git.ParsedTreeEntry { name: "dup.txt", entry: te },
+    ]
+    let raw = nix_util.git.dump_tree(dup_entries.view_of())
+    let pos: u64 = 0
+    assert nix_util.git.parse_object_type(raw.view_of(), mut pos)? == .Tree
+    let dup_err = try {
+        let _ = nix_util.git.parse_tree_body(raw.view_of(), mut pos, .SHA1)?
+        false
+    } catch {
+        nix_util.git.GitError.DuplicateEntry { name } => name == "dup.txt"
+        nix_util.git.GitError.InvalidObjectType => false
+        nix_util.git.GitError.InvalidSize { .. } => false
+        nix_util.git.GitError.InvalidMode { .. } => false
+        nix_util.git.GitError.UnsupportedHashAlgo { .. } => false
+        nix_util.git.GitError.InvalidFilename { .. } => false
+        nix_util.git.GitError.UnexpectedEof => false
+        nix_util.git.GitError.Hash { .. } => false
+    }
+    assert dup_err
+
+    assert nix_util.git.convert_mode(.Regular) == .Some(.Regular)
+    assert nix_util.git.convert_mode(.Symlink) == .Some(.Symlink)
+    assert nix_util.git.convert_mode(.Directory) == .Some(.Directory)
+    assert nix_util.git.convert_mode(.Fifo).is_none()
+}

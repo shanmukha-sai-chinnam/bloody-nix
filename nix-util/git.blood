@@ -41,6 +41,7 @@ pub enum GitError {
     InvalidMode { raw: str }
     UnsupportedHashAlgo { algo: nix_util.hash.HashAlgorithm }
     InvalidFilename { name: str }
+    DuplicateEntry { name: str }
     UnexpectedEof
     Hash { err: nix_util.hash.BadHash }
 }
@@ -218,6 +219,11 @@ pub fn parse_tree_body(data: [u8], mut pos: u64, algo: nix_util.hash.HashAlgorit
         if nix_util.filename.why_invalid(name).is_some() {
             fail GitError.InvalidFilename { name: name }
         }
+        for existing in out {
+            if existing.name == name {
+                fail GitError.DuplicateEntry { name: name }
+            }
+        }
         if hash_size > end - pos {
             fail GitError.UnexpectedEof
         }
@@ -228,6 +234,17 @@ pub fn parse_tree_body(data: [u8], mut pos: u64, algo: nix_util.hash.HashAlgorit
         out.push(ParsedTreeEntry { name: name, entry: nix_util.merkle_files.TreeEntry { mode: mode, hash: h } })
     }
     out
+}
+
+/// Converts a `source_accessor.FileType` to a Git tree `Mode`, returning `.None`
+/// for non-Git-serialisable special files (ports `git::convertMode`).
+pub fn convert_mode(ft: nix_util.source_accessor.FileType) -> Option<nix_util.merkle_files.Mode> {
+    match ft {
+        .Symlink => .Some(.Symlink)
+        .Regular => .Some(.Regular)
+        .Directory => .Some(.Directory)
+        _ => .None
+    }
 }
 
 /// Parses a single line from `git ls-remote --symref` (`parseLsRemoteLine`).

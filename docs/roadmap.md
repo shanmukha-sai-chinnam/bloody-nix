@@ -10,7 +10,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 2 | Local check runner (`scripts/check.sh`) + GitHub Actions CI | Done |
 | Phase 3 | `hash.cc` + `archive.cc` NAR (`std.crypto`, verified vs `nix 2.35.6`) | Done (66 / 66 tests) |
 | Phase 4 | Benchmarks at scale (SHA-256 & NAR vs C++/OpenSSL) | Done |
-| Phase 5 | Remaining Medium `libutil` (content-address, NAR listing, git, merkle, env, terminal, error, source accessors, config, CLI, FS, FFI) | In progress (12 done · 103 / 103 tests) |
+| Phase 5 | Remaining Medium `libutil` (content-address, NAR listing, git, merkle, env, terminal, error, source accessors, config, CLI, FS, FFI) | In progress (12 done · 107 / 107 tests) |
 | Phase 6 | High (`processes`, `async`, platform backends, `libstore`, `libexpr`, `libcmd`) | Planned |
 
 ## Easy — Pure Logic
@@ -63,7 +63,7 @@ All Easy pure-logic files are complete (OS FD / Boost.Coroutine2 parts of `seria
 
 ### Remaining
 
-- `bnix-hash` CLI wrapper
+- `bloody-nix-hash` CLI wrapper
 - `nar-cache.cc`, `fs-sink.cc`
 - `args.cc`, `config-global.cc`
 - `file-system.cc`, `file-descriptor.cc`, `posix-source-accessor.cc`
