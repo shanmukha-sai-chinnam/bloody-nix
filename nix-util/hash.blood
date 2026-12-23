@@ -31,6 +31,7 @@ pub enum BadHash {
     UnknownFormat { name: str }
     MissingAlgo
     UnsupportedAlgo { algo: HashAlgorithm }
+    AlgoMismatch { expected: HashAlgorithm, got: HashAlgorithm }
     WrongLength { expected: u64, got: u64 }
     WrongFormat { expected: HashFormat }
     InvalidSri
@@ -297,18 +298,27 @@ pub fn parse_sri(s: str) -> Hash fails { BadHash } {
 }
 
 /// Parses any Nix hash representation (`<algo>:<base>`, `<algo>-<base64>`, or bare `<base>`).
+/// Matches upstream `parseAnyReturningFormat`: checks `:` before `-`, and rejects mismatched
+/// prefixes when `opt_algo` is `.Some(expected)`.
 pub fn parse_any_returning_format(s: str, opt_algo: Option<HashAlgorithm>) -> (Hash, HashFormat) fails { BadHash } {
     let bs: [u8] = s
+    if find_byte(bs, ':') is .Some(colon) {
+        let algo = parse_hash_algo(s[0..colon].clone())?
+        if opt_algo is .Some(expected) && algo != expected {
+            fail BadHash.AlgoMismatch { expected: expected, got: algo }
+        }
+        let rest = s[(colon + 1)..bs.len()].clone()
+        return parse_non_sri_unprefixed(rest, algo)?
+    }
     if find_byte(bs, '-') is .Some(dash) {
         let maybe_algo = s[0..dash].clone()
         if parse_hash_algo_opt(maybe_algo) is .Some(_) {
-            return (parse_sri(s)?, .SRI)
+            let h = parse_sri(s)?
+            if opt_algo is .Some(expected) && h.algo != expected {
+                fail BadHash.AlgoMismatch { expected: expected, got: h.algo }
+            }
+            return (h, .SRI)
         }
-    }
-    if find_byte(bs, ':') is .Some(colon) {
-        let algo = parse_hash_algo(s[0..colon].clone())?
-        let rest = s[(colon + 1)..bs.len()].clone()
-        return parse_non_sri_unprefixed(rest, algo)?
     }
     let .Some(algo) = opt_algo else {
         fail BadHash.MissingAlgo

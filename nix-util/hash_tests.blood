@@ -69,6 +69,7 @@ test "hash format round trips, parsing, and errors" {
         nix_util.hash.BadHash.UnknownFormat { .. } => false
         nix_util.hash.BadHash.MissingAlgo => false
         nix_util.hash.BadHash.UnsupportedAlgo { .. } => false
+        nix_util.hash.BadHash.AlgoMismatch { .. } => false
         nix_util.hash.BadHash.WrongFormat { .. } => false
         nix_util.hash.BadHash.InvalidSri => false
         nix_util.hash.BadHash.Format { .. } => false
@@ -91,4 +92,24 @@ test "hash format round trips, parsing, and errors" {
     // new_hash_allow_empty
     let z = nix_util.hash.new_hash_allow_empty("", .Some(.SHA256))?
     assert z == nix_util.hash.zero(.SHA256)
+
+    // Mismatched algorithm prefix must fail AlgoMismatch (matching upstream parseAnyReturningFormat).
+    let mismatch = try {
+        let _ = nix_util.hash.parse_any(
+            "sha256-ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=",
+            .Some(.SHA1),
+        )?
+        false
+    } catch {
+        nix_util.hash.BadHash.AlgoMismatch { expected, got } => expected == .SHA1 && got == .SHA256
+        nix_util.hash.BadHash.UnknownAlgo { .. } => false
+        nix_util.hash.BadHash.UnknownFormat { .. } => false
+        nix_util.hash.BadHash.MissingAlgo => false
+        nix_util.hash.BadHash.UnsupportedAlgo { .. } => false
+        nix_util.hash.BadHash.WrongLength { .. } => false
+        nix_util.hash.BadHash.WrongFormat { .. } => false
+        nix_util.hash.BadHash.InvalidSri => false
+        nix_util.hash.BadHash.Format { .. } => false
+    }
+    assert mismatch
 }

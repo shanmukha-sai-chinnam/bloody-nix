@@ -87,7 +87,7 @@ bloody-nix/
 | `experimental_features` | `operator<<`, `json_avoids_null` specialization | Omitted (C++-only; use `show_feature`); concise descriptions |
 | `serialise` | `FdSink`/`FdSource`/`Buffered*`/`Tee*`/`SizedSource`/`LengthSource`/`Lambda*`/`ChainSource`/`EnsureRead`/`sourceToSink`/`sinkToSource` | Deferred (OS FDs / Boost.Coroutine2); wire framing + `FramedWriter`/`decode_framed` ported |
 | `url` | Boost.URL error text, `operator<<`, Windows drive-letter paths, warning logs | Typed `BadUrlKind`; Unix paths; pure RFC 3986 parser + `fix_git_url` + `parse_url_relative` |
-| `hash` | `HashSink` streaming, `Hash::random`, `xpSettings` gating | Uses Blood `std.crypto.{md5,sha1,sha256,sha512}` + `std.hash.Blake3` (zero FFI, infallible `hash_bytes`/`hash_str`) |
+| `hash` | `HashSink` streaming, `Hash::random`, `xpSettings` gating | Uses Blood `std.crypto.{md5,sha1,sha256,sha512}` + `std.hash.Blake3` (zero FFI, infallible `hash_bytes`/`hash_str`); `parse_any_returning_format` checks `:` before `-` and rejects `AlgoMismatch` |
 | `nar` | OS filesystem traversal (`dumpPath(fs::path)`), macOS `use-case-hack` | Pure `nix-archive-1` dump/parse/hash over `NarNode` with zero-copy parser cursor and `TrailingBytes` rejection |
 | `file_content_address` | OS `SourcePath` / `FileSystemObjectSink` overloads | In-memory `NarNode` dispatch for `flat`, `nar`, and `git` |
 | `nar_listing` | `SourceAccessor` overloads | Zero-copy `parse_nar_listing` (records `file_size`/`nar_offset`, rejects `TrailingBytes`), `list_nar_deep`/`shallow` |

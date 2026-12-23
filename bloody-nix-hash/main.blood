@@ -24,6 +24,7 @@ priv fn bad_hash_msg(err: nix_util.hash.BadHash) -> str {
         .UnknownFormat { name } => "unknown hash format '${name}'"
         .MissingAlgo => "hash is missing algorithm prefix"
         .UnsupportedAlgo { .. } => "unsupported hash algorithm"
+        .AlgoMismatch { expected, got } => "hash algorithm mismatch: expected ${nix_util.hash.print_hash_algo(expected)}, got ${nix_util.hash.print_hash_algo(got)}"
         .WrongLength { expected, got } => "wrong hash length: expected ${expected}, got ${got}"
         .WrongFormat { .. } => "wrong hash format"
         .InvalidSri => "invalid SRI hash"
@@ -54,16 +55,31 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         return 0
     }
 
+    if cmd != "file" && cmd != "path" && cmd != "convert" {
+        eprintln("error: unknown subcommand '${cmd}'")
+        usage()
+        return 1
+    }
+
     let algo: nix_util.hash.HashAlgorithm = .SHA256
     let out_fmt: nix_util.hash.HashFormat = .SRI
     let from_fmt: Option<nix_util.hash.HashFormat> = .None
     let explicit_algo = false
     let pos_arg: Option<str> = .None
+    let after_dashdash = false
 
     let i: u64 = 1
     while i < args.len() {
         let a = args[i]
-        if a == "--type" || a == "--hash-algo" {
+        if after_dashdash {
+            if pos_arg is .Some(_) {
+                eprintln("error: unexpected extra argument '${a}'")
+                return 1
+            }
+            pos_arg = .Some(a.clone())
+        } else if a == "--" {
+            after_dashdash = true
+        } else if a == "--type" || a == "--hash-algo" {
             if i + 1 >= args.len() {
                 eprintln("error: missing value for ${a}")
                 return 1
@@ -115,6 +131,10 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             eprintln("error: unknown flag '${a}'")
             return 1
         } else {
+            if pos_arg is .Some(_) {
+                eprintln("error: unexpected extra argument '${a}'")
+                return 1
+            }
             pos_arg = .Some(a.clone())
         }
         i = i + 1
@@ -149,14 +169,28 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         let opt_algo: Option<nix_util.hash.HashAlgorithm> = if explicit_algo { .Some(algo) } else { .None }
         let h = match from_fmt {
             .Some(ff) => {
-                if !explicit_algo {
-                    eprintln("error: --from requires --hash-algo")
-                    return 1
-                }
-                nix_util.hash.parse_explicit_format_unprefixed(target, algo, ff) catch {
-                    err => {
-                        eprintln("error: ${bad_hash_msg(err)}")
+                if ff == .SRI {
+                    let parsed = nix_util.hash.parse_sri(target) catch {
+                        err => {
+                            eprintln("error: ${bad_hash_msg(err)}")
+                            return 1
+                        }
+                    }
+                    if explicit_algo && parsed.algo != algo {
+                        eprintln("error: ${bad_hash_msg(.AlgoMismatch { expected: algo, got: parsed.algo })}")
                         return 1
+                    }
+                    parsed
+                } else {
+                    if !explicit_algo {
+                        eprintln("error: --from requires --hash-algo")
+                        return 1
+                    }
+                    nix_util.hash.parse_explicit_format_unprefixed(target, algo, ff) catch {
+                        err => {
+                            eprintln("error: ${bad_hash_msg(err)}")
+                            return 1
+                        }
                     }
                 }
             }

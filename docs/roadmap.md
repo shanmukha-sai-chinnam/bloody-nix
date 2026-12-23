@@ -10,7 +10,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 2 | Local check runner (`scripts/check.sh`) + GitHub Actions CI | Done |
 | Phase 3 | `hash.cc` + `archive.cc` NAR (`std.crypto`, verified vs `nix 2.35.6`) | Done (66 / 66 tests) |
 | Phase 4 | Benchmarks at scale (SHA-256 & NAR vs C++/OpenSSL) | Done |
-| Phase 5 | Remaining Medium `libutil` (content-address, NAR, git, env, terminal, error, accessors, config, crypto, FS NAR, `bloody-nix-hash` CLI) | In progress (15 done · 110 / 110 tests) |
+| Phase 5 | Remaining Medium `libutil` (content-address, NAR, git, env, terminal, error, accessors, config, crypto, FS NAR, `bloody-nix-hash` CLI) | In progress (15 done · 111 / 111 tests) |
 | Phase 6 | High (`processes`, `async`, platform backends, `libstore`, `libexpr`, `libcmd`) | Planned |
 
 ## Easy — Pure Logic
