@@ -160,6 +160,28 @@ pub fn parse_string_set(raw: str) -> Vec<str> {
     out
 }
 
+priv fn insert_pair_if_absent(mut out: Vec<(str, str)>, k: str, v: str) {
+    let exists = for m in 0..out.len() {
+        let (ek, _) = out[m]
+        if ek == k {
+            break true
+        }
+    } else {
+        false
+    }
+    if !exists {
+        out.push((k.clone(), v.clone()))
+    }
+}
+
+priv fn sort_pairs_by_key(mut out: Vec<(str, str)>) {
+    out.sort_by { (a: (str, str), b: (str, str)) -> std.Ordering => {
+        let (ka, _) = a
+        let (kb, _) = b
+        ka.cmp(kb)
+    } }
+}
+
 /// Parses whitespace-separated `key=value` tokens into sorted `(key, value)` pairs
 /// (first occurrence wins on duplicate keys, matching `StringMap::emplace`).
 pub fn parse_string_map(raw: str) -> Vec<(str, str)> {
@@ -179,26 +201,12 @@ pub fn parse_string_map(raw: str) -> Vec<(str, str)> {
             .Some(pos) => {
                 let k = tok[0..pos].clone()
                 let v = tok[pos + 1..tbytes.len()].clone()
-                let exists = for m in 0..out.len() {
-                    let (ek, _) = out[m]
-                    if ek == k {
-                        break true
-                    }
-                } else {
-                    false
-                }
-                if !exists {
-                    out.push((k, v))
-                }
+                insert_pair_if_absent(mut out, k, v)
             }
             .None => {}
         }
     }
-    out.sort_by { (a: (str, str), b: (str, str)) -> std.Ordering => {
-        let (ka, _) = a
-        let (kb, _) = b
-        ka.cmp(kb)
-    } }
+    sort_pairs_by_key(mut out)
     out
 }
 
@@ -397,23 +405,9 @@ priv fn apply_setting_raw(mut entry: SettingEntry, raw: str, append: bool) fails
                 let merged = value.clone()
                 for i in 0..next.len() {
                     let (nk, nv) = next[i]
-                    let exists = for j in 0..merged.len() {
-                        let (mk, _) = merged[j]
-                        if mk == nk {
-                            break true
-                        }
-                    } else {
-                        false
-                    }
-                    if !exists {
-                        merged.push((nk.clone(), nv.clone()))
-                    }
+                    insert_pair_if_absent(mut merged, nk, nv)
                 }
-                merged.sort_by { (a: (str, str), b: (str, str)) -> std.Ordering => {
-                    let (ka, _) = a
-                    let (kb, _) = b
-                    ka.cmp(kb)
-                } }
+                sort_pairs_by_key(mut merged)
                 entry.value = .Map { value: merged }
             } else {
                 entry.value = .Map { value: next }

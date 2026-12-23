@@ -242,6 +242,12 @@ priv fn add_node(
     }
 }
 
+priv fn copy_bytes(contents: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(contents.len())
+    out.push_bytes(contents)
+    std.bytes.Bytes.into_vec(move out)
+}
+
 /// Inserts or replaces a regular file at `path`, creating parent directories as needed
 /// (ports `MemorySourceAccessor::addFile`).
 pub fn MemorySourceAccessor.add_file(
@@ -250,11 +256,7 @@ pub fn MemorySourceAccessor.add_file(
     contents: [u8],
     executable: bool,
 ) fails { nix_util.source_accessor.AccessorError } {
-    let buf = Vec.with_capacity<u8>(contents.len())
-    for i in 0..contents.len() {
-        buf.push(contents[i])
-    }
-    add_node(mut a, path, .Regular { executable: executable, contents: buf }, false)?
+    add_node(mut a, path, .Regular { executable: executable, contents: copy_bytes(contents) }, false)?
 }
 
 /// Convenience string overload for `add_file`.
@@ -294,11 +296,7 @@ pub fn MemorySourceAccessor.create_file_strict(
     contents: [u8],
     executable: bool,
 ) fails { nix_util.source_accessor.AccessorError } {
-    let buf = Vec.with_capacity<u8>(contents.len())
-    for i in 0..contents.len() {
-        buf.push(contents[i])
-    }
-    add_node(mut a, path, .Regular { executable: executable, contents: buf }, true)?
+    add_node(mut a, path, .Regular { executable: executable, contents: copy_bytes(contents) }, true)?
 }
 
 /// Strictly inserts a new symlink, failing with `.AlreadyExists` if `path` exists

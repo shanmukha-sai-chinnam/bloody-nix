@@ -34,94 +34,37 @@ pub enum ShallowNarListing {
     Directory { entry_names: Vec<str> }
 }
 
-priv fn read_u64_at(data: [u8], mut pos: u64) -> u64 fails { nix_util.nar.BadArchive } {
-    if 8 > data.len() - pos {
-        fail nix_util.nar.BadArchive.Serialise { err: .UnexpectedEof }
-    }
-    let n: u64 = 0
-    for k in 0..8 {
-        let byte = data[pos + k].to_u64()
-        let shift = (k * 8).to_u8()
-        n = n | (byte << shift)
-    }
-    pos = pos + 8
-    n
-}
-
-priv fn read_pad_at(data: [u8], mut pos: u64, len: u64) fails { nix_util.nar.BadArchive } {
-    let rem = len % 8
-    if rem == 0 {
-        return
-    }
-    let pad = 8 - rem
-    if pad > data.len() - pos {
-        fail nix_util.nar.BadArchive.Serialise { err: .UnexpectedEof }
-    }
-    let non_zero = false
-    for i in 0..pad {
-        if data[pos + i] != 0 {
-            non_zero = true
-        }
-    }
-    pos = pos + pad
-    if non_zero {
-        fail nix_util.nar.BadArchive.Serialise { err: .NonZeroPadding }
-    }
-}
-
-priv fn read_str_at(data: [u8], mut pos: u64, max: u64) -> str fails { nix_util.nar.BadArchive } {
-    let len = read_u64_at(data, mut pos)?
-    if len > max {
-        fail nix_util.nar.BadArchive.Serialise { err: .StringTooLong { len: len, max: max } }
-    }
-    if len > data.len() - pos {
-        fail nix_util.nar.BadArchive.Serialise { err: .UnexpectedEof }
-    }
-    let out = std.bytes.Bytes.with_capacity(len)
-    out.push_bytes(data[pos..(pos + len)])
-    pos = pos + len
-    read_pad_at(data, mut pos, len)?
-    out.into_str_lossy()
-}
-
-priv fn expect_tag_at(data: [u8], mut pos: u64, expected: str) fails { nix_util.nar.BadArchive } {
-    let got = read_str_at(data, mut pos, nix_util.nar.NAR_MAX_TAG)?
-    if got != expected {
-        fail nix_util.nar.BadArchive.ExpectedTag { expected: expected.clone(), got: got }
-    }
-}
-
 priv fn parse_listing_node(data: [u8], mut pos: u64, depth: u64) -> NarListing fails { nix_util.nar.BadArchive } {
     if depth >= nix_util.nar.NAR_MAX_DEPTH {
         fail nix_util.nar.BadArchive.MaxDepthExceeded
     }
-    expect_tag_at(data, mut pos, "(")?
-    expect_tag_at(data, mut pos, "type")?
-    let node_type = read_str_at(data, mut pos, nix_util.nar.NAR_MAX_TAG)?
+    nix_util.nar.expect_tag_at(data, mut pos, "(")?
+    nix_util.nar.expect_tag_at(data, mut pos, "type")?
+    let node_type = nix_util.nar.read_str_at(data, mut pos, nix_util.nar.NAR_MAX_TAG)?
 
     if node_type == "regular" {
-        let tag = read_str_at(data, mut pos, nix_util.nar.NAR_MAX_TAG)?
+        let tag = nix_util.nar.read_str_at(data, mut pos, nix_util.nar.NAR_MAX_TAG)?
         let executable = false
         if tag == "executable" {
-            let marker = read_str_at(data, mut pos, 0)?
+            let marker = nix_util.nar.read_str_at(data, mut pos, 0)?
             if marker.len() != 0 {
                 fail nix_util.nar.BadArchive.ExecutableHasValue
             }
             executable = true
-            tag = read_str_at(data, mut pos, nix_util.nar.NAR_MAX_TAG)?
+            tag = nix_util.nar.read_str_at(data, mut pos, nix_util.nar.NAR_MAX_TAG)?
         }
         if tag != "contents" {
             fail nix_util.nar.BadArchive.ExpectedTag { expected: "contents", got: tag }
         }
-        let size = read_u64_at(data, mut pos)?
+        let size = nix_util.nar.read_u64_at(data, mut pos)?
         if size > data.len() - pos {
             fail nix_util.nar.BadArchive.Serialise { err: .UnexpectedEof }
         }
         let offset = pos
         // Skip file contents without copying or allocating.
         pos = pos + size
-        read_pad_at(data, mut pos, size)?
-        expect_tag_at(data, mut pos, ")")?
+        nix_util.nar.read_pad_at(data, mut pos, size)?
+        nix_util.nar.expect_tag_at(data, mut pos, ")")?
         return .Regular {
             executable: executable,
             contents: NarListingRegularFile {
@@ -136,16 +79,16 @@ priv fn parse_listing_node(data: [u8], mut pos: u64, depth: u64) -> NarListing f
         let has_prev = false
         let prev_name = ""
         while true {
-            let tag = read_str_at(data, mut pos, nix_util.nar.NAR_MAX_TAG)?
+            let tag = nix_util.nar.read_str_at(data, mut pos, nix_util.nar.NAR_MAX_TAG)?
             if tag == ")" {
                 break
             }
             if tag != "entry" {
                 fail nix_util.nar.BadArchive.ExpectedTag { expected: "entry", got: tag }
             }
-            expect_tag_at(data, mut pos, "(")?
-            expect_tag_at(data, mut pos, "name")?
-            let name = read_str_at(data, mut pos, nix_util.nar.NAR_MAX_NAME)?
+            nix_util.nar.expect_tag_at(data, mut pos, "(")?
+            nix_util.nar.expect_tag_at(data, mut pos, "name")?
+            let name = nix_util.nar.read_str_at(data, mut pos, nix_util.nar.NAR_MAX_NAME)?
             if nix_util.filename.why_invalid(name).is_some() {
                 fail nix_util.nar.BadArchive.InvalidFilename { name: name }
             }
@@ -154,27 +97,19 @@ priv fn parse_listing_node(data: [u8], mut pos: u64, depth: u64) -> NarListing f
             }
             prev_name = name.clone()
             has_prev = true
-            expect_tag_at(data, mut pos, "node")?
+            nix_util.nar.expect_tag_at(data, mut pos, "node")?
             let child = parse_listing_node(data, mut pos, depth + 1)?
-            expect_tag_at(data, mut pos, ")")?
+            nix_util.nar.expect_tag_at(data, mut pos, ")")?
             entries.push(NarListingEntry { name: name, node: child })
         }
         return .Directory { entries: entries }
     }
 
     if node_type == "symlink" {
-        expect_tag_at(data, mut pos, "target")?
-        let target = read_str_at(data, mut pos, nix_util.nar.NAR_MAX_TARGET)?
-        let tb: [u8] = target
-        if tb.len() == 0 {
-            fail nix_util.nar.BadArchive.InvalidSymlinkTarget
-        }
-        for i in 0..tb.len() {
-            if tb[i] == 0 {
-                fail nix_util.nar.BadArchive.InvalidSymlinkTarget
-            }
-        }
-        expect_tag_at(data, mut pos, ")")?
+        nix_util.nar.expect_tag_at(data, mut pos, "target")?
+        let target = nix_util.nar.read_str_at(data, mut pos, nix_util.nar.NAR_MAX_TARGET)?
+        nix_util.nar.validate_symlink_target(target)?
+        nix_util.nar.expect_tag_at(data, mut pos, ")")?
         return .Symlink { target: target }
     }
 
@@ -185,7 +120,7 @@ priv fn parse_listing_node(data: [u8], mut pos: u64, depth: u64) -> NarListing f
 /// `nar_offset` for each regular file without allocating or copying file contents.
 pub fn parse_nar_listing(data: [u8]) -> NarListing fails { nix_util.nar.BadArchive } {
     let pos: u64 = 0
-    let magic = read_str_at(data, mut pos, nix_util.nar.NAR_VERSION_MAGIC_1.len()) catch {
+    let magic = nix_util.nar.read_str_at(data, mut pos, nix_util.nar.NAR_VERSION_MAGIC_1.len()) catch {
         _ => { fail nix_util.nar.BadArchive.InvalidMagic }
     }
     if magic != nix_util.nar.NAR_VERSION_MAGIC_1 {

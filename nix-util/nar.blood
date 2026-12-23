@@ -41,7 +41,8 @@ pub enum NarNode {
     Directory { entries: Vec<NarEntry> }
 }
 
-priv fn read_u64_at(data: [u8], mut pos: u64) -> u64 fails { BadArchive } {
+/// Reads a little-endian `u64` at `pos` from a zero-copy NAR slice.
+pub fn read_u64_at(data: [u8], mut pos: u64) -> u64 fails { BadArchive } {
     if 8 > data.len() - pos {
         fail BadArchive.Serialise { err: .UnexpectedEof }
     }
@@ -55,7 +56,8 @@ priv fn read_u64_at(data: [u8], mut pos: u64) -> u64 fails { BadArchive } {
     n
 }
 
-priv fn read_pad_at(data: [u8], mut pos: u64, len: u64) fails { BadArchive } {
+/// Validates and advances past zero-padding aligning `len` up to an 8-byte boundary.
+pub fn read_pad_at(data: [u8], mut pos: u64, len: u64) fails { BadArchive } {
     let rem = len % 8
     if rem == 0 {
         return
@@ -76,22 +78,8 @@ priv fn read_pad_at(data: [u8], mut pos: u64, len: u64) fails { BadArchive } {
     }
 }
 
-priv fn read_str_at(data: [u8], mut pos: u64, max: u64) -> str fails { BadArchive } {
-    let len = read_u64_at(data, mut pos)?
-    if len > max {
-        fail BadArchive.Serialise { err: .StringTooLong { len: len, max: max } }
-    }
-    if len > data.len() - pos {
-        fail BadArchive.Serialise { err: .UnexpectedEof }
-    }
-    let out = std.bytes.Bytes.with_capacity(len)
-    out.push_bytes(data[pos..(pos + len)])
-    pos = pos + len
-    read_pad_at(data, mut pos, len)?
-    out.into_str_lossy()
-}
-
-priv fn read_bytes_at(data: [u8], mut pos: u64, max: u64) -> Vec<u8> fails { BadArchive } {
+/// Reads a length-prefixed, 8-byte-padded byte payload at `pos` (bulk copy).
+pub fn read_bytes_at(data: [u8], mut pos: u64, max: u64) -> Vec<u8> fails { BadArchive } {
     let len = read_u64_at(data, mut pos)?
     if len > max {
         fail BadArchive.Serialise { err: .StringTooLong { len: len, max: max } }
@@ -106,10 +94,32 @@ priv fn read_bytes_at(data: [u8], mut pos: u64, max: u64) -> Vec<u8> fails { Bad
     std.bytes.Bytes.into_vec(move out)
 }
 
-priv fn expect_tag_at(data: [u8], mut pos: u64, expected: str) fails { BadArchive } {
+/// Reads a length-prefixed, 8-byte-padded string at `pos` (lossy UTF-8).
+pub fn read_str_at(data: [u8], mut pos: u64, max: u64) -> str fails { BadArchive } {
+    let raw = read_bytes_at(data, mut pos, max)?
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    out.push_bytes(raw.view_of())
+    out.into_str_lossy()
+}
+
+/// Reads a NAR tag string and verifies it matches `expected`.
+pub fn expect_tag_at(data: [u8], mut pos: u64, expected: str) fails { BadArchive } {
     let got = read_str_at(data, mut pos, NAR_MAX_TAG)?
     if got != expected {
         fail BadArchive.ExpectedTag { expected: expected.clone(), got: got }
+    }
+}
+
+/// Rejects empty symlink targets or targets containing NUL bytes.
+pub fn validate_symlink_target(target: str) fails { BadArchive } {
+    let tb: [u8] = target
+    if tb.len() == 0 {
+        fail BadArchive.InvalidSymlinkTarget
+    }
+    for i in 0..tb.len() {
+        if tb[i] == 0 {
+            fail BadArchive.InvalidSymlinkTarget
+        }
     }
 }
 
@@ -261,15 +271,7 @@ priv fn parse_node_at(data: [u8], mut pos: u64, depth: u64) -> NarNode fails { B
     if node_type == "symlink" {
         expect_tag_at(data, mut pos, "target")?
         let target = read_str_at(data, mut pos, NAR_MAX_TARGET)?
-        let tb: [u8] = target
-        if tb.len() == 0 {
-            fail BadArchive.InvalidSymlinkTarget
-        }
-        for i in 0..tb.len() {
-            if tb[i] == 0 {
-                fail BadArchive.InvalidSymlinkTarget
-            }
-        }
+        validate_symlink_target(target)?
         expect_tag_at(data, mut pos, ")")?
         return .Symlink { target: target }
     }

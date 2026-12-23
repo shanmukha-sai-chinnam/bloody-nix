@@ -197,11 +197,9 @@ pub fn NarAccessor.read_file(
                 msg.push_u64(raw.len())
                 fail .Other { msg: msg.into_str_lossy() }
             }
-            let out = Vec.with_capacity<u8>(length)
-            for i in 0..length {
-                out.push(raw[offset + i])
-            }
-            out
+            let out = std.bytes.Bytes.with_capacity(length)
+            out.push_bytes(raw[offset..(offset + length)])
+            std.bytes.Bytes.into_vec(move out)
         }
         _ => fail .NotARegularFile { path: a.show_path(path) }
     }
