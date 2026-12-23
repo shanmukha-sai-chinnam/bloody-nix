@@ -492,7 +492,7 @@ pub fn MemorySourceAccessor.hash_path(
     a: MemorySourceAccessor,
     path: nix_util.canon_path.CanonPath,
     algo: nix_util.hash.HashAlgorithm,
-) -> nix_util.hash.Hash fails { nix_util.source_accessor.AccessorError, nix_util.hash.BadHash, nix_util.nar.BadArchive } {
+) -> nix_util.hash.Hash fails { nix_util.source_accessor.AccessorError, nix_util.nar.BadArchive } {
     let node = a.get_nar_node(path)?
     nix_util.nar.hash_nar_node(node, algo)?.hash
 }

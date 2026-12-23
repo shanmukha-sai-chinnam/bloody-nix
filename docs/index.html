@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#070407">
 <meta name="description" content="bloody-nix — Nix, rewritten in Blood. An incremental, memory-safe port of NixOS/nix with parity tests.">
 <meta property="og:title" content="bloody-nix — Nix in Blood">
-<meta property="og:description" content="An incremental, memory-safe port of NixOS/nix to Blood. 33 modules, 107/107 tests passing, up to 4.93x faster SHA-256 than OpenSSL on small digests.">
+<meta property="og:description" content="An incremental, memory-safe port of NixOS/nix to Blood. 35 modules, 110/110 tests passing, pure-Blood bloody-nix-hash CLI (13/13 vs nix 2.35.6), BLAKE3 &amp; Ed25519.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://shanmukha-sai-chinnam.github.io/bloody-nix/">
 <meta name="twitter:card" content="summary">
@@ -474,18 +474,18 @@
 <aside id="drawer" aria-label="Porting progress and benchmarks">
   <h2><span>Port Telemetry</span><span style="color:#ff4f64">● LIVE</span></h2>
   <div class="metric-grid">
-    <div class="metric"><strong>33</strong><span>Modules Ported</span></div>
-    <div class="metric"><strong>107/107</strong><span>Tests Passing</span></div>
+    <div class="metric"><strong>35</strong><span>Modules Ported</span></div>
+    <div class="metric"><strong>110/110</strong><span>Tests Passing</span></div>
     <div class="metric"><strong>4.93×</strong><span>SHA-256 32B vs SSL</span></div>
-    <div class="metric"><strong>0</strong><span>Lint Findings</span></div>
+    <div class="metric"><strong>339 KB</strong><span>Hash CLI (0 FFI)</span></div>
   </div>
   <div class="phase-row">
     <div class="bar-head"><span>Phase 1–4 · Core, CI, Hash/NAR, Bench</span><span>100%</span></div>
     <div class="bar"><i style="width:100%"></i></div>
   </div>
   <div class="phase-row">
-    <div class="bar-head"><span>Phase 5 · Medium libutil (12 done)</span><span>~60%</span></div>
-    <div class="bar"><i style="width:60%"></i></div>
+    <div class="bar-head"><span>Phase 5 · Medium libutil + CLI (15 done)</span><span>~75%</span></div>
+    <div class="bar"><i style="width:75%"></i></div>
   </div>
   <div class="phase-row">
     <div class="bar-head"><span>Phase 6 · Async, Store, Expr, CLI</span><span>Planned</span></div>
@@ -527,10 +527,10 @@
   <p class="tagline"><span class="drop-emoji" aria-hidden="true">🩸</span> Nix, rewritten in Blood — incremental, memory-safe port of NixOS/nix</p>
 
   <div class="stats">
-    <span class="badge"><b>33</b> modules</span>
-    <span class="badge"><b>107 / 107</b> tests passing</span>
-    <span class="badge"><b>4.93×</b> SHA-256 32B vs SSL</span>
-    <span class="badge">Blood <b>0.0.19</b></span>
+    <span class="badge"><b>35</b> modules</span>
+    <span class="badge"><b>110 / 110</b> tests passing</span>
+    <span class="badge"><b>BLAKE3</b> + Ed25519</span>
+    <span class="badge"><b>339 KB</b> CLI (0 FFI)</span>
   </div>
 
   <div class="cta-row">

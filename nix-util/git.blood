@@ -144,18 +144,14 @@ pub fn dump_hash_node(algo: nix_util.hash.HashAlgorithm, node: nix_util.nar.NarN
     match node {
         .Regular { executable, contents } => {
             let blob = dump_blob_bytes(contents.view_of())
-            let h = nix_util.hash.hash_bytes(algo, blob.view_of()) catch {
-                err => { fail GitError.Hash { err: err } }
-            }
+            let h = nix_util.hash.hash_bytes(algo, blob.view_of())
             let mode: nix_util.merkle_files.Mode = if executable { .Executable } else { .Regular }
             nix_util.merkle_files.TreeEntry { mode: mode, hash: h }
         }
         .Symlink { target } => {
             let tb: [u8] = target
             let blob = dump_blob_bytes(tb)
-            let h = nix_util.hash.hash_bytes(algo, blob.view_of()) catch {
-                err => { fail GitError.Hash { err: err } }
-            }
+            let h = nix_util.hash.hash_bytes(algo, blob.view_of())
             nix_util.merkle_files.TreeEntry { mode: .Symlink, hash: h }
         }
         .Directory { entries } => {
@@ -165,9 +161,7 @@ pub fn dump_hash_node(algo: nix_util.hash.HashAlgorithm, node: nix_util.nar.NarN
                 tree_entries.push(ParsedTreeEntry { name: e.name.clone(), entry: te })
             }
             let tree_raw = dump_tree(tree_entries.view_of())
-            let h = nix_util.hash.hash_bytes(algo, tree_raw.view_of()) catch {
-                err => { fail GitError.Hash { err: err } }
-            }
+            let h = nix_util.hash.hash_bytes(algo, tree_raw.view_of())
             nix_util.merkle_files.TreeEntry { mode: .Directory, hash: h }
         }
     }

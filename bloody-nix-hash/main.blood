@@ -1,0 +1,184 @@
+namespace bloody_nix_hash
+
+// CLI tool reproducing `nix hash file`, `nix hash path`, and `nix hash convert`
+// using `nix_util` (pure Blood, zero C FFI).
+
+priv fn println(s: str) -> bool needs { std.sys.Stdio } {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str(s)
+    buf.push_byte('\n')
+    try {
+        std.sys.Stdio.write_out(buf.view_of())?
+        true
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("error: failed to write output")
+            false
+        }
+    }
+}
+
+priv fn bad_hash_msg(err: nix_util.hash.BadHash) -> str {
+    match err {
+        .UnknownAlgo { name } => "unknown hash algorithm '${name}'"
+        .UnknownFormat { name } => "unknown hash format '${name}'"
+        .MissingAlgo => "hash is missing algorithm prefix"
+        .UnsupportedAlgo { .. } => "unsupported hash algorithm"
+        .WrongLength { expected, got } => "wrong hash length: expected ${expected}, got ${got}"
+        .WrongFormat { .. } => "wrong hash format"
+        .InvalidSri => "invalid SRI hash"
+        .Format { .. } => "invalid hash encoding"
+    }
+}
+
+priv fn eprintln(s: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(s)
+}
+
+priv fn usage() needs { std.sys.Stdio } {
+    eprintln("usage:")
+    eprintln("  bloody-nix-hash file [--type md5|sha1|sha256|sha512|blake3] [--base16|--nix32|--base32|--base64|--sri] <path>")
+    eprintln("  bloody-nix-hash path [--type md5|sha1|sha256|sha512|blake3] [--base16|--nix32|--base32|--base64|--sri] <path>")
+    eprintln("  bloody-nix-hash convert [--hash-algo md5|sha1|sha256|sha512|blake3] [--from base16|nix32|base64|sri] --to base16|nix32|base64|sri <hash>")
+}
+
+priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() < 1 {
+        usage()
+        return 1
+    }
+    let cmd = args[0]
+    if cmd == "--help" || cmd == "-h" || cmd == "help" {
+        usage()
+        return 0
+    }
+
+    let algo: nix_util.hash.HashAlgorithm = .SHA256
+    let out_fmt: nix_util.hash.HashFormat = .SRI
+    let from_fmt: Option<nix_util.hash.HashFormat> = .None
+    let explicit_algo = false
+    let pos_arg: Option<str> = .None
+
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        if a == "--type" || a == "--hash-algo" {
+            if i + 1 >= args.len() {
+                eprintln("error: missing value for ${a}")
+                return 1
+            }
+            i = i + 1
+            let parsed = nix_util.hash.parse_hash_algo(args[i]) catch {
+                err => {
+                    eprintln("error: ${bad_hash_msg(err)}")
+                    return 1
+                }
+            }
+            algo = parsed
+            explicit_algo = true
+        } else if a == "--base16" {
+            out_fmt = .Base16
+        } else if a == "--base32" || a == "--nix32" {
+            out_fmt = .Nix32
+        } else if a == "--base64" {
+            out_fmt = .Base64
+        } else if a == "--sri" {
+            out_fmt = .SRI
+        } else if a == "--to" {
+            if i + 1 >= args.len() {
+                eprintln("error: missing value for --to")
+                return 1
+            }
+            i = i + 1
+            let parsed = nix_util.hash.parse_hash_format(args[i]) catch {
+                err => {
+                    eprintln("error: ${bad_hash_msg(err)}")
+                    return 1
+                }
+            }
+            out_fmt = parsed
+        } else if a == "--from" {
+            if i + 1 >= args.len() {
+                eprintln("error: missing value for --from")
+                return 1
+            }
+            i = i + 1
+            let parsed = nix_util.hash.parse_hash_format(args[i]) catch {
+                err => {
+                    eprintln("error: ${bad_hash_msg(err)}")
+                    return 1
+                }
+            }
+            from_fmt = .Some(parsed)
+        } else if a.starts_with("-") {
+            eprintln("error: unknown flag '${a}'")
+            return 1
+        } else {
+            pos_arg = .Some(a.clone())
+        }
+        i = i + 1
+    }
+
+    let .Some(target) = pos_arg else {
+        usage()
+        return 1
+    }
+
+    if cmd == "file" {
+        let h = nix_util.fs_nar.hash_fs_file(target, algo) catch {
+            err => {
+                eprintln("error: ${err.message()}")
+                return 1
+            }
+        }
+        return if println(h.to_str(out_fmt, out_fmt == .SRI)) { 0 } else { 1 }
+    }
+
+    if cmd == "path" {
+        let h = nix_util.fs_nar.hash_fs_path(target, algo) catch {
+            err => {
+                eprintln("error: ${err.message()}")
+                return 1
+            }
+        }
+        return if println(h.to_str(out_fmt, out_fmt == .SRI)) { 0 } else { 1 }
+    }
+
+    if cmd == "convert" {
+        let opt_algo: Option<nix_util.hash.HashAlgorithm> = if explicit_algo { .Some(algo) } else { .None }
+        let h = match from_fmt {
+            .Some(ff) => {
+                if !explicit_algo {
+                    eprintln("error: --from requires --hash-algo")
+                    return 1
+                }
+                nix_util.hash.parse_explicit_format_unprefixed(target, algo, ff) catch {
+                    err => {
+                        eprintln("error: ${bad_hash_msg(err)}")
+                        return 1
+                    }
+                }
+            }
+            .None => {
+                nix_util.hash.parse_any(target, opt_algo) catch {
+                    err => {
+                        eprintln("error: ${bad_hash_msg(err)}")
+                        return 1
+                    }
+                }
+            }
+        }
+        return if println(h.to_str(out_fmt, out_fmt == .SRI)) { 0 } else { 1 }
+    }
+
+    eprintln("error: unknown subcommand '${cmd}'")
+    usage()
+    1
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+        run()
+    }
+}

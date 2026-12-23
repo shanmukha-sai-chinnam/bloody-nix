@@ -1,0 +1,102 @@
+namespace nix_util.fs_nar
+
+// OS filesystem traversal into `nix_util.nar.NarNode` (completes `dumpPath`
+// from `src/libutil/archive.cc` using Blood's `std.sys.Fs` capability service).
+
+/// Errors raised when reading an OS path into a `NarNode`.
+@derive(Eq, Show)
+pub enum FsNarError {
+    Io { err: std.sys.IoError }
+    UnsupportedFileType { path: str }
+    Archive { err: nix_util.nar.BadArchive }
+}
+
+/// Formats a human-readable diagnostic message.
+pub fn FsNarError.message(err: FsNarError) -> str {
+    match err {
+        .Io { err: io_err } => "I/O error on '${io_err.path}'"
+        .UnsupportedFileType { path } => "unsupported file type at '${path}' (expected regular file, directory, or symlink)"
+        .Archive { .. } => "invalid archive node"
+    }
+}
+
+priv fn join_path(dir: str, name: str) -> str {
+    if dir == "/" {
+        "/${name}"
+    } else if dir.ends_with("/") {
+        "${dir}${name}"
+    } else {
+        "${dir}/${name}"
+    }
+}
+
+/// Recursively reads an OS path (without following symlinks) into a sorted `NarNode`.
+pub fn load_nar_node(path: str) -> nix_util.nar.NarNode needs { std.sys.Fs } fails { FsNarError } {
+    let st = std.sys.Fs.lstat(path) catch {
+        err => { fail .Io { err: err } }
+    }
+    match st.kind {
+        .File => {
+            let contents = std.sys.Fs.read(path) catch {
+                err => { fail .Io { err: err } }
+            }
+            // POSIX execute bits (owner/group/other): 0o111 == 73
+            let executable = (st.mode & 73u16) != 0u16
+            .Regular { executable: executable, contents: contents }
+        }
+        .Symlink => {
+            let target = std.sys.Fs.read_link(path) catch {
+                err => { fail .Io { err: err } }
+            }
+            let _ = nix_util.nar.validate_symlink_target(target) catch {
+                err => { fail .Archive { err: err } }
+            }
+            .Symlink { target: target }
+        }
+        .Dir => {
+            let listed = std.sys.Fs.list(path) catch {
+                err => { fail .Io { err: err } }
+            }
+            listed.sort_by { (a: std.sys.DirEntry, b: std.sys.DirEntry) -> std.Ordering => a.name.cmp(b.name) }
+            let entries = Vec.with_capacity<nix_util.nar.NarEntry>(listed.len())
+            for i in 0..listed.len() {
+                let name = listed[i].name
+                let child_path = join_path(path, name)
+                let child = load_nar_node(child_path)?
+                entries.push(nix_util.nar.NarEntry { name: name.clone(), node: child })
+            }
+            .Directory { entries: entries }
+        }
+        .Other => {
+            fail .UnsupportedFileType { path: path.clone() }
+        }
+    }
+}
+
+/// Dumps an OS path directly to `nix-archive-1` bytes.
+pub fn dump_fs_path(path: str) -> Vec<u8> needs { std.sys.Fs } fails { FsNarError } {
+    let node = load_nar_node(path)?
+    nix_util.nar.dump_node_archive(node) catch {
+        err => { fail .Archive { err: err } }
+    }
+}
+
+/// Computes the NAR hash of an OS path using `algo` (`nix hash path`).
+pub fn hash_fs_path(
+    path: str,
+    algo: nix_util.hash.HashAlgorithm,
+) -> nix_util.hash.Hash needs { std.sys.Fs } fails { FsNarError } {
+    let raw = dump_fs_path(path)?
+    nix_util.hash.hash_bytes(algo, raw.view_of())
+}
+
+/// Computes the flat file hash of an OS regular file using `algo` (`nix hash file`).
+pub fn hash_fs_file(
+    path: str,
+    algo: nix_util.hash.HashAlgorithm,
+) -> nix_util.hash.Hash needs { std.sys.Fs } fails { FsNarError } {
+    let data = std.sys.Fs.read(path) catch {
+        err => { fail .Io { err: err } }
+    }
+    nix_util.hash.hash_bytes(algo, data.view_of())
+}

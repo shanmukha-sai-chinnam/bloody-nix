@@ -8,7 +8,7 @@ priv fn bytes_of(s: str) -> Vec<u8> {
 
 test "nar matches nix 2.35.6 hash path for regular file" {
     let nar_bytes = nix_util.nar.dump_string("abc")
-    let h = nix_util.hash.hash_bytes(.SHA256, nar_bytes.view_of())?
+    let h = nix_util.hash.hash_bytes(.SHA256, nar_bytes.view_of())
     assert h.to_str(.SRI, true) == "sha256-EacbR1TYEvSuogFhxTO9qhEqxchTAT5l06qWQLVzUjA="
 
     let parsed = nix_util.nar.parse_dump(nar_bytes.view_of())?

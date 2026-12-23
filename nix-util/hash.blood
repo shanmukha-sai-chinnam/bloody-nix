@@ -2,9 +2,8 @@ namespace nix_util.hash
 
 // Port of `nix::Hash`, `HashAlgorithm`, `HashFormat`, `hashString`, `compressHash`,
 // and hash parsing/formatting from `src/libutil/hash.cc` and `include/nix/util/hash.hh`.
-// Uses Blood's built-in `std.crypto.{md5,sha1,sha256,sha512}` (pure Blood, zero FFI).
-// Deferred/omitted: `BLAKE3` digest computation (not in `std.crypto` yet), `HashSink`
-// streaming wrapper, `Hash::random`, and `ExperimentalFeatureSettings` gating.
+// Uses Blood's built-in `std.crypto.{md5,sha1,sha256,sha512}` and `std.hash.Blake3` (pure Blood, zero FFI).
+// Deferred/omitted: `HashSink` streaming wrapper, `Hash::random`, and `ExperimentalFeatureSettings` gating.
 
 /// Supported Nix hash algorithms.
 @derive(Copy, Eq, std.Hash, Show)
@@ -137,9 +136,8 @@ priv fn vec_from_bytes(bs: [u8]) -> Vec<u8> {
     out
 }
 
-/// Computes the hash of `data` using `algo`.
-/// `BLAKE3` returns `BadHash.UnsupportedAlgo` until implemented.
-pub fn hash_bytes(algo: HashAlgorithm, data: [u8]) -> Hash fails { BadHash } {
+/// Computes the hash of `data` using `algo` (MD5, SHA1, SHA256, SHA512, BLAKE3).
+pub fn hash_bytes(algo: HashAlgorithm, data: [u8]) -> Hash {
     let digest: Vec<u8> = match algo {
         .MD5 => {
             let d = std.crypto.md5(data)
@@ -158,16 +156,23 @@ pub fn hash_bytes(algo: HashAlgorithm, data: [u8]) -> Hash fails { BadHash } {
             vec_from_bytes(d)
         }
         .BLAKE3 => {
-            fail BadHash.UnsupportedAlgo { algo: .BLAKE3 }
+            let h = std.hash.Blake3.new()
+            h.update(data)
+            let d = h.finish()
+            let out = Vec.with_capacity<u8>(32)
+            for i in 0..32 {
+                out.push(d[i])
+            }
+            out
         }
     }
     Hash { algo: algo, bytes: digest }
 }
 
 /// Computes the hash of a UTF-8 string `s` using `algo`.
-pub fn hash_str(algo: HashAlgorithm, s: str) -> Hash fails { BadHash } {
+pub fn hash_str(algo: HashAlgorithm, s: str) -> Hash {
     let bs: [u8] = s
-    hash_bytes(algo, bs)?
+    hash_bytes(algo, bs)
 }
 
 /// Formats `h` in `fmt`, optionally prefixing with `<algo>:` (always `<algo>-` for `SRI`).

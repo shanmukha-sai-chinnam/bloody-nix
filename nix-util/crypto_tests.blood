@@ -1,0 +1,87 @@
+namespace nix_util.crypto
+
+// Tests for Ed25519 key generation, signing, verification, Nix named key format,
+// and seed/public-key mismatch protection (arXiv:2308.15009).
+
+test "ed25519 deterministic sign/verify and raw secret key round-trip" {
+    let seed: [u8; 32] = [0x11; 32]
+    let sk = secret_key_from_seed(seed)
+    let raw_sk = sk.raw_bytes()
+    assert raw_sk.len() == 64
+
+    let sk2 = secret_key_make(raw_sk.view_of())?
+    assert sk2 == sk
+
+    let pk = sk.public_key()
+    assert pk.raw_bytes().len() == 32
+    let pk2 = public_key_make(pk.raw_bytes().view_of())?
+    assert pk2 == pk
+
+    let msg: [u8] = "nix-store-path-fingerprint"
+    let sig = sk.sign_detached(msg)
+    assert pk.verify_detached(msg, sig)?
+
+    // Tampered message must fail verification.
+    let bad_msg: [u8] = "nix-store-path-tampered!"
+    assert !(pk.verify_detached(bad_msg, sig)?)
+
+    // Base64 & named binary-cache format round-trip.
+    let named_pk = format_named_public_key("cache.nixos.org-1", pk)
+    let (pk_name, pk_bytes) = parse_named_base64(named_pk)?
+    assert pk_name == "cache.nixos.org-1"
+    assert public_key_make(pk_bytes.view_of())? == pk
+
+    let named_sig = format_named_signature("cache.nixos.org-1", sig)
+    let (sig_name, sig_bytes) = parse_named_base64(named_sig)?
+    assert sig_name == "cache.nixos.org-1"
+    let decoded_sig = signature_from_ed25519(sig_bytes.view_of())
+    assert pk.verify_detached(msg, decoded_sig)?
+}
+
+test "ed25519 rejects mismatched seed/public-key pair and bad lengths" {
+    let seed: [u8; 32] = [0x22; 32]
+    let sk = secret_key_from_seed(seed)
+    let raw = sk.raw_bytes()
+    // Flip one bit in the embedded public key half.
+    raw[40] = raw[40] ^ 0x01
+
+    let mismatch = try {
+        let _ = secret_key_make(raw.view_of())?
+        false
+    } catch {
+        CryptoError.MismatchedKeyPair => true
+        CryptoError.InvalidPublicKey => false
+        CryptoError.InvalidSecretKey => false
+        CryptoError.InvalidSignature => false
+        CryptoError.InvalidNamedFormat { .. } => false
+        CryptoError.Base64 { .. } => false
+        CryptoError.KeygenFailed { .. } => false
+    }
+    assert mismatch
+
+    let pk = sk.public_key()
+    let short_sig = signature_from_ed25519([1, 2, 3])
+    let msg: [u8] = "hello"
+    let bad_sig = try {
+        let _ = pk.verify_detached(msg, short_sig)?
+        false
+    } catch {
+        CryptoError.InvalidSignature => true
+        CryptoError.InvalidPublicKey => false
+        CryptoError.InvalidSecretKey => false
+        CryptoError.MismatchedKeyPair => false
+        CryptoError.InvalidNamedFormat { .. } => false
+        CryptoError.Base64 { .. } => false
+        CryptoError.KeygenFailed { .. } => false
+    }
+    assert bad_sig
+}
+
+test "ed25519 keygen produces valid signing pair" {
+    provide { std.sys.Random.Live } {
+        let sk = secret_key_generate()?
+        let msg: [u8] = "bloody-nix"
+        let sig = sk.sign_detached(msg)
+        assert sk.public_key().verify_detached(msg, sig)?
+    }
+}

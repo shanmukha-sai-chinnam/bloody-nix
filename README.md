@@ -25,12 +25,13 @@
 | Phase 2 | Local check script + GitHub Actions CI | Complete · CI passing |
 | Phase 3 | Hashing + NAR serialization (`hash`, `nar` via `std.crypto`) | Complete · 66 / 66 tests (verified vs `nix 2.35.6`) |
 | Phase 4 | Benchmarks at scale (SHA-256 & NAR vs C++/OpenSSL) | Complete · see [benchmarks](docs/benchmarks.md) |
-| Phase 5 | Remaining Medium `libutil` (content-address, NAR listing, git, merkle, env, terminal, error, source accessors, config, CLI, FS, FFI) | In progress · 12 ported |
+| Phase 5 | Remaining Medium `libutil` (content-address, NAR, git, env, terminal, error, accessors, config, crypto, FS NAR, `bloody-nix-hash` CLI) | In progress · 15 ported |
 | Phase 6 | High (`processes`, `async`, platforms, `libstore`, `libexpr`, `libcmd`) | Planned |
 
 | Package | Ported Modules | Tests |
 |---|---|---:|
-| `nix_util` | `ansicolor`, `base16`, `base64`, `base_nix32`, `canon_path`, `checked_arithmetic`, `compression_algo`, `configuration`, `english`, `environment_variables`, `error`, `experimental_features`, `file_content_address`, `filename`, `git`, `hash`, `hilite`, `json_utils`, `memory_source_accessor`, `merkle_files`, `nar`, `nar_accessor`, `nar_listing`, `pos_table`, `position`, `serialise`, `source_accessor`, `strings`, `suggestions`, `table`, `terminal`, `url`, `xml_writer` | 107 / 107 passing |
+| `nix_util` | `ansicolor`, `base16`, `base64`, `base_nix32`, `canon_path`, `checked_arithmetic`, `compression_algo`, `configuration`, `crypto`, `english`, `environment_variables`, `error`, `experimental_features`, `file_content_address`, `filename`, `fs_nar`, `git`, `hash` *(incl. BLAKE3)*, `hilite`, `json_utils`, `memory_source_accessor`, `merkle_files`, `nar`, `nar_accessor`, `nar_listing`, `pos_table`, `position`, `serialise`, `source_accessor`, `strings`, `suggestions`, `table`, `terminal`, `url`, `xml_writer` | 110 / 110 passing |
+| `bloody_nix_hash` | Standalone CLI (`file`, `path`, `convert`; 339 KB release binary, zero FFI) | 13 / 13 vs `nix 2.35.6` |
 
 Reference C++ commit: `NixOS/nix` `1e58ec10a440517a3ff81decac8d501f369ac3d6` (local sparse checkout at `upstream/nix`, git-ignored).
 
@@ -38,6 +39,8 @@ Reference C++ commit: `NixOS/nix` `1e58ec10a440517a3ff81decac8d501f369ac3d6` (lo
 
 ```sh
 ./scripts/check.sh
+blood build bloody_nix_hash.main --release -o bloody-nix-hash
+./bloody-nix-hash path --type blake3 --sri ./nix-util
 ```
 
 Runs `blood check`, `blood lint`, `BLOOD_TEST_VM=1 blood test --release` (VM lane for pure tests, native for host tests), and `blood test --engine native --release`.

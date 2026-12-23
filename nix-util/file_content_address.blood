@@ -91,9 +91,7 @@ pub fn dump_node(node: nix_util.nar.NarNode, method: FileSerialisationMethod) ->
 /// Hashes an in-memory `NarNode` using `method` and `algo` (`hashPath`).
 pub fn hash_node_serialisation(node: nix_util.nar.NarNode, method: FileSerialisationMethod, algo: nix_util.hash.HashAlgorithm) -> nix_util.hash.HashResult fails { ContentAddressError } {
     let raw = dump_node(node, method)?
-    let h = nix_util.hash.hash_bytes(algo, raw.view_of()) catch {
-        err => { fail ContentAddressError.Hash { err: err } }
-    }
+    let h = nix_util.hash.hash_bytes(algo, raw.view_of())
     nix_util.hash.HashResult { hash: h, num_bytes_digested: raw.len() }
 }
 

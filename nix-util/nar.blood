@@ -296,8 +296,8 @@ pub fn parse_dump(data: [u8]) -> NarNode fails { BadArchive } {
 }
 
 /// Validates and hashes a serialized NAR archive using `algo`.
-pub fn hash_nar_node(node: NarNode, algo: nix_util.hash.HashAlgorithm) -> nix_util.hash.HashResult fails { BadArchive, nix_util.hash.BadHash } {
+pub fn hash_nar_node(node: NarNode, algo: nix_util.hash.HashAlgorithm) -> nix_util.hash.HashResult fails { BadArchive } {
     let bytes = dump_node_archive(node)?
-    let h = nix_util.hash.hash_bytes(algo, bytes.view_of())?
+    let h = nix_util.hash.hash_bytes(algo, bytes.view_of())
     nix_util.hash.HashResult { hash: h, num_bytes_digested: bytes.len() }
 }

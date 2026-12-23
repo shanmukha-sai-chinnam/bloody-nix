@@ -1,0 +1,213 @@
+namespace nix_util.crypto
+
+// Port of Ed25519 signing/verification from `src/libutil/crypto.cc` and
+// `src/libutil/include/nix/util/crypto/{signature,public-key,secret-key}.hh`.
+//
+// Uses Blood's built-in `std.crypto.ed25519_*` (zero OpenSSL FFI).
+// Preserves the critical seed/public-key consistency check in `SecretKey.make`
+// (see https://arxiv.org/abs/2308.15009 — signing with a mismatched public key
+// can leak the private key).
+//
+// Deferred / C++-only items:
+// - `Signer` / `PublicKey` / `SecretKey` virtual base classes / `ref<const PublicKey>`
+// - nlohmann `adl_serializer<Signature>` (use `to_base64` / `from_base64`).
+
+pub const ED25519_SEED_BYTES: u64 = 32
+pub const ED25519_PUBLIC_KEY_BYTES: u64 = 32
+pub const ED25519_SECRET_KEY_BYTES: u64 = 64
+pub const ED25519_SIGNATURE_BYTES: u64 = 64
+
+/// Errors raised while parsing or validating Ed25519 keys and signatures.
+@derive(Eq, Show)
+pub enum CryptoError {
+    InvalidPublicKey
+    InvalidSecretKey
+    MismatchedKeyPair
+    InvalidSignature
+    InvalidNamedFormat { raw: str }
+    Base64 { err: nix_util.FormatError }
+    KeygenFailed { code: i32 }
+}
+
+/// Formats a human-readable diagnostic message.
+pub fn CryptoError.message(err: CryptoError) -> str {
+    match err {
+        .InvalidPublicKey => "public key is not valid"
+        .InvalidSecretKey => "secret key is not valid"
+        .MismatchedKeyPair => "secret key is not valid: its public key part does not match its seed"
+        .InvalidSignature => "signature is not valid"
+        .InvalidNamedFormat { raw } => "invalid key/signature format (expected 'name:base64'): ${raw}"
+        .Base64 { .. } => "invalid base64 encoding"
+        .KeygenFailed { .. } => "failed to generate Ed25519 key"
+    }
+}
+
+/// Detached cryptographic signature bytes (ports `nix::crypto::Signature`).
+@derive(Eq, Show)
+pub struct Signature {
+    bytes: Vec<u8>
+}
+
+/// Constructs a `Signature` from raw bytes (unchecked; malformed signatures fail verification).
+pub fn signature_from_ed25519(raw: [u8]) -> Signature {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    out.push_bytes(raw)
+    Signature { bytes: std.bytes.Bytes.into_vec(move out) }
+}
+
+/// Encodes a `Signature` as Base64.
+pub fn Signature.to_base64(sig: Signature) -> str {
+    nix_util.base64.encode(sig.bytes.view_of())
+}
+
+/// Decodes a Base64-encoded `Signature`.
+pub fn signature_from_base64(encoded: str) -> Signature fails { CryptoError } {
+    let raw = nix_util.base64.decode(encoded) catch {
+        err => { fail .Base64 { err: err } }
+    }
+    Signature { bytes: raw }
+}
+
+/// An Ed25519 public key (ports `nix::crypto::PublicKey`).
+@derive(Copy, Eq, Show)
+pub struct PublicKey {
+    bytes: [u8; 32]
+}
+
+/// Constructs a `PublicKey` from exactly 32 raw bytes.
+pub fn public_key_make(raw: [u8]) -> PublicKey fails { CryptoError } {
+    if raw.len() != ED25519_PUBLIC_KEY_BYTES {
+        fail .InvalidPublicKey
+    }
+    let arr: [u8; 32] = [0; 32]
+    for i in 0..32 {
+        arr[i] = raw[i]
+    }
+    PublicKey { bytes: arr }
+}
+
+/// Returns the 32 raw public key bytes (ports `PublicKey::rawPublicKey`).
+pub fn PublicKey.raw_bytes(pk: PublicKey) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(32)
+    for i in 0..32 {
+        out.push(pk.bytes[i])
+    }
+    out
+}
+
+/// Encodes the public key bytes as Base64.
+pub fn PublicKey.to_base64(pk: PublicKey) -> str {
+    let raw = pk.raw_bytes()
+    nix_util.base64.encode(raw.view_of())
+}
+
+/// Verifies a detached Ed25519 signature over `data` (ports `PublicKey::verifyDetached`).
+/// Fails with `.InvalidSignature` if `sig.bytes.len() != 64` (matching upstream throwing behavior).
+pub fn PublicKey.verify_detached(pk: PublicKey, data: [u8], sig: Signature) -> bool fails { CryptoError } {
+    if sig.bytes.len() != ED25519_SIGNATURE_BYTES {
+        fail .InvalidSignature
+    }
+    match std.crypto.ed25519_verify_bytes(pk.bytes, data, sig.bytes.view_of()) {
+        .Valid => true
+        .Invalid => false
+    }
+}
+
+/// An Ed25519 secret key storing both the 32-byte seed and validated 32-byte public key
+/// (libsodium/Nix 64-byte format; ports `nix::crypto::SecretKey`).
+@derive(Copy, Eq, Show)
+pub struct SecretKey {
+    seed: [u8; 32]
+    public: PublicKey
+}
+
+/// Constructs a `SecretKey` from 64 bytes (`seed || public_key`), validating that
+/// `public_key` matches the key derived from `seed` (preventing key-leakage attacks).
+pub fn secret_key_make(raw: [u8]) -> SecretKey fails { CryptoError } {
+    if raw.len() != ED25519_SECRET_KEY_BYTES {
+        fail .InvalidSecretKey
+    }
+    let seed: [u8; 32] = [0; 32]
+    for i in 0..32 {
+        seed[i] = raw[i]
+    }
+    let derived = std.crypto.ed25519_public(seed)
+    for i in 0..32 {
+        if derived[i] != raw[32 + i] {
+            fail .MismatchedKeyPair
+        }
+    }
+    SecretKey { seed: seed, public: PublicKey { bytes: derived } }
+}
+
+/// Constructs a `SecretKey` from a 32-byte Ed25519 seed, deriving the public key.
+pub fn secret_key_from_seed(seed: [u8; 32]) -> SecretKey {
+    let derived = std.crypto.ed25519_public(seed)
+    SecretKey { seed: seed, public: PublicKey { bytes: derived } }
+}
+
+/// Generates a fresh random Ed25519 `SecretKey` via `std.sys.Random`.
+pub fn secret_key_generate() -> SecretKey needs { std.sys.Random } fails { CryptoError } {
+    let seed = std.crypto.ed25519_keygen() catch {
+        std.os.Errno { code } => { fail .KeygenFailed { code: code } }
+    }
+    secret_key_from_seed(seed)
+}
+
+/// Returns the corresponding `PublicKey` (ports `SecretKey::getPublicKey`).
+pub fn SecretKey.public_key(sk: SecretKey) -> PublicKey {
+    sk.public
+}
+
+/// Returns the 64-byte `seed || public_key` representation (ports `SecretKey::rawSecretKey`).
+pub fn SecretKey.raw_bytes(sk: SecretKey) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(64)
+    for i in 0..32 {
+        out.push(sk.seed[i])
+    }
+    for i in 0..32 {
+        out.push(sk.public.bytes[i])
+    }
+    out
+}
+
+/// Produces a detached 64-byte Ed25519 signature over `data` (ports `SecretKey::signDetached`).
+pub fn SecretKey.sign_detached(sk: SecretKey, data: [u8]) -> Signature {
+    let sig_arr = std.crypto.ed25519_sign_bytes(sk.seed, data)
+    let out = Vec.with_capacity<u8>(64)
+    for i in 0..64 {
+        out.push(sig_arr[i])
+    }
+    Signature { bytes: out }
+}
+
+/// Splits a Nix binary-cache key/signature string `"name:base64"` into `(name, raw_bytes)`.
+pub fn parse_named_base64(input: str) -> (str, Vec<u8>) fails { CryptoError } {
+    let bytes: [u8] = input
+    let colon = for i in 0..bytes.len() {
+        if bytes[i] == ':' {
+            break i
+        }
+    } else {
+        fail .InvalidNamedFormat { raw: input.clone() }
+    }
+    if colon == 0 {
+        fail .InvalidNamedFormat { raw: input.clone() }
+    }
+    let name = input[0..colon].clone()
+    let b64 = input[colon + 1..bytes.len()].clone()
+    let raw = nix_util.base64.decode(b64) catch {
+        err => { fail .Base64 { err: err } }
+    }
+    (name, raw)
+}
+
+/// Formats a Nix named public key `"name:base64"`.
+pub fn format_named_public_key(name: str, pk: PublicKey) -> str {
+    "${name}:${pk.to_base64()}"
+}
+
+/// Formats a Nix named signature `"name:base64"`.
+pub fn format_named_signature(name: str, sig: Signature) -> str {
+    "${name}:${sig.to_base64()}"
+}

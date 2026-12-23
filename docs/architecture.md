@@ -87,7 +87,7 @@ bloody-nix/
 | `experimental_features` | `operator<<`, `json_avoids_null` specialization | Omitted (C++-only; use `show_feature`); concise descriptions |
 | `serialise` | `FdSink`/`FdSource`/`Buffered*`/`Tee*`/`SizedSource`/`LengthSource`/`Lambda*`/`ChainSource`/`EnsureRead`/`sourceToSink`/`sinkToSource` | Deferred (OS FDs / Boost.Coroutine2); wire framing + `FramedWriter`/`decode_framed` ported |
 | `url` | Boost.URL error text, `operator<<`, Windows drive-letter paths, warning logs | Typed `BadUrlKind`; Unix paths; pure RFC 3986 parser + `fix_git_url` + `parse_url_relative` |
-| `hash` | `BLAKE3` digest, `HashSink` streaming, `Hash::random`, `xpSettings` gating | Uses Blood `std.crypto.{md5,sha1,sha256,sha512}` (zero FFI); `BLAKE3` fails with `UnsupportedAlgo` |
+| `hash` | `HashSink` streaming, `Hash::random`, `xpSettings` gating | Uses Blood `std.crypto.{md5,sha1,sha256,sha512}` + `std.hash.Blake3` (zero FFI, infallible `hash_bytes`/`hash_str`) |
 | `nar` | OS filesystem traversal (`dumpPath(fs::path)`), macOS `use-case-hack` | Pure `nix-archive-1` dump/parse/hash over `NarNode` with zero-copy parser cursor and `TrailingBytes` rejection |
 | `file_content_address` | OS `SourcePath` / `FileSystemObjectSink` overloads | In-memory `NarNode` dispatch for `flat`, `nar`, and `git` |
 | `nar_listing` | `SourceAccessor` overloads | Zero-copy `parse_nar_listing` (records `file_size`/`nar_offset`, rejects `TrailingBytes`), `list_nar_deep`/`shallow` |
@@ -100,6 +100,8 @@ bloody-nix/
 | `memory_source_accessor` | Separate `fso::VariantT`, `MemorySink` callbacks, JSON characterization glue | Reuses sorted `nix_util.nar.NarNode` directly (zero-copy `hash_path`); `create_*_strict` preserve already-exists errors; `resolve_symlinks` depth limit 1024 |
 | `nar_accessor` | `seekableGetNarBytes(path \| fd)` OS wrappers | Backing NAR byte buffer + metadata-only `NarListing` modes; overflow-guarded range reads; consistent `show_path` errors |
 | `configuration` | `config-global.cc` singleton, `Args` flag bridge, FS `include` expansion, `created == 123` sentinel | `parse_config_directives` emits typed `Assign`/`Include`; `Config` supports aliases, `extra-` append, `experimental-features` first pass, `NIX_PATH` skip, `to_key_value` |
+| `crypto` | OpenSSL `EVP_PKEY` virtual classes, nlohmann JSON | Blood `std.crypto.ed25519` (zero FFI); preserves seed/public-key mismatch check (arXiv:2308.15009) + named `name:base64` helpers |
+| `fs_nar` / `bloody-nix-hash` | C++ `dumpPath(fs::path)` + `nix hash` | Recursive `std.sys.Fs` traversal + 339 KB pure-Blood CLI verified 13/13 against `nix 2.35.6` |
 
 ## Toolchain Notes
 

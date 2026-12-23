@@ -10,7 +10,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 2 | Local check runner (`scripts/check.sh`) + GitHub Actions CI | Done |
 | Phase 3 | `hash.cc` + `archive.cc` NAR (`std.crypto`, verified vs `nix 2.35.6`) | Done (66 / 66 tests) |
 | Phase 4 | Benchmarks at scale (SHA-256 & NAR vs C++/OpenSSL) | Done |
-| Phase 5 | Remaining Medium `libutil` (content-address, NAR listing, git, merkle, env, terminal, error, source accessors, config, CLI, FS, FFI) | In progress (12 done · 107 / 107 tests) |
+| Phase 5 | Remaining Medium `libutil` (content-address, NAR, git, env, terminal, error, accessors, config, crypto, FS NAR, `bloody-nix-hash` CLI) | In progress (15 done · 110 / 110 tests) |
 | Phase 6 | High (`processes`, `async`, platform backends, `libstore`, `libexpr`, `libcmd`) | Planned |
 
 ## Easy — Pure Logic
@@ -46,7 +46,7 @@ All Easy pure-logic files are complete (OS FD / Boost.Coroutine2 parts of `seria
 
 | Upstream File | Blood Module | Tests | Notes |
 |---|---|---|---|
-| `hash.cc` | `nix-util/hash.blood` | `hash_tests.blood` | MD5, SHA-1, SHA-256, SHA-512, SRI/Nix32/Base16/Base64, `compress_hash` (BLAKE3 deferred) |
+| `hash.cc` | `nix-util/hash.blood` | `hash_tests.blood` | MD5, SHA-1, SHA-256, SHA-512, **BLAKE3** (`std.hash.Blake3`), SRI/Nix32/Base16/Base64, `compress_hash` (infallible) |
 | `archive.cc` | `nix-util/nar.blood` | `nar_tests.blood` | `nix-archive-1` dump/parse/hash over `NarNode`, zero-copy parser (FS traversal & `use-case-hack` deferred) |
 | `file-content-address.cc` | `nix-util/file_content_address.blood` | `file_content_address_tests.blood` | `flat`, `nar`, `git` ingestion & serialization over `NarNode` |
 | `nar-listing.cc` | `nix-util/nar_listing.blood` | `nar_listing_tests.blood` | Deep/shallow listings + `parse_nar_listing` recording exact `file_size`/`nar_offset` |
@@ -60,15 +60,17 @@ All Easy pure-logic files are complete (OS FD / Boost.Coroutine2 parts of `seria
 | `memory-source-accessor.cc` *(296 lines)* | `nix-util/memory_source_accessor.blood` | `memory_source_accessor_tests.blood` | In-memory accessor over sorted `NarNode`, strict create, `resolve_symlinks`, `empty_directory`, `hash_path` |
 | `nar-accessor.cc` *(185 lines)* | `nix-util/nar_accessor.blood` | `nar_accessor_tests.blood` | `NarAccessor` over `NarListing` + backing NAR byte buffer with overflow-guarded range reads |
 | `configuration.cc` *(593 lines)* | `nix-util/configuration.blood` | `configuration_tests.blood` | `parse_config_directives`, `Config`, aliases, `extra-` append, typed parsers, precedence (`experimental-features` first, `NIX_PATH` guard), `to_key_value` |
+| `crypto.cc` *(257 lines)* | `nix-util/crypto.blood` | `crypto_tests.blood` | Ed25519 via `std.crypto.ed25519` (zero FFI), seed/public-key mismatch guard (arXiv:2308.15009), named `name:base64` format |
+| `archive.cc` *(OS traversal)* | `nix-util/fs_nar.blood` | CLI parity vs `nix 2.35.6` | Recursive `std.sys.Fs.lstat`/`list`/`read`/`read_link` → sorted `NarNode`, `hash_fs_file`, `hash_fs_path` |
+| `nix hash` CLI | `bloody-nix-hash/main.blood` | 13 / 13 vs `nix 2.35.6` | Standalone 339 KB release binary: `file`, `path`, `convert` (`md5`/`sha1`/`sha256`/`sha512`/`blake3`) |
 
 ### Remaining
 
-- `bloody-nix-hash` CLI wrapper
 - `nar-cache.cc`, `fs-sink.cc`
 - `args.cc`, `config-global.cc`
 - `file-system.cc`, `file-descriptor.cc`, `posix-source-accessor.cc`
 - `logging.cc`, `tee-logger.cc`
-- `compression.cc`, `tarfile.cc`, `crypto.cc` (external C libs / FFI)
+- `compression.cc` (`std.compress.zstd`), `tarfile.cc`
 
 ## High — OS, Concurrency, Upper Layers
 
