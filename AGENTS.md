@@ -7,6 +7,7 @@ Incremental port of [Nix](https://github.com/NixOS/nix) (C++) to [Blood](https:/
 - **Workspace:** `workspace.blood` (`nix-util`, `bloody-nix-hash`)
 - **Reference C++ checkout (git-ignored):** `upstream/nix` at commit `1e58ec10a440517a3ff81decac8d501f369ac3d6` (sparse: `src/libutil`, `src/libutil-tests`)
 - **Toolchain:** Blood `0.0.19` (`~/.blood/bin/blood`), Nix `2.35.6`, Clang `21.1.8`, glibc `2.44`, binutils `2.46` (`ld.bfd`)
+- **Porting environment:** [Antigravity 2.x](https://antigravity.google/) with Helium
 
 ## Verification
 

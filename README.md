@@ -5,7 +5,8 @@
 <h1 align="center">🩸 bloody-nix</h1>
 
 <p align="center">
-  An incremental port of <a href="https://github.com/NixOS/nix">Nix</a> (C++) to <a href="https://github.com/anomalyco/blood">Blood</a>.
+  An incremental port of <a href="https://github.com/NixOS/nix">Nix</a> (C++) to <a href="https://github.com/anomalyco/blood">Blood</a>.<br/>
+  <sub>Ported with <a href="https://antigravity.google/">Antigravity 2.x</a> · Helium</sub>
 </p>
 
 <p align="center">
