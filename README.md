@@ -19,8 +19,11 @@
 | Phase | Scope | Status |
 |---|---|---|
 | Phase 1 | Easy `libutil` (18 / 18 files · 3,136 C++ lines) | Complete · 61 / 61 tests passing |
-| Phase 2 | Local check script + GitHub Actions CI | Complete |
+| Phase 2 | Local check script + GitHub Actions CI | Complete · CI passing |
 | Phase 3 | Hashing + NAR serialization (`bnix-hash`) | Planned |
+| Phase 4 | Benchmarks at scale (SHA-256 & NAR vs C++) | Planned |
+| Phase 5 | Remaining Medium `libutil` (CLI, config, FS, logging, FFI) | Planned |
+| Phase 6 | High (`processes`, `async`, platforms, `libstore`, `libexpr`, `libcmd`) | Planned |
 
 | Package | Ported Modules | Tests |
 |---|---|---:|
