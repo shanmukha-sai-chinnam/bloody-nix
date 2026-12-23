@@ -112,14 +112,11 @@ pub fn WireWriter.len(w: WireWriter) -> u64 {
     w.buf.len()
 }
 
-/// Copies written bytes into a `Vec<u8>`.
+/// Copies written bytes into a `Vec<u8>` (bulk copy).
 pub fn WireWriter.to_vec(w: WireWriter) -> Vec<u8> {
-    let view = w.buf.view_of()
-    let out = Vec.with_capacity<u8>(view.len())
-    for i in 0..view.len() {
-        out.push(view[i])
-    }
-    out
+    let buf = std.bytes.Bytes.with_capacity(w.buf.len())
+    buf.push_bytes(w.buf.view_of())
+    std.bytes.Bytes.into_vec(move buf)
 }
 
 /// Consumes `w` and returns its backing `Vec<u8>` without copying.
@@ -133,13 +130,11 @@ pub struct WireReader {
     priv pos: u64
 }
 
-/// Creates a `WireReader` owning a copy of `data`.
+/// Creates a `WireReader` owning a copy of `data` (single bulk copy).
 pub fn reader_from_slice(data: [u8]) -> WireReader {
-    let copy = Vec.with_capacity<u8>(data.len())
-    for i in 0..data.len() {
-        copy.push(data[i])
-    }
-    WireReader { data: copy, pos: 0 }
+    let buf = std.bytes.Bytes.with_capacity(data.len())
+    buf.push_bytes(data)
+    WireReader { data: std.bytes.Bytes.into_vec(move buf), pos: 0 }
 }
 
 /// Creates a `WireReader` taking ownership of `data`.
@@ -172,17 +167,16 @@ pub fn WireReader.skip(mut r: WireReader, len: u64) fails { SerialiseError } {
     r.pos = r.pos + len
 }
 
-/// Reads exactly `len` bytes into a new `Vec<u8>`.
+/// Reads exactly `len` bytes into a new `Vec<u8>` (bulk copy).
 pub fn WireReader.read_exact(mut r: WireReader, len: u64) -> Vec<u8> fails { SerialiseError } {
     if len > r.remaining() {
         fail SerialiseError.UnexpectedEof
     }
-    let out = Vec.with_capacity<u8>(len)
-    for i in 0..len {
-        out.push(r.data[r.pos + i])
-    }
-    r.pos = r.pos + len
-    out
+    let p = r.pos
+    let buf = std.bytes.Bytes.with_capacity(len)
+    buf.push_bytes(r.data.view_of()[p..(p + len)])
+    r.pos = p + len
+    std.bytes.Bytes.into_vec(move buf)
 }
 
 /// Reads an 8-byte little-endian `u64`.
@@ -258,11 +252,20 @@ pub fn WireReader.read_bytes_framed(mut r: WireReader, max: u64) -> Vec<u8> fail
     bytes
 }
 
-/// Reads a length-prefixed, 8-byte padded UTF-8 string up to `max` bytes.
+/// Reads a length-prefixed, 8-byte padded UTF-8 string up to `max` bytes (single copy).
 pub fn WireReader.read_string_max(mut r: WireReader, max: u64) -> str fails { SerialiseError } {
-    let bytes = r.read_bytes_framed(max)?
-    let out = std.bytes.Bytes.with_capacity(bytes.len())
-    out.push_bytes(bytes.view_of())
+    let len = r.read_u64_le()?
+    if len > max {
+        fail SerialiseError.StringTooLong { len: len, max: max }
+    }
+    if len > r.remaining() {
+        fail SerialiseError.UnexpectedEof
+    }
+    let p = r.pos
+    let out = std.bytes.Bytes.with_capacity(len)
+    out.push_bytes(r.data.view_of()[p..(p + len)])
+    r.pos = p + len
+    r.read_padding(len)?
     out.into_str_lossy()
 }
 

@@ -40,12 +40,73 @@ pub enum NarNode {
     Directory { entries: Vec<NarEntry> }
 }
 
-priv fn read_str_max(mut r: nix_util.serialise.WireReader, max: u64) -> str fails { BadArchive } {
-    r.read_string_max(max) catch { err => { fail BadArchive.Serialise { err: err } } }
+priv fn read_u64_at(data: [u8], mut pos: u64) -> u64 fails { BadArchive } {
+    if 8 > data.len() - pos {
+        fail BadArchive.Serialise { err: .UnexpectedEof }
+    }
+    let n: u64 = 0
+    for k in 0..8 {
+        let byte = data[pos + k].to_u64()
+        let shift = (k * 8).to_u8()
+        n = n | (byte << shift)
+    }
+    pos = pos + 8
+    n
 }
 
-priv fn expect_tag(mut r: nix_util.serialise.WireReader, expected: str) fails { BadArchive } {
-    let got = read_str_max(mut r, NAR_MAX_TAG)?
+priv fn read_pad_at(data: [u8], mut pos: u64, len: u64) fails { BadArchive } {
+    let rem = len % 8
+    if rem == 0 {
+        return
+    }
+    let pad = 8 - rem
+    if pad > data.len() - pos {
+        fail BadArchive.Serialise { err: .UnexpectedEof }
+    }
+    let non_zero = false
+    for i in 0..pad {
+        if data[pos + i] != 0 {
+            non_zero = true
+        }
+    }
+    pos = pos + pad
+    if non_zero {
+        fail BadArchive.Serialise { err: .NonZeroPadding }
+    }
+}
+
+priv fn read_str_at(data: [u8], mut pos: u64, max: u64) -> str fails { BadArchive } {
+    let len = read_u64_at(data, mut pos)?
+    if len > max {
+        fail BadArchive.Serialise { err: .StringTooLong { len: len, max: max } }
+    }
+    if len > data.len() - pos {
+        fail BadArchive.Serialise { err: .UnexpectedEof }
+    }
+    let out = std.bytes.Bytes.with_capacity(len)
+    out.push_bytes(data[pos..(pos + len)])
+    pos = pos + len
+    read_pad_at(data, mut pos, len)?
+    out.into_str_lossy()
+}
+
+priv fn read_bytes_at(data: [u8], mut pos: u64, max: u64) -> Vec<u8> fails { BadArchive } {
+    let len = read_u64_at(data, mut pos)?
+    if len > max {
+        fail BadArchive.Serialise { err: .StringTooLong { len: len, max: max } }
+    }
+    if len > data.len() - pos {
+        fail BadArchive.Serialise { err: .UnexpectedEof }
+    }
+    let out = std.bytes.Bytes.with_capacity(len)
+    out.push_bytes(data[pos..(pos + len)])
+    pos = pos + len
+    read_pad_at(data, mut pos, len)?
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn expect_tag_at(data: [u8], mut pos: u64, expected: str) fails { BadArchive } {
+    let got = read_str_at(data, mut pos, NAR_MAX_TAG)?
     if got != expected {
         fail BadArchive.ExpectedTag { expected: expected.clone(), got: got }
     }
@@ -138,32 +199,30 @@ pub fn dump_node_archive(node: NarNode) -> Vec<u8> fails { BadArchive } {
     w.into_vec()
 }
 
-priv fn parse_node(mut r: nix_util.serialise.WireReader, depth: u64) -> NarNode fails { BadArchive } {
+priv fn parse_node_at(data: [u8], mut pos: u64, depth: u64) -> NarNode fails { BadArchive } {
     if depth >= NAR_MAX_DEPTH {
         fail BadArchive.MaxDepthExceeded
     }
-    expect_tag(mut r, "(")?
-    expect_tag(mut r, "type")?
-    let node_type = read_str_max(mut r, NAR_MAX_TAG)?
+    expect_tag_at(data, mut pos, "(")?
+    expect_tag_at(data, mut pos, "type")?
+    let node_type = read_str_at(data, mut pos, NAR_MAX_TAG)?
 
     if node_type == "regular" {
-        let tag = read_str_max(mut r, NAR_MAX_TAG)?
+        let tag = read_str_at(data, mut pos, NAR_MAX_TAG)?
         let executable = false
         if tag == "executable" {
-            let marker = read_str_max(mut r, 0)?
+            let marker = read_str_at(data, mut pos, 0)?
             if marker.len() != 0 {
                 fail BadArchive.ExecutableHasValue
             }
             executable = true
-            tag = read_str_max(mut r, NAR_MAX_TAG)?
+            tag = read_str_at(data, mut pos, NAR_MAX_TAG)?
         }
         if tag != "contents" {
             fail BadArchive.ExpectedTag { expected: "contents", got: tag }
         }
-        let contents = r.read_bytes_framed(nix_util.checked_arithmetic.U64_MAX) catch {
-            err => { fail BadArchive.Serialise { err: err } }
-        }
-        expect_tag(mut r, ")")?
+        let contents = read_bytes_at(data, mut pos, nix_util.checked_arithmetic.U64_MAX)?
+        expect_tag_at(data, mut pos, ")")?
         return .Regular { executable: executable, contents: contents }
     }
 
@@ -172,16 +231,16 @@ priv fn parse_node(mut r: nix_util.serialise.WireReader, depth: u64) -> NarNode 
         let has_prev = false
         let prev_name = ""
         while true {
-            let tag = read_str_max(mut r, NAR_MAX_TAG)?
+            let tag = read_str_at(data, mut pos, NAR_MAX_TAG)?
             if tag == ")" {
                 break
             }
             if tag != "entry" {
                 fail BadArchive.ExpectedTag { expected: "entry", got: tag }
             }
-            expect_tag(mut r, "(")?
-            expect_tag(mut r, "name")?
-            let name = read_str_max(mut r, NAR_MAX_NAME)?
+            expect_tag_at(data, mut pos, "(")?
+            expect_tag_at(data, mut pos, "name")?
+            let name = read_str_at(data, mut pos, NAR_MAX_NAME)?
             if nix_util.filename.why_invalid(name).is_some() {
                 fail BadArchive.InvalidFilename { name: name }
             }
@@ -190,17 +249,17 @@ priv fn parse_node(mut r: nix_util.serialise.WireReader, depth: u64) -> NarNode 
             }
             prev_name = name.clone()
             has_prev = true
-            expect_tag(mut r, "node")?
-            let child = parse_node(mut r, depth + 1)?
-            expect_tag(mut r, ")")?
+            expect_tag_at(data, mut pos, "node")?
+            let child = parse_node_at(data, mut pos, depth + 1)?
+            expect_tag_at(data, mut pos, ")")?
             entries.push(NarEntry { name: name, node: child })
         }
         return .Directory { entries: entries }
     }
 
     if node_type == "symlink" {
-        expect_tag(mut r, "target")?
-        let target = read_str_max(mut r, NAR_MAX_TARGET)?
+        expect_tag_at(data, mut pos, "target")?
+        let target = read_str_at(data, mut pos, NAR_MAX_TARGET)?
         let tb: [u8] = target
         if tb.len() == 0 {
             fail BadArchive.InvalidSymlinkTarget
@@ -210,23 +269,23 @@ priv fn parse_node(mut r: nix_util.serialise.WireReader, depth: u64) -> NarNode 
                 fail BadArchive.InvalidSymlinkTarget
             }
         }
-        expect_tag(mut r, ")")?
+        expect_tag_at(data, mut pos, ")")?
         return .Symlink { target: target }
     }
 
     fail BadArchive.UnknownNodeType { got: node_type }
 }
 
-/// Parses a `nix-archive-1` byte slice into a validated `NarNode` tree (`parseDump`).
+/// Parses a `nix-archive-1` byte slice directly without copying the input buffer (`parseDump`).
 pub fn parse_dump(data: [u8]) -> NarNode fails { BadArchive } {
-    let r = nix_util.serialise.reader_from_slice(data)
-    let magic = r.read_string_max(NAR_VERSION_MAGIC_1.len()) catch {
+    let pos: u64 = 0
+    let magic = read_str_at(data, mut pos, NAR_VERSION_MAGIC_1.len()) catch {
         _ => { fail BadArchive.InvalidMagic }
     }
     if magic != NAR_VERSION_MAGIC_1 {
         fail BadArchive.InvalidMagic
     }
-    parse_node(mut r, 0)?
+    parse_node_at(data, mut pos, 0)?
 }
 
 /// Validates and hashes a serialized NAR archive using `algo`.

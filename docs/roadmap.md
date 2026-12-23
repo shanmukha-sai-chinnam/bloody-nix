@@ -9,7 +9,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 1 | Easy `libutil` (`1.0`–`1.3`, 18 / 18 pure-logic files) | Done (61 / 61 tests) |
 | Phase 2 | Local check runner (`scripts/check.sh`) + GitHub Actions CI | Done |
 | Phase 3 | `hash.cc` + `archive.cc` NAR (`std.crypto`, verified vs `nix 2.35.6`) | Done (66 / 66 tests) |
-| Phase 4 | Benchmarks at scale (SHA-256 & NAR vs C++) | Planned |
+| Phase 4 | Benchmarks at scale (SHA-256 & NAR vs C++/OpenSSL) | Done |
 | Phase 5 | Remaining Medium `libutil` (CLI, config, FS, logging, compression/crypto FFI) | Planned |
 | Phase 6 | High (`processes`, `async`, platform backends, `libstore`, `libexpr`, `libcmd`) | Planned |
 

@@ -21,7 +21,7 @@
 | Phase 1 | Easy `libutil` (18 / 18 files · 3,136 C++ lines) | Complete · 61 / 61 tests passing |
 | Phase 2 | Local check script + GitHub Actions CI | Complete · CI passing |
 | Phase 3 | Hashing + NAR serialization (`hash`, `nar` via `std.crypto`) | Complete · 66 / 66 tests (verified vs `nix 2.35.6`) |
-| Phase 4 | Benchmarks at scale (SHA-256 & NAR vs C++) | Planned |
+| Phase 4 | Benchmarks at scale (SHA-256 & NAR vs C++/OpenSSL) | Complete · see [benchmarks](docs/benchmarks.md) |
 | Phase 5 | Remaining Medium `libutil` (CLI, config, FS, logging, FFI) | Planned |
 | Phase 6 | High (`processes`, `async`, platforms, `libstore`, `libexpr`, `libcmd`) | Planned |
 
