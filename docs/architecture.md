@@ -43,6 +43,7 @@ bloody-nix/
     ├── caching_source_accessor.blood
     ├── canon_path.blood
     ├── checked_arithmetic.blood
+    ├── chunked_vector.blood
     ├── compression.blood
     ├── compression_algo.blood
     ├── compression_settings.blood
@@ -53,6 +54,7 @@ bloody-nix/
     ├── english.blood
     ├── environment_variables.blood
     ├── error.blood
+    ├── exit.blood
     ├── experimental_features.blood
     ├── file_content_address.blood
     ├── file_descriptor.blood
@@ -64,6 +66,7 @@ bloody-nix/
     ├── hash.blood
     ├── hilite.blood
     ├── json_utils.blood
+    ├── library_versions.blood
     ├── logging.blood
     ├── lru_cache.blood
     ├── memo.blood
@@ -76,6 +79,7 @@ bloody-nix/
     ├── nar_listing.blood
     ├── os_canon_path.blood
     ├── os_filename.blood
+    ├── pool.blood
     ├── pos_table.blood
     ├── position.blood
     ├── posix_source_accessor.blood
@@ -173,6 +177,10 @@ bloody-nix/
 | `sort` | C++ iterator/comparator templates | Generic PeekSort (`[T]`, `less` closure) plus insertion sort and monotonic run helpers |
 | `util` | `initLibUtil`, `stringsToCharPtrs`, exception-ignore helpers, `string2Float` | Pure utilities ported; OpenSSL/Winsock init, C argv marshaling, exception unwinding, and `string2Float` omitted/deferred |
 | `with_top` | `std::optional`-based `WithTop<T>` | Enum `WithTop<T> { Value { v }, Top }` with `cmp_i64`/`min_i64`/`cmp_u64`/`min_u64` |
+| `chunked_vector` | Atomic `size_`, CAS `ensureChunk`, cache-line alignment | Single-threaded chunked storage with runtime checked `ChunkSize`/`MaxChunks` and typed `ChunkedVectorError` (concurrency deferred to Phase 6.3) |
+| `pool` | `Sync<State>` mutex, `condition_variable` wait, RAII handle | Single-threaded pool with explicit `with_resource`/`release`/`is_quiescent` and `PoolError.Exhausted` (concurrency deferred to Phase 6.3) |
+| `exit` | `Exit` subclass of `std::exception` | Typed `@derive(Copy, Eq, Show) pub struct Exit { status: i32 }` |
+| `library_versions` | Global singleton / static constructor registration | Explicit `LibraryVersionRegistry` backed by `std.BTreeMap<str, str>` (`emplace` first-registration-wins) |
 
 ## Toolchain Notes
 
