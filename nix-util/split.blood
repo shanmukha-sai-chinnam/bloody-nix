@@ -1,0 +1,29 @@
+namespace nix_util.split
+
+// Port of `src/libutil/include/nix/util/split.hh` (`38` lines).
+
+/// If `separator` is found in `s`, returns `.Some((before, after))`;
+/// otherwise returns `.None` (ports `nix::splitPrefixTo`).
+pub fn split_prefix_to(s: str, separator: u8) -> Option<(str, str)> {
+    let bytes = std.bytes.of_str(s)
+    let bv = bytes.view_of()
+    for i in 0..bv.len() {
+        if bv[i] == separator {
+            let before = s[0..i].clone()
+            let after = s[(i + 1)..bv.len()].clone()
+            return .Some((before, after))
+        }
+    }
+    .None
+}
+
+/// If `s` starts with `prefix`, returns `.Some(remainder)`; otherwise `.None`
+/// (ports `nix::splitPrefix`).
+pub fn split_prefix(s: str, prefix: str) -> Option<str> {
+    if !s.starts_with(prefix) {
+        return .None
+    }
+    let plen = std.bytes.of_str(prefix).len()
+    let slen = std.bytes.of_str(s).len()
+    .Some(s[plen..slen].clone())
+}

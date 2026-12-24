@@ -1,0 +1,109 @@
+namespace nix_util.topo_sort
+
+// Port of `src/libutil/include/nix/util/topo-sort.hh` (`68` lines).
+// Returns nodes in reverse topological order (dependents before dependencies),
+// ignoring self-loops and edges pointing outside the starting node set, or
+// reports a `Cycle { path, parent }`.
+
+/// Cycle detected during topological sorting (ports `nix::Cycle<T>`).
+@derive(Eq, Show)
+pub struct Cycle {
+    path: str
+    parent: str
+}
+
+/// Result of `topo_sort` (ports `nix::TopoSortResult<T>`).
+@derive(Eq, Show)
+pub enum TopoSortResult {
+    Sorted { items: Vec<str> }
+    CycleDetected { cycle: Cycle }
+}
+
+priv fn contains_str(list: [str], target: str) -> bool {
+    for i in 0..list.len() {
+        if list[i] == target {
+            return true
+        }
+    }
+    false
+}
+
+priv fn lookup_edges(graph: Map<str, Vec<str>>, node: str) -> Vec<str> {
+    match graph.get_cloned(node) {
+        .Some(v) => v
+        .None => Vec.new<str>()
+    }
+}
+
+priv fn dfs_visit(
+    path: str,
+    parent_opt: Option<str>,
+    items: [str],
+    graph: Map<str, Vec<str>>,
+    mut visited: Set<str>,
+    mut active: Set<str>,
+    mut sorted: Vec<str>,
+) -> Option<Cycle> {
+    if active.contains(path) {
+        let p = match parent_opt {
+            .Some(pv) => pv.clone()
+            .None => path.clone()
+        }
+        return .Some(Cycle { path: path.clone(), parent: p })
+    }
+    if visited.contains(path) {
+        return .None
+    }
+    let _ = visited.insert(path.clone())
+    let _ = active.insert(path.clone())
+
+    let refs = lookup_edges(graph, path)
+    for i in 0..refs.len() {
+        let r = refs[i]
+        if r != path && contains_str(items, r) {
+            if dfs_visit(r, .Some(path.clone()), items, graph, mut visited, mut active, mut sorted) is .Some(cyc) {
+                return .Some(cyc)
+            }
+        }
+    }
+
+    sorted.push(path.clone())
+    let _ = active.remove(path)
+    .None
+}
+
+/// Topologically sorts `items` using dependency map `graph` (`node -> dependencies`),
+/// returning dependents before dependencies (ports `nix::topoSort`).
+pub fn topo_sort(items_in: [str], graph: Map<str, Vec<str>>) -> TopoSortResult {
+    // Match upstream `std::set` ordering & deduplication.
+    let items = Vec.with_capacity<str>(items_in.len())
+    for i in 0..items_in.len() {
+        items.push(items_in[i].clone())
+    }
+    items.sort_by { (a: str, b: str) -> std.Ordering => a.cmp(b) }
+    let dedup = Vec.with_capacity<str>(items.len())
+    for i in 0..items.len() {
+        if dedup.len() == 0 || !(dedup[dedup.len() - 1] == items[i]) {
+            dedup.push(items[i].clone())
+        }
+    }
+
+    let sorted = Vec.with_capacity<str>(dedup.len())
+    let visited = Set.new<str>()
+    let active = Set.new<str>()
+
+    for i in 0..dedup.len() {
+        if dfs_visit(dedup[i], .None, dedup.view_of(), graph, mut visited, mut active, mut sorted) is .Some(cyc) {
+            return .CycleDetected { cycle: cyc }
+        }
+    }
+
+    // Reverse post-order yields dependents before dependencies.
+    let rev = Vec.with_capacity<str>(sorted.len())
+    let idx = sorted.len()
+    while idx > 0 {
+        idx -= 1
+        rev.push(sorted[idx].clone())
+    }
+    .Sorted { items: rev }
+}

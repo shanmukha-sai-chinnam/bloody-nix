@@ -1,0 +1,95 @@
+namespace nix_util.source_path
+
+// Port of `src/libutil/source-path.cc` (`93` lines) and
+// `src/libutil/include/nix/util/source-path.hh`.
+//
+// Pairs a `PosixSourceAccessor` with a `CanonPath`.
+// Note: `parent()` returns `Option<SourcePath>` instead of hitting `assert` on root.
+
+/// Pairs a `PosixSourceAccessor` with a canonical virtual path (ports `nix::SourcePath`).
+@derive(Eq, Show)
+pub struct SourcePath {
+    accessor: nix_util.posix_source_accessor.PosixSourceAccessor
+    path: nix_util.canon_path.CanonPath
+}
+
+/// Constructs a `SourcePath` from an accessor and `CanonPath`.
+pub fn new(
+    accessor: nix_util.posix_source_accessor.PosixSourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> SourcePath {
+    SourcePath { accessor: accessor.clone(), path: path.clone() }
+}
+
+/// Constructs a `SourcePath` rooted at a host file/directory (ports `selfContainedHostFileOrError`).
+pub fn host_path(
+    host: str,
+    follow_final_symlink: bool,
+) -> SourcePath needs { std.sys.Fs } fails { nix_util.source_accessor.AccessorError } {
+    let acc = nix_util.posix_source_accessor.make_fs_source_accessor(host, follow_final_symlink)?
+    SourcePath { accessor: acc, path: nix_util.canon_path.root() }
+}
+
+/// Returns the final component name, or `"source"` for root (ports `SourcePath::baseName`).
+pub fn SourcePath.base_name(sp: SourcePath) -> str {
+    match sp.path.base_name() {
+        .Some(bn) => bn.clone()
+        .None => "source"
+    }
+}
+
+/// Returns the parent `SourcePath`, or `.None` if already at root (ports `SourcePath::parent`).
+pub fn SourcePath.parent(sp: SourcePath) -> Option<SourcePath> {
+    match sp.path.parent() {
+        .Some(p) => .Some(SourcePath { accessor: sp.accessor.clone(), path: p })
+        .None => .None
+    }
+}
+
+/// Appends `rel` onto `sp.path` (ports `SourcePath::operator/`).
+pub fn SourcePath.join(sp: SourcePath, rel: nix_util.canon_path.CanonPath) -> SourcePath {
+    SourcePath { accessor: sp.accessor.clone(), path: sp.path.join(rel) }
+}
+
+pub fn SourcePath.to_str(sp: SourcePath) -> str {
+    sp.accessor.show_path(sp.path)
+}
+
+pub fn SourcePath.get_physical_path(sp: SourcePath) -> Option<str> {
+    sp.accessor.get_physical_path(sp.path)
+}
+
+pub fn SourcePath.path_exists(sp: SourcePath) -> bool needs { std.sys.Fs } fails { nix_util.source_accessor.AccessorError } {
+    sp.accessor.path_exists(sp.path)?
+}
+
+pub fn SourcePath.maybe_lstat(sp: SourcePath) -> Option<nix_util.source_accessor.Stat> needs { std.sys.Fs } fails { nix_util.source_accessor.AccessorError } {
+    sp.accessor.maybe_lstat(sp.path)?
+}
+
+pub fn SourcePath.lstat(sp: SourcePath) -> nix_util.source_accessor.Stat needs { std.sys.Fs } fails { nix_util.source_accessor.AccessorError } {
+    sp.accessor.lstat(sp.path)?
+}
+
+pub fn SourcePath.read_file(sp: SourcePath) -> Vec<u8> needs { std.sys.Fs } fails { nix_util.source_accessor.AccessorError } {
+    sp.accessor.read_file(sp.path)?
+}
+
+pub fn SourcePath.read_file_str(sp: SourcePath) -> str needs { std.sys.Fs } fails { nix_util.source_accessor.AccessorError } {
+    sp.accessor.read_file_str(sp.path)?
+}
+
+pub fn SourcePath.read_directory(sp: SourcePath) -> Vec<nix_util.source_accessor.DirEntry> needs { std.sys.Fs } fails { nix_util.source_accessor.AccessorError } {
+    sp.accessor.read_directory(sp.path)?
+}
+
+pub fn SourcePath.read_link(sp: SourcePath) -> str needs { std.sys.Fs } fails { nix_util.source_accessor.AccessorError } {
+    sp.accessor.read_link(sp.path)?
+}
+
+pub fn SourcePath.hash_path(
+    sp: SourcePath,
+    algo: nix_util.hash.HashAlgorithm,
+) -> nix_util.hash.Hash needs { std.sys.Fs } fails { nix_util.source_accessor.AccessorError } {
+    sp.accessor.hash_path(sp.path, algo)?
+}

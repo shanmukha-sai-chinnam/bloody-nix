@@ -1,0 +1,14 @@
+namespace nix_util.repair_flag
+
+// Port of `src/libutil/include/nix/util/repair-flag.hh` (`9` lines).
+
+/// Whether store operations should attempt to repair corrupted entries.
+@derive(Copy, Eq, Show)
+pub enum RepairFlag {
+    NoRepair
+    Repair
+}
+
+pub fn RepairFlag.is_repair(f: RepairFlag) -> bool {
+    f == .Repair
+}

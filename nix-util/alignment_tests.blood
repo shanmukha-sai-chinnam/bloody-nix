@@ -1,0 +1,50 @@
+namespace nix_util.alignment
+
+// Ports tests from `upstream/nix/src/libutil-tests/alignment.cc`.
+
+test "align_up aligns values, rejects non-powers-of-two, and guards overflow" {
+    assert align_up_u64(0u64, 8u64)? == 0u64
+    for i in 1u64..=8u64 {
+        assert align_up_u64(i, 8u64)? == 8u64
+    }
+    assert align_up_u64(u64.MAX, 1u64)? == u64.MAX
+    assert align_up_u64(u64.MAX - 15u64, 16u64)? == (u64.MAX - 15u64) & (u64.MAX ^ 15u64)
+    assert align_up_u32(u32.MAX - 15u32, 16u32)? == (u32.MAX - 15u32) & (u32.MAX ^ 15u32)
+    assert align_up_u8(240u8, 16u8)? == 240u8
+
+    let bad_pow = try {
+        let _ = align_up_u64(1u64, 42u64)?
+        false
+    } catch {
+        AlignmentError.NotPowerOfTwo { alignment } => alignment == 42u64
+        AlignmentError.Overflow { .. } => false
+    }
+    assert bad_pow
+
+    let zero_pow = try {
+        let _ = align_up_u64(1u64, 0u64)?
+        false
+    } catch {
+        AlignmentError.NotPowerOfTwo { .. } => true
+        AlignmentError.Overflow { .. } => false
+    }
+    assert zero_pow
+
+    let ovf_u64 = try {
+        let _ = align_up_u64(u64.MAX - 14u64, 16u64)?
+        false
+    } catch {
+        AlignmentError.Overflow { .. } => true
+        AlignmentError.NotPowerOfTwo { .. } => false
+    }
+    assert ovf_u64
+
+    let ovf_u8 = try {
+        let _ = align_up_u8(241u8, 16u8)?
+        false
+    } catch {
+        AlignmentError.Overflow { .. } => true
+        AlignmentError.NotPowerOfTwo { .. } => false
+    }
+    assert ovf_u8
+}

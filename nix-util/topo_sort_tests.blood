@@ -1,0 +1,97 @@
+namespace nix_util.topo_sort
+
+// Ports tests from `upstream/nix/src/libutil-tests/topo-sort.cc`.
+
+priv fn edge_list(xs: [str]) -> Vec<str> {
+    let out = Vec.with_capacity<str>(xs.len())
+    for i in 0..xs.len() {
+        out.push(xs[i].clone())
+    }
+    out
+}
+
+priv fn is_valid_order(sorted: [str], graph: Map<str, Vec<str>>) -> bool {
+    let pos = Map.new<str, u64>()
+    for i in 0..sorted.len() {
+        let _ = pos.insert(sorted[i].clone(), i)
+    }
+    for i in 0..sorted.len() {
+        let p = sorted[i]
+        if graph.get_cloned(p) is .Some(children) {
+            for j in 0..children.len() {
+                let c = children[j]
+                if c != p && pos.get_cloned(c) is .Some(cpos) {
+                    if i > cpos {
+                        return false
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
+test "topo_sort handles empty, single, chains, DAGs, missing refs, and self-loops" {
+    let g_empty = Map.new<str, Vec<str>>()
+    let empty_nodes: Vec<str> = []
+    assert topo_sort(empty_nodes.view_of(), g_empty) == .Sorted { items: [] }
+
+    let g_chain = Map.new<str, Vec<str>>()
+    let _ = g_chain.insert("A", edge_list(["B"]))
+    let _ = g_chain.insert("B", edge_list(["C"]))
+    let chain_res = topo_sort(["C", "A", "B"], g_chain)
+    assert chain_res == .Sorted { items: edge_list(["A", "B", "C"]) }
+
+    // Missing reference Z ignored
+    let g_miss = Map.new<str, Vec<str>>()
+    let _ = g_miss.insert("A", edge_list(["B", "Z"]))
+    assert topo_sort(["A", "B"], g_miss) == .Sorted { items: edge_list(["A", "B"]) }
+
+    // Self-loop ignored
+    let g_self = Map.new<str, Vec<str>>()
+    let _ = g_self.insert("A", edge_list(["B"]))
+    let _ = g_self.insert("B", edge_list(["B", "C"]))
+    assert topo_sort(["A", "B", "C"], g_self) == .Sorted { items: edge_list(["A", "B", "C"]) }
+
+    // Complex DAG
+    let g_dag = Map.new<str, Vec<str>>()
+    let _ = g_dag.insert("A", edge_list(["B", "C", "D"]))
+    let _ = g_dag.insert("B", edge_list(["E", "F"]))
+    let _ = g_dag.insert("C", edge_list(["E", "F"]))
+    let _ = g_dag.insert("D", edge_list(["G"]))
+    let _ = g_dag.insert("E", edge_list(["H"]))
+    let _ = g_dag.insert("F", edge_list(["H"]))
+    let _ = g_dag.insert("G", edge_list(["H"]))
+    match topo_sort(["A", "B", "C", "D", "E", "F", "G", "H"], g_dag) {
+        .Sorted { items } => {
+            assert items.len() == 8
+            assert is_valid_order(items.view_of(), g_dag)
+        }
+        .CycleDetected { .. } => { assert false }
+    }
+}
+
+test "topo_sort detects two-node, three-node, and branched cycles" {
+    let g2 = Map.new<str, Vec<str>>()
+    let _ = g2.insert("A", edge_list(["B"]))
+    let _ = g2.insert("B", edge_list(["A"]))
+    match topo_sort(["A", "B"], g2) {
+        .CycleDetected { cycle } => {
+            assert (cycle.path == "A" && cycle.parent == "B")
+                || (cycle.path == "B" && cycle.parent == "A")
+        }
+        .Sorted { .. } => { assert false }
+    }
+
+    let g3 = Map.new<str, Vec<str>>()
+    let _ = g3.insert("A", edge_list(["B"]))
+    let _ = g3.insert("B", edge_list(["C"]))
+    let _ = g3.insert("C", edge_list(["A"]))
+    let _ = g3.insert("D", edge_list(["A"]))
+    match topo_sort(["A", "B", "C", "D"], g3) {
+        .CycleDetected { cycle } => {
+            assert cycle.path != "D" && cycle.parent != "D"
+        }
+        .Sorted { .. } => { assert false }
+    }
+}

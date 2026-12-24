@@ -1,0 +1,16 @@
+namespace nix_util.split
+
+// Tests for `nix_util.split`.
+
+test "split_prefix_to and split_prefix handle matches, empty parts, and misses" {
+    assert split_prefix_to("foo:bar:baz", ':') == .Some(("foo", "bar:baz"))
+    assert split_prefix_to(":rest", ':') == .Some(("", "rest"))
+    assert split_prefix_to("head:", ':') == .Some(("head", ""))
+    assert split_prefix_to("nosep", ':').is_none()
+    assert split_prefix_to("", ':').is_none()
+
+    assert split_prefix("hello world", "hello ") == .Some("world")
+    assert split_prefix("exact", "exact") == .Some("")
+    assert split_prefix("abc", "").is_some()
+    assert split_prefix("abc", "xyz").is_none()
+}

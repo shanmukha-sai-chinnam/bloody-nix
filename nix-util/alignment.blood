@@ -1,0 +1,63 @@
+namespace nix_util.alignment
+
+// Port of `src/libutil/include/nix/util/alignment.hh` (`28` lines).
+// Replaces `assert` on non-power-of-two alignments with typed `AlignmentError`.
+
+/// Errors raised by `align_up_*`.
+@derive(Copy, Eq, Show)
+pub enum AlignmentError {
+    NotPowerOfTwo { alignment: u64 }
+    Overflow { value: u64, alignment: u64 }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn AlignmentError.message(err: AlignmentError) -> str {
+    match err {
+        .NotPowerOfTwo { alignment } => "alignment ${alignment} must be a power of 2"
+        .Overflow { value, alignment } => "can't align ${value} to ${alignment}: value is too large"
+    }
+}
+
+priv fn is_power_of_two(n: u64) -> bool {
+    n != 0u64 && (n & (n - 1u64)) == 0u64
+}
+
+/// Aligns `val` upwards to a multiple of `alignment` (must be a power of 2).
+pub fn align_up_u64(val: u64, alignment: u64) -> u64 fails { AlignmentError } {
+    if !is_power_of_two(alignment) {
+        fail .NotPowerOfTwo { alignment: alignment }
+    }
+    let add = alignment - 1u64
+    if val > u64.MAX - add {
+        fail .Overflow { value: val, alignment: alignment }
+    }
+    (val + add) & (u64.MAX ^ add)
+}
+
+/// Aligns a `u32` upwards to a multiple of `alignment` (must be a power of 2).
+pub fn align_up_u32(val: u32, alignment: u32) -> u32 fails { AlignmentError } {
+    let a = alignment.to_u64()
+    if !is_power_of_two(a) {
+        fail .NotPowerOfTwo { alignment: a }
+    }
+    let add = a - 1u64
+    let v = val.to_u64()
+    if v > u32.MAX.to_u64() - add {
+        fail .Overflow { value: v, alignment: a }
+    }
+    ((v + add) & (u64.MAX ^ add)).to_u32()
+}
+
+/// Aligns a `u8` upwards to a multiple of `alignment` (must be a power of 2).
+pub fn align_up_u8(val: u8, alignment: u8) -> u8 fails { AlignmentError } {
+    let a = alignment.to_u64()
+    if !is_power_of_two(a) {
+        fail .NotPowerOfTwo { alignment: a }
+    }
+    let add = a - 1u64
+    let v = val.to_u64()
+    if v > 255u64 - add {
+        fail .Overflow { value: v, alignment: a }
+    }
+    ((v + add) & (u64.MAX ^ add)).to_u8()
+}

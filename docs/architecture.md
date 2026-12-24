@@ -34,6 +34,7 @@ bloody-nix/
     ├── AGENTS.md
     ├── package.blood
     ├── lib.blood
+    ├── alignment.blood
     ├── ansicolor.blood
     ├── args.blood
     ├── base16.blood
@@ -73,13 +74,17 @@ bloody-nix/
     ├── pos_table.blood
     ├── position.blood
     ├── posix_source_accessor.blood
+    ├── repair_flag.blood
     ├── serialise.blood
     ├── source_accessor.blood
+    ├── source_path.blood
+    ├── split.blood
     ├── strings.blood
     ├── suggestions.blood
     ├── table.blood
     ├── tarfile.blood
     ├── terminal.blood
+    ├── topo_sort.blood
     ├── union_source_accessor.blood
     ├── url.blood
     ├── xml_writer.blood
@@ -147,6 +152,11 @@ bloody-nix/
 | `caching_source_accessor` | `boost::concurrent_flat_map`, virtual `SourceAccessor` | Positive `lstat`/`read_link` `Map` cache (`get_cloned`) over `PosixSourceAccessor` |
 | `mounted_source_accessor` | `boost::concurrent_flat_map`, `assert` on root mount | Deepest-prefix mount table returning `AccessorError` when root missing |
 | `union_source_accessor` | Virtual `ref<SourceAccessor>` | First-wins overlay over `Vec<MemorySourceAccessor>` with non-overriding `read_directory` |
+| `source_path` | `assert` on `parent()` at root, virtual accessor ref | Pairs `PosixSourceAccessor` + `CanonPath`; `parent()` returns `Option<SourcePath>` |
+| `alignment` | `assert` on non-power-of-two alignment | Typed `AlignmentError` (`NotPowerOfTwo`, `Overflow`) for `u8`/`u32`/`u64` |
+| `split` | In-place `string_view&` mutation | Pure functions returning `Option<(str, str)>` / `Option<str>` |
+| `topo_sort` | `std::set` / `std::variant` template | Deduplicated reverse-topological sort over `str` nodes with `Cycle { path, parent }` |
+| `repair_flag` | `enum RepairFlag : bool` | Typed `RepairFlag { NoRepair, Repair }` |
 
 ## Toolchain Notes
 

@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | Split into 6.1–6.6 (6.1: 4 / 15 units ported) | In progress (150 / 150 tests) |
+| Phase 6 | Split into 6.1–6.6 (6.1: 5 `.cc` + 4 `.hh` ported) | In progress (155 / 155 tests) |
 
 ## Easy — Pure Logic (18 / 18 files · 3,136 C++ lines)
 
@@ -71,9 +71,11 @@ OS FD and Boost.Coroutine2 stream classes from `serialise.cc` are deferred to Me
 | `posix-source-accessor.cc` | `nix-util/posix_source_accessor.blood` | 1,009 | `posix_source_accessor_tests.blood` (zero-FFI directory/file/symlink roots, `SymlinkNotAllowed`, NAR hash match) |
 | `tarfile.cc` | `nix-util/tarfile.blood` | 313 | `tarfile_tests.blood` (zero-FFI USTAR/PAX/GNU `@LongLink`, `..`/abs rejection, hardlinks, `.tar.gz`) |
 
-## Phase 6 — Subphases
+## Phase 6 — Subphases & Exhaustive Gap Inventory
 
-### 6.1 — Remaining `libutil` helpers & accessors *(in progress · 4 done)*
+Ground truth against `upstream/nix/src/libutil`: **`64` top-level `.cc` files** (`49` covered by Blood modules; `15` remaining below), **`42` header-only `.hh` files**, and **`8` source subdirs** (`async/`, `linux/`, `unix/`, `darwin/`, `freebsd/`, `windows/`, `memory-source-accessor/`, `widecharwidth/`).
+
+### 6.1 — Remaining `libutil` helpers, accessors & header-only utilities *(in progress · 5 `.cc` + 4 `.hh` done)*
 
 | Upstream File | Blood Module | C++ Lines | Tests / Verification |
 |---|---|---:|---|
@@ -81,17 +83,35 @@ OS FD and Boost.Coroutine2 stream classes from `serialise.cc` are deferred to Me
 | `caching-source-accessor.cc` | `nix-util/caching_source_accessor.blood` | 108 | `caching_source_accessor_tests.blood` (positive `lstat`/`read_link` cache + `invalidate_cache`) |
 | `mounted-source-accessor.cc` | `nix-util/mounted_source_accessor.blood` | 124 | `mounted_source_accessor_tests.blood` (deepest mount dispatch) |
 | `union-source-accessor.cc` | `nix-util/union_source_accessor.blood` | 114 | `union_source_accessor_tests.blood` (first-wins overlay, unioned `read_directory`) |
+| `source-path.cc` | `nix-util/source_path.blood` | 93 | `source_path_tests.blood` (`base_name`, `parent`, `join`, `read_file`, `hash_path`) |
+| `alignment.hh` | `nix-util/alignment.blood` | 28 | `alignment_tests.blood` (`u8`/`u32`/`u64`, non-power-of-two, overflow) |
+| `split.hh` | `nix-util/split.blood` | 38 | `split_tests.blood` (`split_prefix_to`, `split_prefix`) |
+| `repair-flag.hh` | `nix-util/repair_flag.blood` | 9 | type-only (`NoRepair` / `Repair`) |
+| `topo-sort.hh` | `nix-util/topo_sort.blood` | 68 | `topo_sort_tests.blood` (chains, DAGs, self-loops, missing refs, 2/3-node cycles) |
 
-Remaining in 6.1:
-- `source-path.cc`, `compute-levels.cc`, `os-canon-path.cc`, `os-filename.cc`, `exit.cc`, `executable-path.cc`, `current-process.cc`, `util.cc`
-- `bump-memory-resource.cc`, `library-versions.cc`, `register-library-versions.cc` (evaluate as C++-only / minimal stubs)
+Remaining top-level `.cc` in 6.1 (**10 files**):
+- `bump-memory-resource.cc` (`130`), `compute-levels.cc` (`45`), `current-process.cc` (`139`), `executable-path.cc` (`100`), `exit.cc` (`7`), `library-versions.cc` (`31`), `os-canon-path.cc` (`144`), `os-filename.cc` (`46`), `register-library-versions.cc` (`68`), `util.cc` (`349`)
 
-### 6.2 — OS & IPC primitives (Linux-first)
-- `signals.cc`, `users.cc`, `unix-domain-socket.cc`, `processes.cc`
-- `unix/` and `linux/` backends (`darwin/`, `freebsd/`, `windows/` deferred until Linux parity)
+Remaining pure-logic header-only utilities in 6.1 (previously unlisted!):
+- `sort.hh` (`297` lines + `sort.cc` test — PeekSort)
+- `lru-cache.hh` (`144` lines + `lru-cache.cc` test)
+- `with-top.hh` (`99` lines + `with-top.cc` test)
+- `chunked-vector.hh` (`147` lines + `chunked-vector.cc` test)
+- `pool.hh` (`226` lines + `pool.cc` test)
+- `memo.hh` (`40` lines + `memo.cc` test)
+- `pos-idx.hh` (`65` lines)
+- `file-system-at.hh` (`270` lines + `file-system-at.cc` test — `*at` FDs, Phase 6.2)
+- `widecharwidth/` (`1` file, `419` lines — compact subset currently in `terminal.blood`)
+- `memory-source-accessor/` (`1` file, `171` lines — verify parity against `memory_source_accessor.blood`)
 
-### 6.3 — Concurrency & streaming
-- `thread-pool.cc`, `async/`
+### 6.2 — OS & IPC primitives (Linux-first · 4 `.cc` + 2 subdirs)
+- `signals.cc` (`154`), `users.cc` (`93`), `unix-domain-socket.cc` (`355`), `processes.cc` (`99`)
+- `unix/` (`14` files, `2,276` lines), `linux/` (`6` files, `905` lines), `file-system-at.hh` (`270`)
+- Deferred platform backends: `darwin/` (`140`), `freebsd/` (`125`), `windows/` (`1,805`)
+- Deferred POSIX parts of `file-descriptor.cc` (`retryOnBlock`/`poll`, `fcntl`, `Pipe`/`SelfPipe`, `dupDescriptor`, `closeExtraFDs`, `pty` `EIO`) and `file-system.cc` (`chmod`/`chown`, `setWriteTime`, `O_TMPFILE`/`mkstemp`)
+
+### 6.3 — Concurrency & streaming (1 `.cc` + 1 subdir + `closure.hh`)
+- `thread-pool.cc` (`167`), `async/` (`2` files, `81` lines), `closure.hh` (`184`)
 - Deferred OS FD and coroutine streams from `serialise.cc`
 
 ### 6.4 — `libstore`

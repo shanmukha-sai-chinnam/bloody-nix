@@ -1,0 +1,26 @@
+namespace nix_util.source_path
+
+// Tests for `nix_util.source_path`.
+
+test "SourcePath joins, inspects parent/base_name, reads files, and hashes paths" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.with_prefix("bloody-nix-srcpath")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+
+        nix_util.file_system.create_dirs("${dir}/sub")?
+        nix_util.file_system.write_file_str("${dir}/sub/hi.txt", "hello", 420u32, false)?
+
+        let root_sp = host_path(dir, true)?
+        assert root_sp.base_name() == "source"
+        assert root_sp.parent().is_none()
+
+        let sub_cp = nix_util.canon_path.parse("/sub/hi.txt")?
+        let file_sp = root_sp.join(sub_cp)
+        assert file_sp.base_name() == "hi.txt"
+        assert file_sp.read_file_str()? == "hello"
+        assert file_sp.path_exists()?
+        assert file_sp.parent().is_some()
+        assert root_sp.hash_path(.SHA256)? == nix_util.fs_nar.hash_fs_path(dir, .SHA256)?
+    }
+}

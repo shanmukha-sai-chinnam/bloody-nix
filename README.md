@@ -30,11 +30,11 @@
 | Phase 3 | Hashing + NAR (`hash`, `nar` via `std.crypto` + `std.hash.Blake3`) | Complete · verified vs `nix 2.35.6` |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Complete · see [benchmarks](docs/benchmarks.md) |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Complete · 145 / 145 tests |
-| Phase 6 | Split into 6.1–6.6 (6.1: 4 / 15 units ported) | In progress · 150 / 150 tests |
+| Phase 6 | Split into 6.1–6.6 (6.1: 5 `.cc` + 4 `.hh` ported) | In progress · 155 / 155 tests |
 
 | Package | Contents | Verification |
 |---|---|---|
-| `nix_util` | 49 modules: `ansicolor`, `args`, `base16`, `base64`, `base_nix32`, `caching_source_accessor`, `canon_path`, `checked_arithmetic`, `compression`, `compression_algo`, `compression_settings`, `config_global`, `configuration`, `crypto`, `english`, `environment_variables`, `error`, `experimental_features`, `file_content_address`, `file_descriptor`, `file_system`, `filename`, `fs_nar`, `fs_sink`, `git`, `hash`, `hilite`, `json_utils`, `logging`, `memory_source_accessor`, `merkle_files`, `mounted_source_accessor`, `nar`, `nar_accessor`, `nar_cache`, `nar_listing`, `pos_table`, `position`, `posix_source_accessor`, `serialise`, `source_accessor`, `strings`, `suggestions`, `table`, `tarfile`, `terminal`, `union_source_accessor`, `url`, `xml_writer` | 150 / 150 passing |
+| `nix_util` | 54 modules (`49` `.cc`-backed + `alignment`, `ansicolor`, `repair_flag`, `split`, `topo_sort`): see [roadmap](docs/roadmap.md) for the full 1-to-1 inventory against `upstream/nix/src/libutil` | 155 / 155 passing |
 | `bloody_nix_hash` | Standalone CLI (`file`, `path`, `convert`; 339 KB release binary, zero C FFI) | 13 / 13 exact matches vs `nix 2.35.6` (MD5, SHA-1, SHA-256, SHA-512, BLAKE3) |
 
 Reference C++ commit: `NixOS/nix` `1e58ec10a440517a3ff81decac8d501f369ac3d6`.
