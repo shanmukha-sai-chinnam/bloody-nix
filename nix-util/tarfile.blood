@@ -46,7 +46,7 @@ pub fn TarError.message(err: TarError) -> str {
         .HardlinkNotFound { path, target } => "hardlink '${path}' references missing entry '${target}'"
         .Accessor { err: aerr } => aerr.message()
         .Sink { err: serr } => serr.message()
-        .Compression { .. } => "decompression error while unpacking tarball"
+        .Compression { err: cerr } => cerr.message()
     }
 }
 
@@ -86,6 +86,19 @@ priv fn is_zero_block(block: [u8]) -> bool {
     true
 }
 
+priv fn parse_cstr_lossy(field: [u8]) -> str {
+    let end = field.len()
+    for i in 0..field.len() {
+        if field[i] == 0u8 {
+            end = i
+            break
+        }
+    }
+    let b = std.bytes.Bytes.with_capacity(end)
+    b.push_bytes(field[0..end])
+    b.into_str_lossy()
+}
+
 priv fn parse_cstr_trim(field: [u8]) -> str fails { TarError } {
     let end = field.len()
     for i in 0..field.len() {
@@ -122,7 +135,7 @@ priv fn parse_octal(field: [u8], label: str) -> u64 fails { TarError } {
     val
 }
 
-priv fn verify_checksum(header: [u8], raw_name: str) fails { TarError } {
+priv fn verify_checksum(header: [u8]) fails { TarError } {
     let expected = parse_octal(header[148..156], "chksum")?
     let sum: u64 = 0
     for i in 0..BLOCK_SIZE {
@@ -133,7 +146,7 @@ priv fn verify_checksum(header: [u8], raw_name: str) fails { TarError } {
         }
     }
     if sum != expected {
-        fail .BadChecksum { path: raw_name.clone() }
+        fail .BadChecksum { path: parse_cstr_lossy(header[0..100]) }
     }
 }
 
@@ -247,28 +260,21 @@ pub fn parse_tar(data: [u8]) -> TarContents fails { TarError } {
             break
         }
 
-        let name_field = parse_cstr_trim(header[0..100])?
-        verify_checksum(header, name_field)?
+        verify_checksum(header)?
         let mode = parse_octal(header[100..108], "mode")?
         let size = parse_octal(header[124..136], "size")?
         let mtime = parse_octal(header[136..148], "mtime")?
         let typeflag = header[156]
-        let link_field = parse_cstr_trim(header[157..257])?
-        let magic = parse_cstr_trim(header[257..263])?
-        let prefix = if magic == "ustar" || magic == "ustar " {
-            parse_cstr_trim(header[345..500])?
-        } else {
-            ""
-        }
+        let magic = parse_cstr_lossy(header[257..263])
 
         if size > data.len() - pos {
-            fail .TruncatedData { path: name_field }
+            fail .TruncatedData { path: parse_cstr_lossy(header[0..100]) }
         }
         let payload = data[pos..(pos + size)]
         let rem = size % BLOCK_SIZE
         let pad = if rem == 0 { 0u64 } else { BLOCK_SIZE - rem }
         if pad > data.len() - (pos + size) {
-            fail .TruncatedData { path: name_field }
+            fail .TruncatedData { path: parse_cstr_lossy(header[0..100]) }
         }
         pos += size + pad
 
@@ -297,15 +303,23 @@ pub fn parse_tar(data: [u8]) -> TarContents fails { TarError } {
             continue
         }
 
+        // Decode header name/prefix/link only when not overridden by PAX or GNU @LongLink,
+        // so headers truncated mid-UTF-8 character by tar still unpack cleanly.
         let effective_name = match pax_path {
             .Some(p) => p.clone()
             .None => match gnu_long_name {
                 .Some(gn) => gn.clone()
                 .None => {
+                    let name_field = parse_cstr_trim(header[0..100])?
+                    let prefix = if magic == "ustar" || magic == "ustar " {
+                        parse_cstr_trim(header[345..500])?
+                    } else {
+                        ""
+                    }
                     if !prefix.is_empty() {
                         "${prefix}/${name_field}"
                     } else {
-                        name_field.clone()
+                        name_field
                     }
                 }
             }
@@ -314,7 +328,7 @@ pub fn parse_tar(data: [u8]) -> TarContents fails { TarError } {
             .Some(l) => l.clone()
             .None => match gnu_long_link {
                 .Some(gl) => gl.clone()
-                .None => link_field.clone()
+                .None => parse_cstr_trim(header[157..257])?
             }
         }
         pax_path = .None

@@ -247,4 +247,25 @@ test "tarfile handles valid PAX path/linkpath and malformed PAX length safely" {
         TarError.Compression { .. } => false
     }
     assert oct_err
+
+    // PAX path= overrides a header name truncated mid-UTF-8 (invalid byte 0xC3)
+    let trunc_utf8 = std.bytes.Bytes.new()
+    append_tar_entry(mut trunc_utf8, "pax_hdr", 120u8, 0u64, 0u64, "", std.bytes.of_str("16 path=ok/utf8\n").view_of())
+    append_tar_entry(mut trunc_utf8, "placeholder", 48u8, 420u64, 5u64, "", std.bytes.of_str("hi").view_of())
+    append_eof(mut trunc_utf8)
+    let t_raw = trunc_utf8.into_vec()
+    // Corrupt byte 0 of the second header (offset 1024) with lone 0xC3 and recompute checksum
+    t_raw[1024] = 0xc3
+    for i in 1172..1180 {
+        t_raw[i] = 32u8
+    }
+    let tsum: u64 = 0
+    for i in 1024..1536 {
+        tsum += t_raw[i].to_u64()
+    }
+    write_octal(mut t_raw, 1172, 7, tsum)
+    t_raw[1179] = 32u8
+    let (acc_utf8, _) = unpack_tar_to_memory(t_raw.view_of())?
+    let cp_u = nix_util.canon_path.parse("/ok/utf8")?
+    assert acc_utf8.read_file_str(cp_u)? == "hi"
 }
