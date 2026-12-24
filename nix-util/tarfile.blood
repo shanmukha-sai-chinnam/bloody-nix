@@ -16,8 +16,16 @@ namespace nix_util.tarfile
 // - Zip archives, `bzip2`/`xz`/`lzma`/`lz4`/`lzip`/`compress` filters, `mac-ext` metadata.
 // - GNU base-256 numeric fields (USTAR octal only).
 // - Boost.Coroutine2 `sourceToSink` unwind semantics.
+//
+// Intentional differences from upstream:
+// - `unpack_tar_to_path` delegates to `restore_from_memory_to_path` and fails with
+//   `AlreadyExists` when `dest_dir` already exists (stricter than upstream `createDirs`).
+// - `unpack_tar_contents_to_memory` uses non-strict `add_*` so duplicate entries overwrite
+//   earlier ones (use `DEFAULT_MAX_UNPACKED` / `unpack_tar_contents_to_memory_with_limit`
+//   to bound total unpacked bytes across hardlinks).
 
 pub const BLOCK_SIZE: u64 = 512
+pub const DEFAULT_MAX_UNPACKED: u64 = 268435456
 
 /// Typed errors raised when reading or unpacking tar archives.
 @derive(Eq, Show)
@@ -29,6 +37,7 @@ pub enum TarError {
     InvalidPath { path: str }
     UnsupportedType { path: str, typeflag: u8 }
     HardlinkNotFound { path: str, target: str }
+    UnpackBudgetExceeded { path: str, max_bytes: u64 }
     Accessor { err: nix_util.source_accessor.AccessorError }
     Sink { err: nix_util.fs_sink.SinkError }
     Compression { err: nix_util.compression.CompressionError }
@@ -44,6 +53,7 @@ pub fn TarError.message(err: TarError) -> str {
         .InvalidPath { path } => "unsafe or invalid tar path '${path}'"
         .UnsupportedType { path, typeflag } => "file '${path}' in tarball has unsupported typeflag ${typeflag}"
         .HardlinkNotFound { path, target } => "hardlink '${path}' references missing entry '${target}'"
+        .UnpackBudgetExceeded { path, max_bytes } => "unpacking '${path}' exceeds maximum budget of ${max_bytes} bytes"
         .Accessor { err: aerr } => aerr.message()
         .Sink { err: serr } => serr.message()
         .Compression { err: cerr } => cerr.message()
@@ -206,13 +216,13 @@ priv fn parse_pax_records(data: [u8]) -> (Option<str>, Option<str>) fails { TarE
         let sp = pos
         while sp < data.len() && data[sp] >= 48u8 && data[sp] <= 57u8 {
             if len > (u64.MAX - 9u64) / 10u64 {
-                break
+                fail .InvalidPath { path: "<pax length overflow>" }
             }
             len = len * 10u64 + (data[sp] - 48u8).to_u64()
             sp += 1
         }
         if sp == pos || sp >= data.len() || data[sp] != 32u8 || len <= (sp - pos) + 1 || len > data.len() - pos {
-            break
+            fail .InvalidPath { path: "<malformed pax record>" }
         }
         let rec_end = pos + len
         let rec_start = sp + 1
@@ -311,7 +321,7 @@ pub fn parse_tar(data: [u8]) -> TarContents fails { TarError } {
                 .Some(gn) => gn.clone()
                 .None => {
                     let name_field = parse_cstr_trim(header[0..100])?
-                    let prefix = if magic == "ustar" || magic == "ustar " {
+                    let prefix = if magic == "ustar" {
                         parse_cstr_trim(header[345..500])?
                     } else {
                         ""
@@ -376,14 +386,17 @@ pub fn parse_tar(data: [u8]) -> TarContents fails { TarError } {
     TarContents { entries: entries, last_modified: last_modified }
 }
 
-/// Unpacks parsed `TarContents` into a `MemorySourceAccessor`, resolving hardlinks.
-pub fn unpack_tar_contents_to_memory(
+/// Unpacks parsed `TarContents` into a `MemorySourceAccessor`, resolving hardlinks
+/// while enforcing a cumulative `max_unpacked` byte limit across regular files and hardlinks.
+pub fn unpack_tar_contents_to_memory_with_limit(
     tar: TarContents,
+    max_unpacked: u64,
 ) -> nix_util.memory_source_accessor.MemorySourceAccessor fails { TarError } {
     let acc = nix_util.memory_source_accessor.new()
     acc.add_directory(nix_util.canon_path.root()) catch {
         err => { fail .Accessor { err: err } }
     }
+    let total_bytes: u64 = 0
     for i in 0..tar.entries.len() {
         let e = tar.entries[i]
         match e.kind {
@@ -393,6 +406,11 @@ pub fn unpack_tar_contents_to_memory(
                 }
             }
             .Regular => {
+                let sz = e.contents.len()
+                if sz > max_unpacked - total_bytes {
+                    fail .UnpackBudgetExceeded { path: e.path.abs(), max_bytes: max_unpacked }
+                }
+                total_bytes += sz
                 acc.add_file(e.path, e.contents, e.executable) catch {
                     err => { fail .Accessor { err: err } }
                 }
@@ -414,6 +432,11 @@ pub fn unpack_tar_contents_to_memory(
                     let bytes = acc.read_file(target_cp) catch {
                         err => { fail .Accessor { err: err } }
                     }
+                    let sz = bytes.len()
+                    if sz > max_unpacked - total_bytes {
+                        fail .UnpackBudgetExceeded { path: e.path.abs(), max_bytes: max_unpacked }
+                    }
+                    total_bytes += sz
                     acc.add_file(e.path, bytes, info.is_executable) catch {
                         err => { fail .Accessor { err: err } }
                     }
@@ -431,6 +454,14 @@ pub fn unpack_tar_contents_to_memory(
         }
     }
     acc
+}
+
+/// Unpacks parsed `TarContents` into a `MemorySourceAccessor`, resolving hardlinks
+/// with `DEFAULT_MAX_UNPACKED` cumulative byte cap.
+pub fn unpack_tar_contents_to_memory(
+    tar: TarContents,
+) -> nix_util.memory_source_accessor.MemorySourceAccessor fails { TarError } {
+    unpack_tar_contents_to_memory_with_limit(tar, DEFAULT_MAX_UNPACKED)?
 }
 
 /// Parses and unpacks an uncompressed tar archive into a `MemorySourceAccessor`.

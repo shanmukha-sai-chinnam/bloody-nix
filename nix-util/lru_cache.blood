@@ -1,8 +1,8 @@
 namespace nix_util.lru_cache
 
 // Port of `src/libutil/include/nix/util/lru-cache.hh` (`144` lines).
-// Single-threaded LRU cache backed by a `Vec<(str, str)>`? Wait:
-// keyed by `K: str` / generic value `V` (`LruCache<V>`), ordered oldest -> newest.
+// Single-threaded LRU cache keyed by `str` with generic value `V` (`LruCache<V>`),
+// ordered oldest -> newest.
 // `get` and `upsert` promote accessed entries to the back (most recently used).
 //
 // Note: `Vec` index promotion is simple, cache-friendly, and zero-pointer/zero-unsafe

@@ -23,6 +23,13 @@ test "is_in_dir and is_dir_or_in_dir match upstream cases" {
     assert !is_in_dir("/foo/.", "/foo")
     assert !is_in_dir("/foo/../bar", "/foo")
     assert !is_in_dir("/foobar", "/foo")
+    assert is_in_dir("a", ".")
+    assert is_in_dir("./a", ".")
+    assert is_in_dir("..foo", ".")
+    assert !is_in_dir(".", ".")
+    assert !is_in_dir("..", ".")
+    assert !is_in_dir("../a", ".")
+    assert !is_in_dir("/a", ".")
 
     assert is_dir_or_in_dir("/nix", "/nix")
     assert is_dir_or_in_dir("/", "/")

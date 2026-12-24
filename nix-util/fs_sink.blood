@@ -14,7 +14,8 @@ namespace nix_util.fs_sink
 // - `RestoreSinkHooks` post-order callbacks (`directoryDone`, `regularFileCreated`,
 //   `symlinkCreated`).
 // - `fchmod` after write: executable bits are set directly at creation time via
-//   `open_mode_os(..., 0o777)` (vs `0o666` for non-executable, masked by process `umask`).
+//   `open_mode_os(..., 0o777)` (vs `0o666` for non-executable). Restrictive process
+//   `umask` (e.g. `0o133`, `0o177`) can silently strip executable bits.
 // - C++ `virtual` base classes (`FileSystemObjectSink::anchor`) and `dynamic_cast<FdSink>`
 //   `copy_file_range` CoW optimization (Blood uses concrete sink types).
 
@@ -133,7 +134,7 @@ pub fn copy_recursive_to_memory(
             }
         }
         .Directory => {
-            to.add_directory(to_path) catch {
+            to.create_directory_strict(to_path) catch {
                 err => { fail .Accessor { err: err } }
             }
             let entries = from.read_directory(from_path) catch {

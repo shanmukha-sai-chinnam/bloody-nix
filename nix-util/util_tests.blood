@@ -83,4 +83,8 @@ test "get_size_unit, get_common_size_unit, and render_size match upstream" {
     assert render_size(1100 * 1024, true) == "   1.1 MiB"
     assert render_size(2 * 1024 * 1024 * 1024, true) == "   2.0 GiB"
     assert render_size(2100 * 1024 * 1024 * 1024, true) == "   2.1 TiB"
+    assert render_size(i64.MAX, false) == "8.0 EiB"
+    assert render_size(i64.MIN, false) == "-8.0 EiB"
+    assert render_size_without_unit(i64.MAX, .Zetta, false) == "0.0"
+    assert render_size_without_unit(i64.MIN, .Yotta, false) == "0.0"
 }

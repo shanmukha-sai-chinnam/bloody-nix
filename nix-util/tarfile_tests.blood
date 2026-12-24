@@ -115,6 +115,7 @@ test "tarfile rejects .. traversal, absolute paths, and bad checksum" {
         TarError.InvalidOctal { .. } => false
         TarError.UnsupportedType { .. } => false
         TarError.HardlinkNotFound { .. } => false
+        TarError.UnpackBudgetExceeded { .. } => false
         TarError.Accessor { .. } => false
         TarError.Sink { .. } => false
         TarError.Compression { .. } => false
@@ -135,6 +136,7 @@ test "tarfile rejects .. traversal, absolute paths, and bad checksum" {
         TarError.InvalidOctal { .. } => false
         TarError.UnsupportedType { .. } => false
         TarError.HardlinkNotFound { .. } => false
+        TarError.UnpackBudgetExceeded { .. } => false
         TarError.Accessor { .. } => false
         TarError.Sink { .. } => false
         TarError.Compression { .. } => false
@@ -157,6 +159,7 @@ test "tarfile rejects .. traversal, absolute paths, and bad checksum" {
         TarError.InvalidPath { .. } => false
         TarError.UnsupportedType { .. } => false
         TarError.HardlinkNotFound { .. } => false
+        TarError.UnpackBudgetExceeded { .. } => false
         TarError.Accessor { .. } => false
         TarError.Sink { .. } => false
         TarError.Compression { .. } => false
@@ -207,14 +210,73 @@ test "tarfile handles valid PAX path/linkpath and malformed PAX length safely" {
     assert acc.read_file_str(cp_f)? == "pax!"
     assert acc.read_link(cp_s)? == "pax_tgt"
 
-    // Malformed short PAX record ("1 x") must not panic or underflow slice bounds
+    // Malformed short PAX record ("1 x") must fail with InvalidPath
     let bad_pax = std.bytes.Bytes.new()
     append_tar_entry(mut bad_pax, "bad", 120u8, 0u64, 0u64, "", std.bytes.of_str("1 x").view_of())
     append_tar_entry(mut bad_pax, "safe.txt", 48u8, 420u64, 1u64, "", std.bytes.of_str("ok").view_of())
     append_eof(mut bad_pax)
-    let (acc2, _) = unpack_tar_to_memory(bad_pax.view_of())?
-    let cp_safe = nix_util.canon_path.parse("/safe.txt")?
-    assert acc2.read_file_str(cp_safe)? == "ok"
+    let bad_pax_rejected = try {
+        let _ = unpack_tar_to_memory(bad_pax.view_of())?
+        false
+    } catch {
+        TarError.InvalidPath { .. } => true
+        TarError.TruncatedHeader => false
+        TarError.TruncatedData { .. } => false
+        TarError.BadChecksum { .. } => false
+        TarError.InvalidOctal { .. } => false
+        TarError.UnsupportedType { .. } => false
+        TarError.HardlinkNotFound { .. } => false
+        TarError.UnpackBudgetExceeded { .. } => false
+        TarError.Accessor { .. } => false
+        TarError.Sink { .. } => false
+        TarError.Compression { .. } => false
+    }
+    assert bad_pax_rejected
+
+    // GNU tar magic "ustar " must ignore header[345..500] (atime/ctime/sparse metadata)
+    let gnu_tar = std.bytes.Bytes.new()
+    append_tar_entry(mut gnu_tar, "gnu.txt", 48u8, 420u64, 1u64, "", std.bytes.of_str("gnu").view_of())
+    append_eof(mut gnu_tar)
+    let g_raw = gnu_tar.into_vec()
+    g_raw[262] = 32u8 // "ustar "
+    g_raw[345] = 0xc3 // invalid UTF-8 byte in GNU metadata area
+    g_raw[346] = 47u8
+    for i in 148..156 {
+        g_raw[i] = 32u8
+    }
+    let gsum: u64 = 0
+    for i in 0..512 {
+        gsum += g_raw[i].to_u64()
+    }
+    write_octal(mut g_raw, 148, 7, gsum)
+    g_raw[155] = 32u8
+    let (acc_gnu, _) = unpack_tar_to_memory(g_raw.view_of())?
+    let cp_gnu = nix_util.canon_path.parse("/gnu.txt")?
+    assert acc_gnu.read_file_str(cp_gnu)? == "gnu"
+
+    // Hardlink amplification beyond budget fails with UnpackBudgetExceeded
+    let bomb = std.bytes.Bytes.new()
+    append_tar_entry(mut bomb, "big.bin", 48u8, 420u64, 1u64, "", std.bytes.of_str("0123456789").view_of())
+    append_tar_entry(mut bomb, "hl1", 49u8, 420u64, 1u64, "big.bin", std.bytes.of_str("").view_of())
+    append_eof(mut bomb)
+    let parsed_bomb = parse_tar(bomb.view_of())?
+    let bomb_err = try {
+        let _ = unpack_tar_contents_to_memory_with_limit(parsed_bomb, 15u64)?
+        false
+    } catch {
+        TarError.UnpackBudgetExceeded { .. } => true
+        TarError.TruncatedHeader => false
+        TarError.TruncatedData { .. } => false
+        TarError.BadChecksum { .. } => false
+        TarError.InvalidOctal { .. } => false
+        TarError.InvalidPath { .. } => false
+        TarError.UnsupportedType { .. } => false
+        TarError.HardlinkNotFound { .. } => false
+        TarError.Accessor { .. } => false
+        TarError.Sink { .. } => false
+        TarError.Compression { .. } => false
+    }
+    assert bomb_err
 
     // Invalid octal digit ('8') in size field fails with InvalidOctal (recompute checksum!)
     let bad_oct = std.bytes.Bytes.new()
@@ -242,6 +304,7 @@ test "tarfile handles valid PAX path/linkpath and malformed PAX length safely" {
         TarError.InvalidPath { .. } => false
         TarError.UnsupportedType { .. } => false
         TarError.HardlinkNotFound { .. } => false
+        TarError.UnpackBudgetExceeded { .. } => false
         TarError.Accessor { .. } => false
         TarError.Sink { .. } => false
         TarError.Compression { .. } => false

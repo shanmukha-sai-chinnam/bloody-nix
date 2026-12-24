@@ -17,7 +17,6 @@ namespace nix_util.memory_source_accessor
 pub struct MemorySourceAccessor {
     root: Option<nix_util.nar.NarNode>
     display: nix_util.source_accessor.PathDisplay
-    fingerprint: Option<str>
 }
 
 /// Creates an empty `MemorySourceAccessor` with default display prefix `«unknown»`.
@@ -25,7 +24,6 @@ pub fn new() -> MemorySourceAccessor {
     MemorySourceAccessor {
         root: .None,
         display: nix_util.source_accessor.default_path_display(),
-        fingerprint: .None,
     }
 }
 
@@ -35,7 +33,6 @@ pub fn empty_directory() -> MemorySourceAccessor {
     MemorySourceAccessor {
         root: .Some(.Directory { entries: [] }),
         display: nix_util.source_accessor.PathDisplay { prefix: "", suffix: "" },
-        fingerprint: .None,
     }
 }
 
@@ -297,6 +294,15 @@ pub fn MemorySourceAccessor.create_file_strict(
     executable: bool,
 ) fails { nix_util.source_accessor.AccessorError } {
     add_node(mut a, path, .Regular { executable: executable, contents: copy_bytes(contents) }, true)?
+}
+
+/// Strictly inserts a new empty directory, failing with `.AlreadyExists` if `path` exists
+/// (mirrors `MemorySink::createDirectory`).
+pub fn MemorySourceAccessor.create_directory_strict(
+    mut a: MemorySourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) fails { nix_util.source_accessor.AccessorError } {
+    add_node(mut a, path, .Directory { entries: [] }, true)?
 }
 
 /// Strictly inserts a new symlink, failing with `.AlreadyExists` if `path` exists

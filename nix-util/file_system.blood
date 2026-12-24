@@ -13,6 +13,10 @@ namespace nix_util.file_system
 // - `AutoDelete` RAII class (Blood uses `defer std.test.TempDir.close_quiet(move tmp)`
 //   or `defer delete_path(...)`).
 // - `DirectoryIterator` C++ input iterator (Blood returns `Vec<std.sys.DirEntry>`).
+// - `write_file` opens with `.ReadWriteCreateTrunc` (follows symlinks at `path`, unlike
+//   upstream `FinalSymlink::DontFollow`; switch to `O_NOFOLLOW` in Phase 6.2).
+// - `is_executable_file_ambient` checks `(mode & 0o111) != 0` rather than effective
+//   `access(X_OK)`.
 
 pub const MAX_SYMLINK_FOLLOW: u64 = 1024
 
@@ -144,6 +148,9 @@ pub fn is_in_dir(path: str, dir: str) -> bool {
     }
     if cp_dir == "/" {
         return cp_path.starts_with("/") && cp_path != "/"
+    }
+    if cp_dir == "." {
+        return !cp_path.starts_with("/") && cp_path != "." && cp_path != ".." && !cp_path.starts_with("../")
     }
     if !cp_path.starts_with(cp_dir) {
         return false
@@ -513,10 +520,9 @@ pub fn unlink_if_exists(path: str) needs { std.sys.Fs } fails { FsError } {
 
 /// Recursively deletes `path`; no-op if `path` does not exist (ports `nix::deletePath`).
 pub fn delete_path(path: str) needs { std.sys.Fs } fails { FsError } {
-    if !path_exists(path)? {
+    let .Some(st) = maybe_lstat(path)? else {
         return ()
     }
-    let st = lstat(path)?
     if st.kind == .Dir {
         std.sys.Fs.remove_tree(path) catch {
             err => { fail .Io { op: "deleting directory tree", err: err } }
