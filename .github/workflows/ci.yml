@@ -46,5 +46,8 @@ jobs:
       - name: Add Blood to PATH
         run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
-      - name: Run checks and tests
+      - name: Run checks, tests, CLI smoke test, and docs validation
         run: ./scripts/check.sh
+
+      - name: Run memory-guard lane
+        run: blood test --engine native --release --guard

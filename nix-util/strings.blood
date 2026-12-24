@@ -11,7 +11,8 @@ pub enum StringError {
     NullByte { at: u64 }
 }
 
-priv fn contains_byte(bytes: [u8], ch: u8) -> bool {
+/// Returns true if `ch` occurs anywhere in `bytes`.
+pub fn contains_byte(bytes: [u8], ch: u8) -> bool {
     for i in 0..bytes.len() {
         if bytes[i] == ch {
             return true

@@ -1,5 +1,7 @@
 .blood/
 upstream/
+dist/
+*.tmp
 *.exe
 *.dll
 *.pdb

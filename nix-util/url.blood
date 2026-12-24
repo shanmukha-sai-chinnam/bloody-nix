@@ -80,12 +80,7 @@ pub enum VerbatimURL {
 }
 
 priv fn contains_byte(bytes: [u8], ch: u8) -> bool {
-    for i in 0..bytes.len() {
-        if bytes[i] == ch {
-            return true
-        }
-    }
-    false
+    nix_util.strings.contains_byte(bytes, ch)
 }
 
 priv fn find_byte(bytes: [u8], from: u64, ch: u8) -> Option<u64> {

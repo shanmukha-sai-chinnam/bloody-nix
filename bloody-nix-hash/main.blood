@@ -41,6 +41,7 @@ priv fn usage() needs { std.sys.Stdio } {
     eprintln("  bloody-nix-hash file [--type md5|sha1|sha256|sha512|blake3] [--base16|--nix32|--base32|--base64|--sri] <path>")
     eprintln("  bloody-nix-hash path [--type md5|sha1|sha256|sha512|blake3] [--base16|--nix32|--base32|--base64|--sri] <path>")
     eprintln("  bloody-nix-hash convert [--hash-algo md5|sha1|sha256|sha512|blake3] [--from base16|nix32|base64|sri] --to base16|nix32|base64|sri <hash>")
+    eprintln("  bloody-nix-hash --version | --help")
 }
 
 priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
@@ -53,6 +54,9 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     if cmd == "--help" || cmd == "-h" || cmd == "help" {
         usage()
         return 0
+    }
+    if cmd == "--version" || cmd == "-V" || cmd == "version" {
+        return if println("bloody-nix-hash 0.1.0 (zero C FFI, NixOS/nix 1e58ec10 port)") { 0 } else { 1 }
     }
 
     if cmd != "file" && cmd != "path" && cmd != "convert" {

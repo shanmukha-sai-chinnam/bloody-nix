@@ -39,12 +39,13 @@ Reference C++ commit: `NixOS/nix` `1e58ec10a440517a3ff81decac8d501f369ac3d6`.
 ## Quick Start
 
 ```sh
-./scripts/check.sh
-blood build bloody_nix_hash.main --release -o bloody-nix-hash
-./bloody-nix-hash path --type blake3 --sri ./nix-util
+./scripts/check.sh              # check, lint, VM + native tests, CLI smoke test, docs check
+./scripts/check.sh --sanitizers # also run --guard, --ubsan, and --asan
+blood build bloody_nix_hash.main --release -o dist/bloody-nix-hash
+./dist/bloody-nix-hash path --type blake3 --sri ./nix-util
 ```
 
-`scripts/check.sh` runs `blood check`, `blood lint`, `BLOOD_TEST_VM=1 blood test --release` (VM lane for pure tests, native for host tests), and `blood test --engine native --release`.
+`scripts/check.sh` runs `blood check`, `blood lint`, `BLOOD_TEST_VM=1 blood test --release` (VM lane for pure tests, native for host tests), `blood test --engine native --release`, builds and smoke-tests `bloody-nix-hash`, and validates `docs/` assets and module counts.
 
 > On NixOS-WSL (`ld.bfd` binutils `2.46` + `clang 21`), bare `blood test` (`--engine native --dev`) hits a TLS link mismatch in `libblood_std`. Use `./scripts/check.sh` or `--release`.
 
