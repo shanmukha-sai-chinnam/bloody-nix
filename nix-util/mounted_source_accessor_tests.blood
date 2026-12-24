@@ -1,0 +1,28 @@
+namespace nix_util.mounted_source_accessor
+
+// Tests for `nix_util.mounted_source_accessor`.
+
+test "MountedSourceAccessor dispatches to deepest mount point" {
+    let root_fs = nix_util.memory_source_accessor.new()
+    let sub_fs = nix_util.memory_source_accessor.new()
+    let root = nix_util.canon_path.root()
+    let cp_root_file = nix_util.canon_path.parse("/top.txt")?
+    let cp_mount = nix_util.canon_path.parse("/mnt/data")?
+    let cp_sub_file = nix_util.canon_path.parse("/file.txt")?
+    let cp_mounted_file = nix_util.canon_path.parse("/mnt/data/file.txt")?
+
+    root_fs.add_directory(root)?
+    root_fs.add_file_str(cp_root_file, "root-val", false)?
+    sub_fs.add_directory(root)?
+    sub_fs.add_file_str(cp_sub_file, "mounted-val", true)?
+
+    let m = make_mounted_source_accessor(root_fs)
+    m.mount(cp_mount, sub_fs)
+
+    assert m.get_mount(cp_mount).is_some()
+    assert m.read_file_str(cp_root_file)? == "root-val"
+    assert m.read_file_str(cp_mounted_file)? == "mounted-val"
+    assert m.lstat(cp_mounted_file)?.is_executable
+    let (_, resolved_sub) = m.resolve(cp_mounted_file)?
+    assert resolved_sub.abs() == "/file.txt"
+}

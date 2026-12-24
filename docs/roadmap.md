@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | Split into 6.1–6.6 (helpers/accessors, OS/IPC, concurrency, `libstore`, `libexpr`, `libcmd`) | Next (6.1 ready) |
+| Phase 6 | Split into 6.1–6.6 (6.1: 4 / 15 units ported) | In progress (149 / 149 tests) |
 
 ## Easy — Pure Logic (18 / 18 files · 3,136 C++ lines)
 
@@ -71,11 +71,19 @@ OS FD and Boost.Coroutine2 stream classes from `serialise.cc` are deferred to Me
 | `posix-source-accessor.cc` | `nix-util/posix_source_accessor.blood` | 1,009 | `posix_source_accessor_tests.blood` (zero-FFI directory/file/symlink roots, `SymlinkNotAllowed`, NAR hash match) |
 | `tarfile.cc` | `nix-util/tarfile.blood` | 313 | `tarfile_tests.blood` (zero-FFI USTAR/PAX/GNU `@LongLink`, `..`/abs rejection, hardlinks, `.tar.gz`) |
 
-## Phase 6 — Subphases (Planned)
+## Phase 6 — Subphases
 
-### 6.1 — Remaining `libutil` helpers & accessors
-- `source-path.cc`, `caching-source-accessor.cc`, `mounted-source-accessor.cc`, `union-source-accessor.cc`
-- `compression-settings.cc`, `compute-levels.cc`, `os-canon-path.cc`, `os-filename.cc`, `exit.cc`, `executable-path.cc`, `current-process.cc`, `util.cc`
+### 6.1 — Remaining `libutil` helpers & accessors *(in progress · 4 done)*
+
+| Upstream File | Blood Module | C++ Lines | Tests / Verification |
+|---|---|---:|---|
+| `compression-settings.cc` | `nix-util/compression_settings.blood` | 63 | `compression_settings_tests.blood` (`parse`/`show`, empty optional, `UsageError` msg) |
+| `caching-source-accessor.cc` | `nix-util/caching_source_accessor.blood` | 108 | `caching_source_accessor_tests.blood` (positive `lstat`/`read_link` cache + `invalidate_cache`) |
+| `mounted-source-accessor.cc` | `nix-util/mounted_source_accessor.blood` | 124 | `mounted_source_accessor_tests.blood` (deepest mount dispatch) |
+| `union-source-accessor.cc` | `nix-util/union_source_accessor.blood` | 114 | `union_source_accessor_tests.blood` (first-wins overlay, unioned `read_directory`) |
+
+Remaining in 6.1:
+- `source-path.cc`, `compute-levels.cc`, `os-canon-path.cc`, `os-filename.cc`, `exit.cc`, `executable-path.cc`, `current-process.cc`, `util.cc`
 - `bump-memory-resource.cc`, `library-versions.cc`, `register-library-versions.cc` (evaluate as C++-only / minimal stubs)
 
 ### 6.2 — OS & IPC primitives (Linux-first)

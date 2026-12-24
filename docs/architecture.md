@@ -39,10 +39,12 @@ bloody-nix/
     ├── base16.blood
     ├── base64.blood
     ├── base_nix32.blood
+    ├── caching_source_accessor.blood
     ├── canon_path.blood
     ├── checked_arithmetic.blood
     ├── compression.blood
     ├── compression_algo.blood
+    ├── compression_settings.blood
     ├── config_global.blood
     ├── configuration.blood
     ├── crypto.blood
@@ -63,6 +65,7 @@ bloody-nix/
     ├── logging.blood
     ├── memory_source_accessor.blood
     ├── merkle_files.blood
+    ├── mounted_source_accessor.blood
     ├── nar.blood
     ├── nar_accessor.blood
     ├── nar_cache.blood
@@ -77,6 +80,7 @@ bloody-nix/
     ├── table.blood
     ├── tarfile.blood
     ├── terminal.blood
+    ├── union_source_accessor.blood
     ├── url.blood
     ├── xml_writer.blood
     └── *_tests.blood
@@ -139,6 +143,10 @@ bloody-nix/
 | `file_system` | `chmod`/`chmodIfNeeded`/`chown`, `getcwd` fallback, `setWriteTime`, `O_TMPFILE`/`mkstemp`/`getpid`, `AutoDelete` RAII | Zero-FFI `std.sys.Fs` (`base_name_of`, `is_in_dir`, `canon_path` w/ symlink limit 1024, `abs_path`, `replace_symlink`, `recursive_sync`, `copy_file`, `delete_path`) |
 | `posix_source_accessor` | `*at`-FD handle LRU cache (`RLIMIT_NOFILE`), `trackLastModified`, `FailedFSSourceAccessor`, `O_PATH` mode-`0111` fallback | Zero-FFI `std.sys.Fs` directory/file/symlink roots with explicit intermediate `SymlinkNotAllowed` checks |
 | `tarfile` | `libarchive` C FFI, zip archives, `bzip2`/`xz`/`lzma`/`lz4`/`lzip`/`compress`, `mac-ext`, coroutine unwind | Pure-Blood USTAR / GNU `@LongLink` / PAX `path=` reader, checksum check, `..`/abs rejection, hardlinks, `.tar.gz`/`.tar.zst` via `compression` |
+| `compression_settings` | `BaseSetting<T>` templates, `NLOHMANN_JSON_SERIALIZE_ENUM` | Typed `parse`/`show` helpers reusing `compression_algo` |
+| `caching_source_accessor` | `boost::concurrent_flat_map`, virtual `SourceAccessor` | Positive `lstat`/`read_link` `Map` cache (`get_cloned`) over `PosixSourceAccessor` |
+| `mounted_source_accessor` | `boost::concurrent_flat_map`, `assert` on root mount | Deepest-prefix mount table returning `AccessorError` when root missing |
+| `union_source_accessor` | Virtual `ref<SourceAccessor>` | First-wins overlay over `Vec<MemorySourceAccessor>` with non-overriding `read_directory` |
 
 ## Toolchain Notes
 

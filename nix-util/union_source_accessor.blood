@@ -1,0 +1,122 @@
+namespace nix_util.union_source_accessor
+
+// Port of `src/libutil/union-source-accessor.cc` (`114` lines).
+// First accessor containing a path wins for `maybe_lstat`, `read_file`, and `read_link`;
+// `read_directory` unions entries without letting later layers override earlier ones.
+//
+// Deferred / C++-only items:
+// - `SourceAccessor` virtual base class / `ref<SourceAccessor>` heterogeneity
+//   (Blood composes `Vec<MemorySourceAccessor>` directly; extend via enum if needed).
+
+/// Layered overlay of `MemorySourceAccessor`s (earlier layers shadow later layers).
+pub struct UnionSourceAccessor {
+    accessors: Vec<nix_util.memory_source_accessor.MemorySourceAccessor>
+}
+
+pub fn make_union_source_accessor(
+    accessors: Vec<nix_util.memory_source_accessor.MemorySourceAccessor>,
+) -> UnionSourceAccessor {
+    UnionSourceAccessor { accessors: accessors.clone() }
+}
+
+pub fn UnionSourceAccessor.show_path(
+    u: UnionSourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> str {
+    if u.accessors.len() > 0 {
+        return u.accessors[0].show_path(path)
+    }
+    nix_util.source_accessor.default_path_display().show_path(path)
+}
+
+pub fn UnionSourceAccessor.maybe_lstat(
+    u: UnionSourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> Option<nix_util.source_accessor.Stat> fails { nix_util.source_accessor.AccessorError } {
+    for i in 0..u.accessors.len() {
+        let st = u.accessors[i].maybe_lstat(path)?
+        if st is .Some(_) {
+            return st
+        }
+    }
+    .None
+}
+
+pub fn UnionSourceAccessor.lstat(
+    u: UnionSourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> nix_util.source_accessor.Stat fails { nix_util.source_accessor.AccessorError } {
+    match u.maybe_lstat(path)? {
+        .Some(st) => st
+        .None => { fail .FileNotFound { path: u.show_path(path) } }
+    }
+}
+
+pub fn UnionSourceAccessor.read_file(
+    u: UnionSourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> Vec<u8> fails { nix_util.source_accessor.AccessorError } {
+    for i in 0..u.accessors.len() {
+        if u.accessors[i].maybe_lstat(path)? is .Some(_) {
+            return u.accessors[i].read_file(path)?
+        }
+    }
+    fail .FileNotFound { path: u.show_path(path) }
+}
+
+pub fn UnionSourceAccessor.read_file_str(
+    u: UnionSourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> str fails { nix_util.source_accessor.AccessorError } {
+    let raw = u.read_file(path)?
+    std.text.from_utf8_slice(raw.view_of()) catch {
+        _ => { fail .Other { msg: "invalid UTF-8" } }
+    }
+}
+
+pub fn UnionSourceAccessor.read_link(
+    u: UnionSourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> str fails { nix_util.source_accessor.AccessorError } {
+    for i in 0..u.accessors.len() {
+        if u.accessors[i].maybe_lstat(path)? is .Some(_) {
+            return u.accessors[i].read_link(path)?
+        }
+    }
+    fail .FileNotFound { path: u.show_path(path) }
+}
+
+pub fn UnionSourceAccessor.read_directory(
+    u: UnionSourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> Vec<nix_util.source_accessor.DirEntry> fails { nix_util.source_accessor.AccessorError } {
+    let result = Vec.new<nix_util.source_accessor.DirEntry>()
+    let exists = false
+    for i in 0..u.accessors.len() {
+        if u.accessors[i].maybe_lstat(path)? is .None {
+            continue
+        }
+        exists = true
+        let entries = u.accessors[i].read_directory(path)?
+        for j in 0..entries.len() {
+            let name = entries[j].name.as_str()
+            let seen = for k in 0..result.len() {
+                if result[k].name.as_str() == name {
+                    break true
+                }
+            } else {
+                false
+            }
+            if !seen {
+                result.push(entries[j].clone())
+            }
+        }
+    }
+    if !exists {
+        fail .FileNotFound { path: u.show_path(path) }
+    }
+    result.sort_by { (a: nix_util.source_accessor.DirEntry, b: nix_util.source_accessor.DirEntry) -> std.Ordering =>
+        a.name.as_str().cmp(b.name.as_str())
+    }
+    result
+}

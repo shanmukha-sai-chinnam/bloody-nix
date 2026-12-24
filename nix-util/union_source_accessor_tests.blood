@@ -1,0 +1,55 @@
+namespace nix_util.union_source_accessor
+
+// Tests for `nix_util.union_source_accessor`.
+
+test "UnionSourceAccessor overlays files without letting later layers override earlier ones" {
+    let top = nix_util.memory_source_accessor.new()
+    let bot = nix_util.memory_source_accessor.new()
+    let root = nix_util.canon_path.root()
+    let cp_a = nix_util.canon_path.parse("/a")?
+    let cp_b = nix_util.canon_path.parse("/b")?
+    let cp_c = nix_util.canon_path.parse("/c")?
+    let cp_miss = nix_util.canon_path.parse("/missing")?
+
+    top.add_directory(root)?
+    top.add_file_str(cp_a, "from-top", false)?
+    top.add_symlink(cp_c, "a")?
+
+    bot.add_directory(root)?
+    bot.add_file_str(cp_a, "from-bot", false)?
+    bot.add_file_str(cp_b, "only-bot", true)?
+
+    let layers = Vec.new<nix_util.memory_source_accessor.MemorySourceAccessor>()
+    layers.push(top)
+    layers.push(bot)
+    let u = make_union_source_accessor(layers)
+
+    assert u.read_file_str(cp_a)? == "from-top"
+    assert u.read_file_str(cp_b)? == "only-bot"
+    assert u.lstat(cp_b)?.is_executable
+    assert u.read_link(cp_c)? == "a"
+    assert u.maybe_lstat(cp_miss)?.is_none()
+
+    let entries = u.read_directory(root)?
+    assert entries.len() == 3
+    assert entries[0].name.as_str() == "a"
+    assert entries[1].name.as_str() == "b"
+    assert entries[2].name.as_str() == "c"
+
+    let not_found = try {
+        let _ = u.read_file(cp_miss)?
+        false
+    } catch {
+        nix_util.source_accessor.AccessorError.FileNotFound { .. } => true
+        nix_util.source_accessor.AccessorError.NotASymlink { .. } => false
+        nix_util.source_accessor.AccessorError.NotADirectory { .. } => false
+        nix_util.source_accessor.AccessorError.NotARegularFile { .. } => false
+        nix_util.source_accessor.AccessorError.AlreadyExists { .. } => false
+        nix_util.source_accessor.AccessorError.RestrictedPath { .. } => false
+        nix_util.source_accessor.AccessorError.SymlinkNotAllowed { .. } => false
+        nix_util.source_accessor.AccessorError.SymlinkResolutionTooDeep { .. } => false
+        nix_util.source_accessor.AccessorError.InvalidPath { .. } => false
+        nix_util.source_accessor.AccessorError.Other { .. } => false
+    }
+    assert not_found
+}

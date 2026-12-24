@@ -1,0 +1,34 @@
+namespace nix_util.caching_source_accessor
+
+// Tests for `nix_util.caching_source_accessor`.
+
+test "CachingSourceAccessor caches positive lstat/read_link and clears on invalidate" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.with_prefix("bloody-nix-cache-acc")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+
+        nix_util.file_system.write_file_str("${dir}/a.txt", "v1", 420u32, false)?
+        nix_util.file_system.create_symlink("a.txt", "${dir}/sym")?
+
+        let inner = nix_util.posix_source_accessor.make_fs_source_accessor(dir, true)?
+        let c = make_caching_source_accessor(inner)
+        let cp_a = nix_util.canon_path.parse("/a.txt")?
+        let cp_sym = nix_util.canon_path.parse("/sym")?
+        let cp_miss = nix_util.canon_path.parse("/missing")?
+
+        assert c.lstat(cp_a)?.file_size == .Some(2u64)
+        assert c.read_link(cp_sym)? == "a.txt"
+        assert c.maybe_lstat(cp_miss)?.is_none()
+
+        // Mutate on disk: cached lstat/read_link keep stale values until invalidated.
+        nix_util.file_system.write_file_str("${dir}/a.txt", "longer", 420u32, false)?
+        nix_util.file_system.replace_symlink("other.txt", "${dir}/sym")?
+        assert c.lstat(cp_a)?.file_size == .Some(2u64)
+        assert c.read_link(cp_sym)? == "a.txt"
+
+        c.invalidate_cache()
+        assert c.lstat(cp_a)?.file_size == .Some(6u64)
+        assert c.read_link(cp_sym)? == "other.txt"
+    }
+}

@@ -1,0 +1,25 @@
+namespace nix_util.compression_settings
+
+// Tests for `nix_util.compression_settings`.
+
+test "compression settings parse, round-trip, handle empty optional, and report invalid option" {
+    let a = parse_compression_setting("compression", "zstd")?
+    assert a == .Zstd
+    assert show_compression_setting(a) == "zstd"
+
+    assert parse_optional_compression_setting("compression", "")?.is_none()
+    assert show_optional_compression_setting(.None) == ""
+    let b = parse_optional_compression_setting("compression", "gzip")?
+    assert b == .Some(.Gzip)
+    assert show_optional_compression_setting(b) == "gzip"
+
+    let bad = try {
+        let _ = parse_compression_setting("nar-compression", "zstdd")?
+        false
+    } catch {
+        CompressionSettingError.InvalidValue { option_name, raw, .. } => {
+            option_name == "nar-compression" && raw == "zstdd"
+        }
+    }
+    assert bad
+}

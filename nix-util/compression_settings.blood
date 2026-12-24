@@ -1,0 +1,56 @@
+namespace nix_util.compression_settings
+
+// Port of `src/libutil/compression-settings.cc` (`63` lines).
+// Reuses `nix_util.compression_algo` (`parse_compression_algo`, `show_compression_algo`)
+// and `nix_util.suggestions` (via `UnknownCompressionMethod`).
+//
+// Deferred / C++-only items:
+// - `BaseSetting<T>` template explicit instantiations and `NLOHMANN_JSON_SERIALIZE_ENUM`
+//   (Blood uses typed functions returning `CompressionAlgo` / `Option<CompressionAlgo>`).
+
+/// Errors raised when parsing a compression setting value.
+@derive(Eq, Show)
+pub enum CompressionSettingError {
+    InvalidValue { option_name: str, raw: str, err: nix_util.compression_algo.UnknownCompressionMethod }
+}
+
+/// Formats a `UsageError`-equivalent message matching upstream.
+pub fn CompressionSettingError.message(err: CompressionSettingError) -> str {
+    match err {
+        .InvalidValue { option_name, raw, .. } => "option '${option_name}' has invalid value '${raw}'"
+    }
+}
+
+/// Parses a required `CompressionAlgo` setting value (with suggestions enabled).
+pub fn parse_compression_setting(
+    option_name: str,
+    raw: str,
+) -> nix_util.compression_algo.CompressionAlgo fails { CompressionSettingError } {
+    nix_util.compression_algo.parse(raw, true) catch {
+        err => { fail .InvalidValue { option_name: option_name.clone(), raw: raw.clone(), err: err } }
+    }
+}
+
+/// Parses an optional `CompressionAlgo` setting value (`""` -> `.None`).
+pub fn parse_optional_compression_setting(
+    option_name: str,
+    raw: str,
+) -> Option<nix_util.compression_algo.CompressionAlgo> fails { CompressionSettingError } {
+    if raw.is_empty() {
+        return .None
+    }
+    .Some(parse_compression_setting(option_name, raw)?)
+}
+
+/// Formats a `CompressionAlgo` setting value.
+pub fn show_compression_setting(algo: nix_util.compression_algo.CompressionAlgo) -> str {
+    nix_util.compression_algo.show_algo(algo)
+}
+
+/// Formats an optional `CompressionAlgo` setting value (`.None` -> `""`).
+pub fn show_optional_compression_setting(algo: Option<nix_util.compression_algo.CompressionAlgo>) -> str {
+    match algo {
+        .Some(a) => nix_util.compression_algo.show_algo(a)
+        .None => ""
+    }
+}

@@ -1,0 +1,90 @@
+namespace nix_util.caching_source_accessor
+
+// Port of `src/libutil/caching-source-accessor.cc` (`108` lines).
+// Caches positive `lstat` and `read_link` lookups over a `PosixSourceAccessor`
+// (negative lookups are never cached, matching upstream).
+//
+// Deferred / C++-only items:
+// - `boost::concurrent_flat_map` (single-threaded `Map<str, ...>` in Blood).
+// - Generic `SourceAccessor` trait object wrapper.
+
+/// Caches positive `lstat` and `read_link` lookups over a `PosixSourceAccessor`.
+pub struct CachingSourceAccessor {
+    inner: nix_util.posix_source_accessor.PosixSourceAccessor
+    lstat_cache: Map<str, nix_util.source_accessor.Stat>
+    read_link_cache: Map<str, str>
+}
+
+pub fn make_caching_source_accessor(
+    inner: nix_util.posix_source_accessor.PosixSourceAccessor,
+) -> CachingSourceAccessor {
+    CachingSourceAccessor {
+        inner: inner.clone(),
+        lstat_cache: Map.new<str, nix_util.source_accessor.Stat>(),
+        read_link_cache: Map.new<str, str>(),
+    }
+}
+
+pub fn CachingSourceAccessor.invalidate_cache(mut c: CachingSourceAccessor) {
+    c.lstat_cache.clear()
+    c.read_link_cache.clear()
+}
+
+pub fn CachingSourceAccessor.show_path(
+    c: CachingSourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> str {
+    c.inner.show_path(path)
+}
+
+pub fn CachingSourceAccessor.maybe_lstat(
+    mut c: CachingSourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> Option<nix_util.source_accessor.Stat> needs { std.sys.Fs } fails { nix_util.source_accessor.AccessorError } {
+    let key = path.abs()
+    if c.lstat_cache.get_cloned(key) is .Some(cached) {
+        return .Some(cached)
+    }
+    let st = c.inner.maybe_lstat(path)?
+    if st is .Some(info) {
+        let _ = c.lstat_cache.insert(key, info)
+    }
+    st
+}
+
+pub fn CachingSourceAccessor.lstat(
+    mut c: CachingSourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> nix_util.source_accessor.Stat needs { std.sys.Fs } fails { nix_util.source_accessor.AccessorError } {
+    match c.maybe_lstat(path)? {
+        .Some(st) => st
+        .None => { fail .FileNotFound { path: c.show_path(path) } }
+    }
+}
+
+pub fn CachingSourceAccessor.read_link(
+    mut c: CachingSourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> str needs { std.sys.Fs } fails { nix_util.source_accessor.AccessorError } {
+    let key = path.abs()
+    if c.read_link_cache.get_cloned(key) is .Some(cached) {
+        return cached
+    }
+    let target = c.inner.read_link(path)?
+    let _ = c.read_link_cache.insert(key, target.clone())
+    target
+}
+
+pub fn CachingSourceAccessor.read_file(
+    c: CachingSourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> Vec<u8> needs { std.sys.Fs } fails { nix_util.source_accessor.AccessorError } {
+    c.inner.read_file(path)?
+}
+
+pub fn CachingSourceAccessor.read_directory(
+    c: CachingSourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> Vec<nix_util.source_accessor.DirEntry> needs { std.sys.Fs } fails { nix_util.source_accessor.AccessorError } {
+    c.inner.read_directory(path)?
+}

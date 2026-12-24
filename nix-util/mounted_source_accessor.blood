@@ -1,0 +1,152 @@
+namespace nix_util.mounted_source_accessor
+
+// Port of `src/libutil/mounted-source-accessor.cc` (`124` lines).
+// Dispatches each `CanonPath` to the deepest mounted `MemorySourceAccessor`.
+//
+// Differences / deferred items:
+// - Requires a root (`/`) mount, returning `AccessorError.Other` instead of `assert`.
+// - Single-threaded `Vec<MountEntry>` instead of `boost::concurrent_flat_map`.
+
+/// A single `(mount_point, accessor)` entry.
+pub struct MountEntry {
+    mount_point: nix_util.canon_path.CanonPath
+    accessor: nix_util.memory_source_accessor.MemorySourceAccessor
+}
+
+/// Dispatches operations to the nearest ancestor mount point.
+pub struct MountedSourceAccessor {
+    mounts: Vec<MountEntry>
+    display_prefix: str
+    display_suffix: str
+}
+
+/// Constructs a `MountedSourceAccessor`; requires a root (`/`) mount.
+pub fn make_mounted_source_accessor(
+    root_accessor: nix_util.memory_source_accessor.MemorySourceAccessor,
+) -> MountedSourceAccessor {
+    let mounts = Vec.new<MountEntry>()
+    mounts.push(MountEntry { mount_point: nix_util.canon_path.root(), accessor: root_accessor.clone() })
+    MountedSourceAccessor { mounts: mounts, display_prefix: "", display_suffix: "" }
+}
+
+/// Mounts or replaces `accessor` at `mount_point`.
+pub fn MountedSourceAccessor.mount(
+    mut m: MountedSourceAccessor,
+    mount_point: nix_util.canon_path.CanonPath,
+    accessor: nix_util.memory_source_accessor.MemorySourceAccessor,
+) {
+    let target = mount_point.abs()
+    for i in 0..m.mounts.len() {
+        if m.mounts[i].mount_point.abs() == target {
+            m.mounts[i].accessor = accessor.clone()
+            return ()
+        }
+    }
+    m.mounts.push(MountEntry { mount_point: mount_point.clone(), accessor: accessor.clone() })
+}
+
+/// Returns the accessor mounted at `mount_point`, if any.
+pub fn MountedSourceAccessor.get_mount(
+    m: MountedSourceAccessor,
+    mount_point: nix_util.canon_path.CanonPath,
+) -> Option<nix_util.memory_source_accessor.MemorySourceAccessor> {
+    let target = mount_point.abs()
+    for i in 0..m.mounts.len() {
+        if m.mounts[i].mount_point.abs() == target {
+            return .Some(m.mounts[i].accessor.clone())
+        }
+    }
+    .None
+}
+
+/// Resolves `path` to `(mounted_accessor, relative_subpath)`.
+pub fn MountedSourceAccessor.resolve(
+    m: MountedSourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> (nix_util.memory_source_accessor.MemorySourceAccessor, nix_util.canon_path.CanonPath) fails { nix_util.source_accessor.AccessorError } {
+    let cur = path.clone()
+    let rev_parts = Vec.new<str>()
+    loop {
+        if m.get_mount(cur) is .Some(acc) {
+            let sub = Vec.with_capacity<str>(rev_parts.len())
+            let i = rev_parts.len()
+            while i > 0 {
+                i -= 1
+                sub.push(rev_parts[i].clone())
+            }
+            let subpath = nix_util.canon_path.from_components(sub.view_of()) catch {
+                _ => { fail .InvalidPath { msg: "invalid mount subpath" } }
+            }
+            return (acc, subpath)
+        }
+        if cur.is_root() {
+            fail .Other { msg: "no root mount configured" }
+        }
+        if cur.base_name() is .Some(bn) {
+            rev_parts.push(bn.clone())
+        }
+        cur.pop() catch {
+            _ => { fail .Other { msg: "no root mount configured" } }
+        }
+    }
+}
+
+pub fn MountedSourceAccessor.show_path(
+    m: MountedSourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> str fails { nix_util.source_accessor.AccessorError } {
+    let (acc, sub) = m.resolve(path)?
+    let out = std.bytes.Bytes.new()
+    out.push_str(m.display_prefix)
+    out.push_str(acc.show_path(sub))
+    out.push_str(m.display_suffix)
+    out.into_str_lossy()
+}
+
+pub fn MountedSourceAccessor.maybe_lstat(
+    m: MountedSourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> Option<nix_util.source_accessor.Stat> fails { nix_util.source_accessor.AccessorError } {
+    let (acc, sub) = m.resolve(path)?
+    acc.maybe_lstat(sub)?
+}
+
+pub fn MountedSourceAccessor.lstat(
+    m: MountedSourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> nix_util.source_accessor.Stat fails { nix_util.source_accessor.AccessorError } {
+    let (acc, sub) = m.resolve(path)?
+    acc.lstat(sub)?
+}
+
+pub fn MountedSourceAccessor.read_file(
+    m: MountedSourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> Vec<u8> fails { nix_util.source_accessor.AccessorError } {
+    let (acc, sub) = m.resolve(path)?
+    acc.read_file(sub)?
+}
+
+pub fn MountedSourceAccessor.read_file_str(
+    m: MountedSourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> str fails { nix_util.source_accessor.AccessorError } {
+    let (acc, sub) = m.resolve(path)?
+    acc.read_file_str(sub)?
+}
+
+pub fn MountedSourceAccessor.read_directory(
+    m: MountedSourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> Vec<nix_util.source_accessor.DirEntry> fails { nix_util.source_accessor.AccessorError } {
+    let (acc, sub) = m.resolve(path)?
+    acc.read_directory(sub)?
+}
+
+pub fn MountedSourceAccessor.read_link(
+    m: MountedSourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> str fails { nix_util.source_accessor.AccessorError } {
+    let (acc, sub) = m.resolve(path)?
+    acc.read_link(sub)?
+}
