@@ -52,6 +52,7 @@ bloody-nix/
     ├── experimental_features.blood
     ├── file_content_address.blood
     ├── file_descriptor.blood
+    ├── file_system.blood
     ├── filename.blood
     ├── fs_nar.blood
     ├── fs_sink.blood
@@ -68,11 +69,13 @@ bloody-nix/
     ├── nar_listing.blood
     ├── pos_table.blood
     ├── position.blood
+    ├── posix_source_accessor.blood
     ├── serialise.blood
     ├── source_accessor.blood
     ├── strings.blood
     ├── suggestions.blood
     ├── table.blood
+    ├── tarfile.blood
     ├── terminal.blood
     ├── url.blood
     ├── xml_writer.blood
@@ -133,6 +136,9 @@ bloody-nix/
 | `compression` | `xz`, `bzip2`, `br`, streaming `CompressionSink` | Pure-Blood `std.compress.gzip` + `std.compress.zstd` (zero FFI) with `max_out` limit; others fail `UnsupportedAlgo` |
 | `fs_sink` | `*at`-FD traversal, `fchmod`, `RestoreSinkHooks`, `preallocate-contents`, virtual vtables | Zero-FFI `std.sys.Fs` (`OpenHow.CreateNew`, `create_dir_mode`, `symlink`, `sync`), `RegularFileSink`, `NullFileSystemObjectSink`, `MemorySink` |
 | `file_descriptor` | `retryOnBlock`/`poll`, `fcntl`, `Pipe`/`SelfPipe`, `dupDescriptor`, `closeExtraFDs`, `copy_file_range`, `pty` `EIO` (deferred to Phase 6.2) | Zero-FFI `std.sys.Fs` (`read_full`, binary-safe `read_line`, `write_full`/`write_line`, `drain_fd`, `read_file`, 64 KiB `copy_fd_range`, `open_null_fd`, `sync_descriptor`) + shared `error.io_kind_label` |
+| `file_system` | `chmod`/`chmodIfNeeded`/`chown`, `getcwd` fallback, `setWriteTime`, `O_TMPFILE`/`mkstemp`/`getpid`, `AutoDelete` RAII | Zero-FFI `std.sys.Fs` (`base_name_of`, `is_in_dir`, `canon_path` w/ symlink limit 1024, `abs_path`, `replace_symlink`, `recursive_sync`, `copy_file`, `delete_path`) |
+| `posix_source_accessor` | `*at`-FD handle LRU cache (`RLIMIT_NOFILE`), `trackLastModified`, `FailedFSSourceAccessor`, `O_PATH` mode-`0111` fallback | Zero-FFI `std.sys.Fs` directory/file/symlink roots with explicit intermediate `SymlinkNotAllowed` checks |
+| `tarfile` | `libarchive` C FFI, zip archives, `bzip2`/`xz`/`lzma`/`lz4`/`lzip`/`compress`, `mac-ext`, coroutine unwind | Pure-Blood USTAR / GNU `@LongLink` / PAX `path=` reader, checksum check, `..`/abs rejection, hardlinks, `.tar.gz`/`.tar.zst` via `compression` |
 
 ## Toolchain Notes
 

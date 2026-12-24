@@ -10,8 +10,8 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 2 | Local check runner (`scripts/check.sh`) + GitHub Actions CI | Done |
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
-| Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (22 units ported) | In progress (136 / 136 tests) |
-| Phase 6 | Split into 6.1–6.6 (helpers/accessors, OS/IPC, concurrency, `libstore`, `libexpr`, `libcmd`) | Planned |
+| Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
+| Phase 6 | Split into 6.1–6.6 (helpers/accessors, OS/IPC, concurrency, `libstore`, `libexpr`, `libcmd`) | Next (6.1 ready) |
 
 ## Easy — Pure Logic (18 / 18 files · 3,136 C++ lines)
 
@@ -67,11 +67,9 @@ OS FD and Boost.Coroutine2 stream classes from `serialise.cc` are deferred to Me
 | `compression.cc` | `nix-util/compression.blood` | 530 | `compression_tests.blood` (zero-FFI `none`/`gzip`/`zstd` + `.nar.zst` round-trip) |
 | `fs-sink.cc` | `nix-util/fs_sink.blood` | 333 | `fs_sink_tests.blood` (zero-FFI `std.sys.Fs` `RestoreSink`, `RegularFileSink`, `NullFileSystemObjectSink`, `copyRecursive`) |
 | `file-descriptor.cc` | `nix-util/file_descriptor.blood` | 313 | `file_descriptor_tests.blood` (zero-FFI `read_full`, `read_line`, `write_full`, `drain_fd`, `copy_fd_range`, `open_null_fd`) |
-
-### Remaining
-
-- `file-system.cc`, `posix-source-accessor.cc`
-- `tarfile.cc`
+| `file-system.cc` | `nix-util/file_system.blood` | 700 | `file_system_tests.blood` (zero-FFI `base_name_of`, `is_in_dir`, `canon_path`, `abs_path`, `replace_symlink`, `recursive_sync`, `copy_file`, `delete_path`) |
+| `posix-source-accessor.cc` | `nix-util/posix_source_accessor.blood` | 1,009 | `posix_source_accessor_tests.blood` (zero-FFI directory/file/symlink roots, `SymlinkNotAllowed`, NAR hash match) |
+| `tarfile.cc` | `nix-util/tarfile.blood` | 313 | `tarfile_tests.blood` (zero-FFI USTAR/PAX/GNU `@LongLink`, `..`/abs rejection, hardlinks, `.tar.gz`) |
 
 ## Phase 6 — Subphases (Planned)
 

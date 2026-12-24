@@ -1,0 +1,459 @@
+namespace nix_util.tarfile
+
+// Zero-FFI port of `src/libutil/tarfile.cc` (`313` lines) and
+// `src/libutil/include/nix/util/tarfile.hh`.
+//
+// Implements a pure-Blood POSIX USTAR tar reader supporting:
+// - Regular files (`'0'`, `'\0'`), directories (`'5'`), symlinks (`'2'`), hardlinks (`'1'`).
+// - GNU `././@LongLink` (`'L'` / `'K'`) and POSIX PAX extended headers (`'x'`, `path=` / `linkpath=`).
+// - Header checksum validation, octal field parsing, and safe `..` / absolute-path rejection
+//   (matching `ARCHIVE_EXTRACT_SECURE_NODOTDOT`).
+// - Decompression bridge via `nix_util.compression` (`none`, `gzip`, `zstd`).
+// - `unpack_tar_to_memory` and `unpack_tar_to_path` (reusing `nix_util.memory_source_accessor`
+//   and `nix_util.fs_sink`).
+//
+// Deferred / C++-only items (require `libarchive` C FFI):
+// - Zip archives, `bzip2`/`xz`/`lzma`/`lz4`/`lzip`/`compress` filters, `mac-ext` metadata.
+// - Boost.Coroutine2 `sourceToSink` unwind semantics.
+
+pub const BLOCK_SIZE: u64 = 512
+
+/// Typed errors raised when reading or unpacking tar archives.
+@derive(Eq, Show)
+pub enum TarError {
+    TruncatedHeader
+    TruncatedData { path: str }
+    BadChecksum { path: str }
+    InvalidOctal { field: str }
+    InvalidPath { path: str }
+    UnsupportedType { path: str, typeflag: u8 }
+    HardlinkNotFound { path: str, target: str }
+    Accessor { err: nix_util.source_accessor.AccessorError }
+    Sink { err: nix_util.fs_sink.SinkError }
+    Compression { err: nix_util.compression.CompressionError }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn TarError.message(err: TarError) -> str {
+    match err {
+        .TruncatedHeader => "truncated tar header"
+        .TruncatedData { path } => "truncated tar entry '${path}'"
+        .BadChecksum { path } => "invalid tar header checksum for '${path}'"
+        .InvalidOctal { field } => "invalid octal value in tar field '${field}'"
+        .InvalidPath { path } => "unsafe or invalid tar path '${path}'"
+        .UnsupportedType { path, typeflag } => "file '${path}' in tarball has unsupported typeflag ${typeflag}"
+        .HardlinkNotFound { path, target } => "hardlink '${path}' references missing entry '${target}'"
+        .Accessor { err: aerr } => aerr.message()
+        .Sink { err: serr } => serr.message()
+        .Compression { .. } => "decompression error while unpacking tarball"
+    }
+}
+
+/// Entry kind extracted from a tar header.
+@derive(Copy, Eq, Show)
+pub enum TarEntryKind {
+    Regular
+    Directory
+    Symlink
+    Hardlink
+}
+
+/// Single parsed tar archive entry.
+@derive(Eq, Show)
+pub struct TarEntry {
+    path: nix_util.canon_path.CanonPath
+    kind: TarEntryKind
+    executable: bool
+    mtime: u64
+    contents: Vec<u8>
+    link_target: str
+}
+
+/// Parsed tar archive containing entries and maximum mtime.
+@derive(Eq, Show)
+pub struct TarContents {
+    entries: Vec<TarEntry>
+    last_modified: u64
+}
+
+priv fn is_zero_block(block: [u8]) -> bool {
+    for i in 0..block.len() {
+        if block[i] != 0u8 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn parse_cstr_trim(field: [u8]) -> str fails { TarError } {
+    let end = field.len()
+    for i in 0..field.len() {
+        if field[i] == 0u8 {
+            end = i
+            break
+        }
+    }
+    std.text.from_utf8_slice(field[0..end]) catch {
+        _ => { fail .InvalidPath { path: "<invalid utf-8>" } }
+    }
+}
+
+priv fn parse_octal(field: [u8], label: str) -> u64 fails { TarError } {
+    let i: u64 = 0
+    while i < field.len() && (field[i] == 32u8 || field[i] == 0u8) {
+        i += 1
+    }
+    let val: u64 = 0
+    while i < field.len() {
+        let b = field[i]
+        if b == 0u8 || b == 32u8 {
+            break
+        }
+        if b < 48u8 || b > 55u8 {
+            fail .InvalidOctal { field: label.clone() }
+        }
+        if val > (u64.MAX - (b - 48u8).to_u64()) / 8u64 {
+            fail .InvalidOctal { field: label.clone() }
+        }
+        val = val * 8u64 + (b - 48u8).to_u64()
+        i += 1
+    }
+    val
+}
+
+priv fn verify_checksum(header: [u8], raw_name: str) fails { TarError } {
+    let expected = parse_octal(header[148..156], "chksum")?
+    let sum: u64 = 0
+    for i in 0..BLOCK_SIZE {
+        if i >= 148 && i < 156 {
+            sum += 32u64
+        } else {
+            sum += header[i].to_u64()
+        }
+    }
+    if sum != expected {
+        fail .BadChecksum { path: raw_name.clone() }
+    }
+}
+
+priv fn normalize_tar_path(raw: str) -> nix_util.canon_path.CanonPath fails { TarError } {
+    if raw.is_empty() {
+        fail .InvalidPath { path: "" }
+    }
+    let bytes = std.bytes.of_str(raw)
+    let bv = bytes.view_of()
+    // Reject absolute paths and any `..` segment (ARCHIVE_EXTRACT_SECURE_NODOTDOT).
+    let start: u64 = 0
+    while start < bv.len() && bv[start] == 47u8 {
+        fail .InvalidPath { path: raw.clone() }
+    }
+    let end = bv.len()
+    while end > 0 && bv[end - 1] == 47u8 {
+        end -= 1
+    }
+    if end == 0 {
+        return nix_util.canon_path.root()
+    }
+    let cur = nix_util.canon_path.root()
+    let i = start
+    while i < end {
+        while i < end && bv[i] == 47u8 {
+            i += 1
+        }
+        let seg_start = i
+        while i < end && bv[i] != 47u8 {
+            i += 1
+        }
+        if i == seg_start {
+            continue
+        }
+        let seg = std.text.from_utf8_slice(bv[seg_start..i]) catch {
+            _ => { fail .InvalidPath { path: raw.clone() } }
+        }
+        if seg == "." {
+            continue
+        }
+        if seg == ".." {
+            fail .InvalidPath { path: raw.clone() }
+        }
+        cur.push(seg) catch {
+            _ => { fail .InvalidPath { path: raw.clone() } }
+        }
+    }
+    cur
+}
+
+priv fn parse_pax_records(data: [u8]) -> (Option<str>, Option<str>) fails { TarError } {
+    let path_opt: Option<str> = .None
+    let link_opt: Option<str> = .None
+    let pos: u64 = 0
+    while pos < data.len() {
+        let len: u64 = 0
+        let sp = pos
+        while sp < data.len() && data[sp] >= 48u8 && data[sp] <= 57u8 {
+            if len > (u64.MAX - 9u64) / 10u64 {
+                break
+            }
+            len = len * 10u64 + (data[sp] - 48u8).to_u64()
+            sp += 1
+        }
+        if sp == pos || sp >= data.len() || data[sp] != 32u8 || len == 0 || len > data.len() - pos {
+            break
+        }
+        let rec_end = pos + len
+        let rec_start = sp + 1
+        let body_end = if rec_end > rec_start && data[rec_end - 1] == 10u8 { rec_end - 1 } else { rec_end }
+        let body = std.text.from_utf8_slice(data[rec_start..body_end]) catch {
+            _ => { fail .InvalidPath { path: "<invalid utf-8 in pax header>" } }
+        }
+        if body.starts_with("path=") {
+            path_opt = .Some(body[5..body.len()].clone())
+        } else if body.starts_with("linkpath=") {
+            link_opt = .Some(body[9..body.len()].clone())
+        }
+        pos = rec_end
+    }
+    (path_opt, link_opt)
+}
+
+priv fn strip_nul_str(data: [u8]) -> str fails { TarError } {
+    let end = data.len()
+    while end > 0 && data[end - 1] == 0u8 {
+        end -= 1
+    }
+    std.text.from_utf8_slice(data[0..end]) catch {
+        _ => { fail .InvalidPath { path: "<invalid utf-8 in long link>" } }
+    }
+}
+
+/// Parses an uncompressed POSIX USTAR / GNU LongLink / PAX tar byte buffer.
+pub fn parse_tar(data: [u8]) -> TarContents fails { TarError } {
+    let entries = Vec.new<TarEntry>()
+    let last_modified: u64 = 0
+    let pos: u64 = 0
+    let gnu_long_name: Option<str> = .None
+    let gnu_long_link: Option<str> = .None
+    let pax_path: Option<str> = .None
+    let pax_link: Option<str> = .None
+
+    while pos < data.len() {
+        if BLOCK_SIZE > data.len() - pos {
+            fail .TruncatedHeader
+        }
+        let header = data[pos..(pos + BLOCK_SIZE)]
+        pos += BLOCK_SIZE
+        if is_zero_block(header) {
+            break
+        }
+
+        let name_field = parse_cstr_trim(header[0..100])?
+        verify_checksum(header, name_field)?
+        let mode = parse_octal(header[100..108], "mode")?
+        let size = parse_octal(header[124..136], "size")?
+        let mtime = parse_octal(header[136..148], "mtime")?
+        let typeflag = header[156]
+        let link_field = parse_cstr_trim(header[157..257])?
+        let magic = parse_cstr_trim(header[257..263])?
+        let prefix = if magic == "ustar" || magic == "ustar " {
+            parse_cstr_trim(header[345..500])?
+        } else {
+            ""
+        }
+
+        if size > data.len() - pos {
+            fail .TruncatedData { path: name_field }
+        }
+        let payload = data[pos..(pos + size)]
+        let rem = size % BLOCK_SIZE
+        let pad = if rem == 0 { 0u64 } else { BLOCK_SIZE - rem }
+        if pad > data.len() - (pos + size) {
+            fail .TruncatedData { path: name_field }
+        }
+        pos += size + pad
+
+        // GNU LongLink metadata entries
+        if typeflag == 76u8 {
+            gnu_long_name = .Some(strip_nul_str(payload)?)
+            continue
+        }
+        if typeflag == 75u8 {
+            gnu_long_link = .Some(strip_nul_str(payload)?)
+            continue
+        }
+        // POSIX PAX extended header ('x')
+        if typeflag == 120u8 {
+            let (pp, pl) = parse_pax_records(payload)?
+            if pp is .Some(p) {
+                pax_path = .Some(p)
+            }
+            if pl is .Some(l) {
+                pax_link = .Some(l)
+            }
+            continue
+        }
+        // Ignore PAX global header ('g')
+        if typeflag == 103u8 {
+            continue
+        }
+
+        let effective_name = match pax_path {
+            .Some(p) => p.clone()
+            .None => match gnu_long_name {
+                .Some(gn) => gn.clone()
+                .None => {
+                    if !prefix.is_empty() {
+                        "${prefix}/${name_field}"
+                    } else {
+                        name_field.clone()
+                    }
+                }
+            }
+        }
+        let effective_link = match pax_link {
+            .Some(l) => l.clone()
+            .None => match gnu_long_link {
+                .Some(gl) => gl.clone()
+                .None => link_field.clone()
+            }
+        }
+        pax_path = .None
+        pax_link = .None
+        gnu_long_name = .None
+        gnu_long_link = .None
+
+        let cpath = normalize_tar_path(effective_name)?
+        if mtime > last_modified {
+            last_modified = mtime
+        }
+
+        let kind: TarEntryKind = if typeflag == 48u8 || typeflag == 0u8 {
+            .Regular
+        } else if typeflag == 53u8 {
+            .Directory
+        } else if typeflag == 50u8 {
+            .Symlink
+        } else if typeflag == 49u8 {
+            .Hardlink
+        } else {
+            fail .UnsupportedType { path: effective_name, typeflag: typeflag }
+        }
+
+        let contents = if kind == .Regular {
+            let buf = std.bytes.Bytes.with_capacity(payload.len())
+            buf.push_bytes(payload)
+            buf.into_vec()
+        } else {
+            Vec.new<u8>()
+        }
+
+        // S_IXUSR == 0o100 == 64
+        let exec = (mode & 64u64) != 0u64
+        entries.push(TarEntry {
+            path: cpath,
+            kind: kind,
+            executable: exec,
+            mtime: mtime,
+            contents: contents,
+            link_target: effective_link,
+        })
+    }
+
+    TarContents { entries: entries, last_modified: last_modified }
+}
+
+/// Unpacks parsed `TarContents` into a `MemorySourceAccessor`, resolving hardlinks.
+pub fn unpack_tar_contents_to_memory(
+    tar: TarContents,
+) -> nix_util.memory_source_accessor.MemorySourceAccessor fails { TarError } {
+    let acc = nix_util.memory_source_accessor.new()
+    acc.add_directory(nix_util.canon_path.root()) catch {
+        err => { fail .Accessor { err: err } }
+    }
+    for i in 0..tar.entries.len() {
+        let e = tar.entries[i]
+        match e.kind {
+            .Directory => {
+                acc.add_directory(e.path) catch {
+                    err => { fail .Accessor { err: err } }
+                }
+            }
+            .Regular => {
+                acc.add_file(e.path, e.contents, e.executable) catch {
+                    err => { fail .Accessor { err: err } }
+                }
+            }
+            .Symlink => {
+                acc.add_symlink(e.path, e.link_target) catch {
+                    err => { fail .Accessor { err: err } }
+                }
+            }
+            .Hardlink => {
+                let target_cp = normalize_tar_path(e.link_target)?
+                let st = acc.maybe_lstat(target_cp) catch {
+                    err => { fail .Accessor { err: err } }
+                }
+                let .Some(info) = st else {
+                    fail .HardlinkNotFound { path: e.path.abs(), target: target_cp.abs() }
+                }
+                if info.file_type == .Regular {
+                    let bytes = acc.read_file(target_cp) catch {
+                        err => { fail .Accessor { err: err } }
+                    }
+                    acc.add_file(e.path, bytes, info.is_executable) catch {
+                        err => { fail .Accessor { err: err } }
+                    }
+                } else if info.file_type == .Symlink {
+                    let ltarget = acc.read_link(target_cp) catch {
+                        err => { fail .Accessor { err: err } }
+                    }
+                    acc.add_symlink(e.path, ltarget) catch {
+                        err => { fail .Accessor { err: err } }
+                    }
+                } else {
+                    fail .HardlinkNotFound { path: e.path.abs(), target: target_cp.abs() }
+                }
+            }
+        }
+    }
+    acc
+}
+
+/// Parses and unpacks an uncompressed tar archive into a `MemorySourceAccessor`.
+pub fn unpack_tar_to_memory(
+    data: [u8],
+) -> (nix_util.memory_source_accessor.MemorySourceAccessor, u64) fails { TarError } {
+    let parsed = parse_tar(data)?
+    let mtime = parsed.last_modified
+    let acc = unpack_tar_contents_to_memory(parsed)?
+    (acc, mtime)
+}
+
+/// Decompresses (`none`/`gzip`/`zstd`) and unpacks a tar archive into a `MemorySourceAccessor`.
+pub fn unpack_tar_compressed_to_memory(
+    algo: nix_util.compression_algo.CompressionAlgo,
+    data: [u8],
+    max_out: u64,
+) -> (nix_util.memory_source_accessor.MemorySourceAccessor, u64) fails { TarError } {
+    let raw = nix_util.compression.decompress_with_limit(algo, data, max_out) catch {
+        err => { fail .Compression { err: err } }
+    }
+    unpack_tar_to_memory(raw.view_of())?
+}
+
+/// Unpacks an uncompressed tar archive to `dest_dir` on the host filesystem
+/// (ports `nix::unpackTarfile`).
+pub fn unpack_tar_to_path(
+    data: [u8],
+    dest_dir: str,
+) -> u64 needs { std.sys.Fs } fails { TarError } {
+    let (acc, mtime) = unpack_tar_to_memory(data)?
+    nix_util.fs_sink.restore_from_memory_to_path(
+        dest_dir,
+        acc,
+        nix_util.canon_path.root(),
+        false,
+    ) catch {
+        err => { fail .Sink { err: err } }
+    }
+    mtime
+}

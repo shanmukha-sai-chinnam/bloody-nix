@@ -1,0 +1,615 @@
+namespace nix_util.file_system
+
+// Port of `src/libutil/file-system.cc` (`700` lines) and
+// `src/libutil/include/nix/util/file-system.hh` using Blood's zero-FFI
+// `std.sys.Fs` and `std.sys.Env` capability services.
+//
+// Deferred / C++-only items (require POSIX `std.os.Libc` / `.Ffi` -> Phase 6.2):
+// - `chmod`, `chmodIfNeeded`, `chown` (no path-based `chmod`/`chown` on `std.sys.Fs`).
+// - `getcwd()` fallback in `abs_path` when `dir` is omitted (pass `base_dir` explicitly;
+//   `std.sys.Fs.resolve(".")` is used only when `dir` is `.None` and `.` resolves).
+// - `setWriteTime` (`utimensat`/`lutimes`).
+// - `createAnonymousTempFile` (`O_TMPFILE`), `createTempFile` (`mkstemp`), `getpid()`.
+// - `AutoDelete` RAII class (Blood uses `defer std.test.TempDir.close_quiet(move tmp)`
+//   or `defer delete_path(...)`).
+// - `DirectoryIterator` C++ input iterator (Blood returns `Vec<std.sys.DirEntry>`).
+
+pub const MAX_SYMLINK_FOLLOW: u64 = 1024
+
+/// Typed errors raised by filesystem operations.
+@derive(Eq, Show)
+pub enum FsError {
+    EmptyPath
+    NotAbsolute { path: str }
+    SymlinkResolutionTooDeep { path: str }
+    UnsupportedFileType { path: str }
+    Io { op: str, err: std.sys.IoError }
+    InvalidUtf8
+    Fd { err: nix_util.file_descriptor.FdError }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn FsError.message(err: FsError) -> str {
+    match err {
+        .EmptyPath => "cannot canonicalise an empty path"
+        .NotAbsolute { path } => "not an absolute path: '${path}'"
+        .SymlinkResolutionTooDeep { path } => "infinite symlink recursion in path '${path}'"
+        .UnsupportedFileType { path } => "file '${path}' has an unsupported type"
+        .Io { op, err: io_err } => "${op} '${io_err.path}': ${nix_util.error.io_kind_label(io_err.kind)}"
+        .InvalidUtf8 => "invalid UTF-8 in file"
+        .Fd { err: ferr } => ferr.message()
+    }
+}
+
+/// Returns the final path component after the last `/`, stripping trailing slashes
+/// (ports `nix::baseNameOf`). Returns `""` for `""`, `"/"`, `"//"`, etc.
+pub fn base_name_of(path: str) -> str {
+    if path.is_empty() {
+        return ""
+    }
+    let bytes = std.bytes.of_str(path)
+    let bv = bytes.view_of()
+    let last = bv.len() - 1
+    while last > 0 && bv[last] == 47u8 {
+        last -= 1
+    }
+    if last == 0 && bv[0] == 47u8 {
+        return ""
+    }
+    let pos: u64 = 0
+    let i = last
+    let found = false
+    loop {
+        if bv[i] == 47u8 {
+            pos = i + 1
+            found = true
+            break
+        }
+        if i == 0 {
+            break
+        }
+        i -= 1
+    }
+    if !found {
+        pos = 0
+    }
+    path[pos..(last + 1)].clone()
+}
+
+priv fn parent_of(path: str) -> str {
+    if path.is_empty() || path == "/" {
+        return "/"
+    }
+    let bytes = std.bytes.of_str(path)
+    let bv = bytes.view_of()
+    let end = bv.len()
+    while end > 1 && bv[end - 1] == 47u8 {
+        end -= 1
+    }
+    let i = end
+    while i > 0 {
+        i -= 1
+        if bv[i] == 47u8 {
+            if i == 0 {
+                return "/"
+            }
+            return path[0..i].clone()
+        }
+    }
+    "."
+}
+
+priv fn split_slashes(s: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let bytes = std.bytes.of_str(s)
+    let bv = bytes.view_of()
+    let i: u64 = 0
+    while i < bv.len() {
+        while i < bv.len() && bv[i] == 47u8 {
+            i += 1
+        }
+        let start = i
+        while i < bv.len() && bv[i] != 47u8 {
+            i += 1
+        }
+        if i > start {
+            out.push(s[start..i].clone())
+        }
+    }
+    out
+}
+
+priv fn join_components(parts: [str]) -> str {
+    if parts.len() == 0 {
+        return "/"
+    }
+    let out = std.bytes.Bytes.new()
+    for i in 0..parts.len() {
+        out.push_byte('/')
+        out.push_str(parts[i])
+    }
+    out.into_str_lossy()
+}
+
+/// Checks whether `path` is strictly inside `dir` (ports `nix::isInDir`).
+/// Both paths are normalized lexically for `.` / `..` / redundant slashes.
+pub fn is_in_dir(path: str, dir: str) -> bool {
+    if path.is_empty() || dir.is_empty() {
+        return false
+    }
+    let cp_path = canon_lexical(path)
+    let cp_dir = canon_lexical(dir)
+    if cp_path == cp_dir {
+        return false
+    }
+    if cp_dir == "/" {
+        return cp_path.starts_with("/") && cp_path != "/"
+    }
+    if !cp_path.starts_with(cp_dir) {
+        return false
+    }
+    let pbytes = std.bytes.of_str(cp_path)
+    let dlen = dir_byte_len(cp_dir)
+    dlen < pbytes.len() && pbytes.view_of()[dlen] == 47u8
+}
+
+priv fn dir_byte_len(s: str) -> u64 {
+    std.bytes.of_str(s).len()
+}
+
+/// Checks whether `path` equals `dir` or is inside `dir` (ports `nix::isDirOrInDir`).
+pub fn is_dir_or_in_dir(path: str, dir: str) -> bool {
+    if path == dir {
+        return true
+    }
+    if path.is_empty() || dir.is_empty() {
+        return false
+    }
+    canon_lexical(path) == canon_lexical(dir) || is_in_dir(path, dir)
+}
+
+/// Pure lexical canonicalization matching `canonPath(path, false)` for absolute paths
+/// (also handles relative paths lexically for `is_in_dir`).
+priv fn canon_lexical(path: str) -> str {
+    if path.is_empty() {
+        return ""
+    }
+    let abs = path.starts_with("/")
+    let raw = split_slashes(path)
+    let stack = Vec.new<str>()
+    for i in 0..raw.len() {
+        let seg = raw[i]
+        if seg == "." {
+            continue
+        } else if seg == ".." {
+            if stack.len() > 0 && !(stack[stack.len() - 1] == "..") {
+                stack.truncate(stack.len() - 1)
+            } else if !abs {
+                stack.push(seg.clone())
+            }
+        } else {
+            stack.push(seg.clone())
+        }
+    }
+    if abs {
+        return join_components(stack.view_of())
+    }
+    if stack.len() == 0 {
+        return "."
+    }
+    let out = std.bytes.Bytes.new()
+    for i in 0..stack.len() {
+        if i > 0 {
+            out.push_byte('/')
+        }
+        out.push_str(stack[i])
+    }
+    out.into_str_lossy()
+}
+
+/// Canonicalizes an absolute path, optionally resolving symlinks up to `MAX_SYMLINK_FOLLOW`
+/// (ports `nix::canonPath`).
+pub fn canon_path(
+    path: str,
+    resolve_symlinks: bool,
+) -> str needs { std.sys.Fs } fails { FsError } {
+    if path.is_empty() {
+        fail .EmptyPath
+    }
+    if !path.starts_with("/") {
+        fail .NotAbsolute { path: path.clone() }
+    }
+    if !resolve_symlinks {
+        return canon_lexical(path)
+    }
+
+    let follows: u64 = 0
+    let result = Vec.new<str>()
+    let todo = split_slashes(path)
+    let idx: u64 = 0
+    while idx < todo.len() {
+        let seg = todo[idx]
+        idx += 1
+        if seg == "." {
+            continue
+        } else if seg == ".." {
+            if result.len() > 0 {
+                result.truncate(result.len() - 1)
+            }
+            continue
+        }
+        result.push(seg.clone())
+        let cur = join_components(result.view_of())
+        let st = maybe_lstat(cur)?
+        if st is .Some(info) && info.kind == .Symlink {
+            follows += 1
+            if follows >= MAX_SYMLINK_FOLLOW {
+                fail .SymlinkResolutionTooDeep { path: path.clone() }
+            }
+            let target = read_link(cur)?
+            let target_parts = split_slashes(target)
+            let next_todo = Vec.with_capacity<str>(target_parts.len() + (todo.len() - idx))
+            for j in 0..target_parts.len() {
+                next_todo.push(target_parts[j].clone())
+            }
+            for j in idx..todo.len() {
+                next_todo.push(todo[j].clone())
+            }
+            todo = next_todo
+            idx = 0
+            if target.starts_with("/") {
+                result = Vec.new<str>()
+            } else if result.len() > 0 {
+                result.truncate(result.len() - 1)
+            }
+        }
+    }
+    join_components(result.view_of())
+}
+
+/// Absolutizes `path` relative to `base_dir` (or current directory via `resolve(".")`
+/// when `base_dir` is `.None`) and canonicalizes it (ports `nix::absPath`).
+pub fn abs_path(
+    path: str,
+    base_dir: Option<str>,
+    resolve_symlinks: bool,
+) -> str needs { std.sys.Fs } fails { FsError } {
+    if path.starts_with("/") {
+        return canon_path(path, resolve_symlinks)?
+    }
+    let root = match base_dir {
+        .Some(d) => d.clone()
+        .None => std.sys.Fs.resolve(".") catch {
+            err => { fail .Io { op: "resolving current directory", err: err } }
+        }
+    }
+    let combined = if path.is_empty() {
+        root
+    } else {
+        nix_util.fs_nar.join_path(root, path)
+    }
+    canon_path(combined, resolve_symlinks)?
+}
+
+/// Returns metadata of `path` without following symlinks (ports `nix::lstat`).
+pub fn lstat(path: str) -> std.sys.Stat needs { std.sys.Fs } fails { FsError } {
+    std.sys.Fs.lstat(path) catch {
+        err => { fail .Io { op: "getting status of", err: err } }
+    }
+}
+
+/// Returns metadata of `path`, following symlinks (ports `nix::stat`).
+pub fn stat(path: str) -> std.sys.Stat needs { std.sys.Fs } fails { FsError } {
+    std.sys.Fs.stat(path) catch {
+        err => { fail .Io { op: "getting status of", err: err } }
+    }
+}
+
+/// Returns `lstat(path)` or `.None` on `NotFound`/`NotDir` (ports `nix::maybeLstat`).
+pub fn maybe_lstat(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { FsError } {
+    try {
+        .Some(std.sys.Fs.lstat(path)?)
+    } catch {
+        std.sys.IoError { kind, path: ep } => {
+            if kind == .NotFound || kind == .NotDir {
+                .None
+            } else {
+                fail .Io { op: "getting status of", err: std.sys.IoError { kind: kind, path: ep } }
+            }
+        }
+    }
+}
+
+/// Returns `stat(path)` or `.None` on `NotFound`/`NotDir` (ports `nix::maybeStat`).
+pub fn maybe_stat(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { FsError } {
+    try {
+        .Some(std.sys.Fs.stat(path)?)
+    } catch {
+        std.sys.IoError { kind, path: ep } => {
+            if kind == .NotFound || kind == .NotDir {
+                .None
+            } else {
+                fail .Io { op: "getting status of", err: std.sys.IoError { kind: kind, path: ep } }
+            }
+        }
+    }
+}
+
+/// Returns true iff `path` exists (without following final symlink) (ports `nix::pathExists`).
+pub fn path_exists(path: str) -> bool needs { std.sys.Fs } fails { FsError } {
+    maybe_lstat(path)?.is_some()
+}
+
+/// Returns true iff `path` exists and is a symbolic link (ports `nix::isSymlink`).
+pub fn is_symlink(path: str) -> bool needs { std.sys.Fs } fails { FsError } {
+    let st = maybe_lstat(path)?
+    match st {
+        .Some(info) => info.kind == .Symlink
+        .None => false
+    }
+}
+
+/// Returns false on `NotFound`/`NotDir`/`Denied` instead of failing (ports `nix::pathAccessible`).
+pub fn path_accessible(path: str) -> bool needs { std.sys.Fs } fails { FsError } {
+    try {
+        path_exists(path)?
+    } catch {
+        FsError.Io { err, .. } => {
+            if err.kind == .Denied {
+                false
+            } else {
+                fail .Io { op: "checking access to", err: err }
+            }
+        }
+        FsError.EmptyPath => false
+        FsError.NotAbsolute { path: p } => { fail .NotAbsolute { path: p } }
+        FsError.SymlinkResolutionTooDeep { path: p } => { fail .SymlinkResolutionTooDeep { path: p } }
+        FsError.UnsupportedFileType { path: p } => { fail .UnsupportedFileType { path: p } }
+        FsError.InvalidUtf8 => { fail .InvalidUtf8 }
+        FsError.Fd { err: ferr } => { fail .Fd { err: ferr } }
+    }
+}
+
+/// Reads the target of symbolic link `path` (ports `nix::readLink`).
+pub fn read_link(path: str) -> str needs { std.sys.Fs } fails { FsError } {
+    std.sys.Fs.read_link(path) catch {
+        err => { fail .Io { op: "reading symbolic link", err: err } }
+    }
+}
+
+/// Reads the entire contents of `path` as raw bytes (ports `nix::readFile`).
+pub fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { FsError } {
+    std.sys.Fs.read(path) catch {
+        err => { fail .Io { op: "reading file", err: err } }
+    }
+}
+
+/// UTF-8 convenience wrapper for `read_file`.
+pub fn read_file_str(path: str) -> str needs { std.sys.Fs } fails { FsError } {
+    let raw = read_file(path)?
+    std.text.from_utf8_slice(raw.view_of()) catch {
+        _ => { fail .InvalidUtf8 }
+    }
+}
+
+/// Writes `data` to `path`, creating or truncating it, optionally syncing
+/// (ports `nix::writeFile`).
+pub fn write_file(
+    path: str,
+    data: [u8],
+    mode: u32,
+    sync: bool,
+) needs { std.sys.Fs } fails { FsError } {
+    let osp = std.path.OsPath.from_str(path)
+    let fd = std.sys.Fs.open_mode_os(osp, .ReadWriteCreateTrunc, mode) catch {
+        err => { fail .Io { op: "opening file for write", err: err } }
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    nix_util.file_descriptor.write_full(fd, data) catch {
+        err => { fail .Fd { err: err } }
+    }
+    if sync {
+        nix_util.file_descriptor.sync_descriptor(fd) catch {
+            err => { fail .Fd { err: err } }
+        }
+    }
+}
+
+/// String convenience wrapper for `write_file`.
+pub fn write_file_str(path: str, text: str, mode: u32, sync: bool) needs { std.sys.Fs } fails { FsError } {
+    let raw = std.bytes.of_str(text)
+    write_file(path, raw.view_of(), mode, sync)?
+}
+
+/// Creates a single directory with `mode` (ports `nix::createDir`).
+pub fn create_dir(path: str, mode: u32) needs { std.sys.Fs } fails { FsError } {
+    std.sys.Fs.create_dir_mode(path, mode) catch {
+        err => { fail .Io { op: "creating directory", err: err } }
+    }
+}
+
+/// Creates a directory and all missing parents (ports `nix::createDirs`).
+pub fn create_dirs(path: str) needs { std.sys.Fs } fails { FsError } {
+    std.sys.Fs.make_dir_all(path) catch {
+        err => { fail .Io { op: "creating directory", err: err } }
+    }
+}
+
+/// Creates a symbolic link `link -> target` (ports `nix::createSymlink`).
+pub fn create_symlink(target: str, link: str) needs { std.sys.Fs } fails { FsError } {
+    std.sys.Fs.symlink(target, link) catch {
+        err => { fail .Io { op: "creating symlink", err: err } }
+    }
+}
+
+/// Atomically creates or replaces symlink `link -> target` (ports `nix::replaceSymlink`).
+pub fn replace_symlink(target: str, link: str) needs { std.sys.Fs } fails { FsError } {
+    let parent = parent_of(link)
+    let name = base_name_of(link)
+    let n: u64 = 0
+    loop {
+        let tmp = nix_util.fs_nar.join_path(parent, ".${n}_${name}")
+        let created = try {
+            std.sys.Fs.symlink(target, tmp)?
+            true
+        } catch {
+            std.sys.IoError { kind, path: ep } => {
+                if kind == .Exists {
+                    false
+                } else {
+                    fail .Io { op: "creating symlink", err: std.sys.IoError { kind: kind, path: ep } }
+                }
+            }
+        }
+        if !created {
+            n += 1
+            continue
+        }
+        let renamed = try {
+            std.sys.Fs.rename(tmp, link)?
+            true
+        } catch {
+            std.sys.IoError { kind, path: ep } => {
+                if kind == .Exists {
+                    false
+                } else {
+                    fail .Io { op: "renaming symlink", err: std.sys.IoError { kind: kind, path: ep } }
+                }
+            }
+        }
+        if renamed {
+            break
+        }
+        n += 1
+    }
+}
+
+/// Removes a file, failing on error (ports `nix::unlink`).
+pub fn unlink(path: str) needs { std.sys.Fs } fails { FsError } {
+    std.sys.Fs.remove(path) catch {
+        err => { fail .Io { op: "removing", err: err } }
+    }
+}
+
+/// Removes a file, ignoring `NotFound` (ports `nix::unlinkIfExists`).
+pub fn unlink_if_exists(path: str) needs { std.sys.Fs } fails { FsError } {
+    try {
+        std.sys.Fs.remove(path)?
+    } catch {
+        std.sys.IoError { kind, path: ep } => {
+            if kind != .NotFound {
+                fail .Io { op: "removing", err: std.sys.IoError { kind: kind, path: ep } }
+            }
+        }
+    }
+}
+
+/// Recursively deletes `path`; no-op if `path` does not exist (ports `nix::deletePath`).
+pub fn delete_path(path: str) needs { std.sys.Fs } fails { FsError } {
+    if !path_exists(path)? {
+        return ()
+    }
+    let st = lstat(path)?
+    if st.kind == .Dir {
+        std.sys.Fs.remove_tree(path) catch {
+            err => { fail .Io { op: "deleting directory tree", err: err } }
+        }
+    } else {
+        unlink_if_exists(path)?
+    }
+}
+
+/// Renames `src` to `dst` (ports `nix::renameFile`).
+pub fn rename_file(src: str, dst: str) needs { std.sys.Fs } fails { FsError } {
+    std.sys.Fs.rename(src, dst) catch {
+        err => { fail .Io { op: "renaming", err: err } }
+    }
+}
+
+/// Returns true iff `exe` resolves to a regular file with any execute bit set
+/// (ports `nix::isExecutableFileAmbient`).
+pub fn is_executable_file_ambient(exe: str) -> bool needs { std.sys.Fs } fails { FsError } {
+    let st = maybe_stat(exe)?
+    match st {
+        .Some(info) => info.kind == .File && (info.mode & 73u16) != 0u16
+        .None => false
+    }
+}
+
+/// Flushes a regular file or directory tree to disk (ports `nix::recursiveSync`).
+pub fn recursive_sync(path: str) needs { std.sys.Fs } fails { FsError } {
+    let st = lstat(path)?
+    match st.kind {
+        .Symlink => {
+            return ()
+        }
+        .File => {
+            let fd = std.sys.Fs.open(path, .Read) catch {
+                err => { fail .Io { op: "opening file for sync", err: err } }
+            }
+            defer std.sys.Fs.close_quiet(move fd)
+            nix_util.file_descriptor.sync_descriptor(fd) catch {
+                err => { fail .Fd { err: err } }
+            }
+            return ()
+        }
+        .Dir => {
+            let entries = std.sys.Fs.list(path) catch {
+                err => { fail .Io { op: "listing directory", err: err } }
+            }
+            for i in 0..entries.len() {
+                let child = nix_util.fs_nar.join_path(path, entries[i].name)
+                recursive_sync(child)?
+            }
+            std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(path)) catch {
+                err => { fail .Io { op: "syncing directory", err: err } }
+            }
+        }
+        .Other => {
+            fail .UnsupportedFileType { path: path.clone() }
+        }
+    }
+}
+
+/// Returns the system temporary directory (`TMPDIR` or `/tmp`) (ports `nix::defaultTempDir`).
+pub fn default_temp_dir() -> str needs { std.sys.Env } {
+    std.sys.temp_dir()
+}
+
+/// Copies a regular file, symlink, or directory tree recursively (ports `nix::copyFile`).
+pub fn copy_file(from: str, to: str, contents: bool) needs { std.sys.Fs } fails { FsError } {
+    let st = lstat(from)?
+    match st.kind {
+        .Symlink => {
+            if contents {
+                let _ = std.sys.Fs.copy_file(from, to) catch {
+                    err => { fail .Io { op: "copying file", err: err } }
+                }
+            } else {
+                let target = read_link(from)?
+                unlink_if_exists(to)?
+                create_symlink(target, to)?
+            }
+        }
+        .File => {
+            let _ = std.sys.Fs.copy_file(from, to) catch {
+                err => { fail .Io { op: "copying file", err: err } }
+            }
+        }
+        .Dir => {
+            create_dir(to, 493u32)?
+            let entries = std.sys.Fs.list(from) catch {
+                err => { fail .Io { op: "listing directory", err: err } }
+            }
+            for i in 0..entries.len() {
+                let name = entries[i].name
+                let cfrom = nix_util.fs_nar.join_path(from, name)
+                let cto = nix_util.fs_nar.join_path(to, name)
+                copy_file(cfrom, cto, false)?
+            }
+        }
+        .Other => {
+            fail .UnsupportedFileType { path: from.clone() }
+        }
+    }
+}

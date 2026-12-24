@@ -1,0 +1,106 @@
+namespace nix_util.posix_source_accessor
+
+// Tests for `nix_util.posix_source_accessor` (zero-FFI `std.sys.Fs` accessor).
+
+test "PosixSourceAccessor reads directory tree, files, symlinks, and matches fs_nar hash" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.with_prefix("bloody-nix-posix-acc")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+
+        nix_util.file_system.create_dirs("${dir}/sub")?
+        nix_util.file_system.write_file_str("${dir}/a.txt", "hello", 420u32, false)?
+        nix_util.file_system.write_file_str("${dir}/run.sh", "#!/bin/sh\n", 493u32, false)?
+        nix_util.file_system.write_file_str("${dir}/sub/b.txt", "nested", 420u32, false)?
+        nix_util.file_system.create_symlink("sub", "${dir}/link_sub")?
+        nix_util.file_system.create_symlink("a.txt", "${dir}/link_a")?
+
+        let acc = make_fs_source_accessor(dir, true)?
+        let root = nix_util.canon_path.root()
+        assert acc.show_path(root) == nix_util.file_system.canon_path(dir, false)?
+        assert acc.path_exists(root)?
+        assert acc.lstat(root)?.file_type == .Directory
+
+        let entries = acc.read_directory(root)?
+        assert entries.len() == 5
+        assert entries[0].name.as_str() == "a.txt"
+        assert entries[1].name.as_str() == "link_a"
+        assert entries[2].name.as_str() == "link_sub"
+        assert entries[3].name.as_str() == "run.sh"
+        assert entries[4].name.as_str() == "sub"
+
+        let cp_a = nix_util.canon_path.parse("/a.txt")?
+        let cp_run = nix_util.canon_path.parse("/run.sh")?
+        let cp_link_a = nix_util.canon_path.parse("/link_a")?
+        let cp_through_sym = nix_util.canon_path.parse("/link_sub/b.txt")?
+        let cp_missing = nix_util.canon_path.parse("/nope")?
+
+        assert acc.read_file_str(cp_a)? == "hello"
+        assert !acc.lstat(cp_a)?.is_executable
+        assert acc.lstat(cp_run)?.is_executable
+        assert acc.read_link(cp_link_a)? == "a.txt"
+        assert !acc.path_exists(cp_missing)?
+
+        // Intermediate symlink traversal must fail with SymlinkNotAllowed
+        let sym_blocked = try {
+            let _ = acc.read_file(cp_through_sym)?
+            false
+        } catch {
+            nix_util.source_accessor.AccessorError.SymlinkNotAllowed { .. } => true
+            nix_util.source_accessor.AccessorError.FileNotFound { .. } => false
+            nix_util.source_accessor.AccessorError.NotASymlink { .. } => false
+            nix_util.source_accessor.AccessorError.NotADirectory { .. } => false
+            nix_util.source_accessor.AccessorError.NotARegularFile { .. } => false
+            nix_util.source_accessor.AccessorError.AlreadyExists { .. } => false
+            nix_util.source_accessor.AccessorError.RestrictedPath { .. } => false
+            nix_util.source_accessor.AccessorError.SymlinkResolutionTooDeep { .. } => false
+            nix_util.source_accessor.AccessorError.InvalidPath { .. } => false
+            nix_util.source_accessor.AccessorError.Other { .. } => false
+        }
+        assert sym_blocked
+
+        // NAR hash matches fs_nar directly
+        assert acc.hash_path(root, .SHA256)? == nix_util.fs_nar.hash_fs_path(dir, .SHA256)?
+    }
+}
+
+test "PosixSourceAccessor file and symlink root modes" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.with_prefix("bloody-nix-posix-root")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+
+        let fpath = "${dir}/one.txt"
+        nix_util.file_system.write_file_str(fpath, "solo", 420u32, false)?
+        let lpath = "${dir}/sym"
+        nix_util.file_system.create_symlink("one.txt", lpath)?
+
+        let root = nix_util.canon_path.root()
+        let child = nix_util.canon_path.parse("/child")?
+
+        let facc = make_fs_source_accessor(fpath, true)?
+        assert facc.read_file_str(root)? == "solo"
+        assert !facc.path_exists(child)?
+        assert facc.get_physical_path(child).is_none()
+
+        let sacc = make_fs_source_accessor(lpath, false)?
+        assert sacc.read_link(root)? == "one.txt"
+        assert sacc.lstat(root)?.file_type == .Symlink
+        let not_reg = try {
+            let _ = sacc.read_file(root)?
+            false
+        } catch {
+            nix_util.source_accessor.AccessorError.NotARegularFile { .. } => true
+            nix_util.source_accessor.AccessorError.FileNotFound { .. } => false
+            nix_util.source_accessor.AccessorError.NotASymlink { .. } => false
+            nix_util.source_accessor.AccessorError.NotADirectory { .. } => false
+            nix_util.source_accessor.AccessorError.AlreadyExists { .. } => false
+            nix_util.source_accessor.AccessorError.RestrictedPath { .. } => false
+            nix_util.source_accessor.AccessorError.SymlinkNotAllowed { .. } => false
+            nix_util.source_accessor.AccessorError.SymlinkResolutionTooDeep { .. } => false
+            nix_util.source_accessor.AccessorError.InvalidPath { .. } => false
+            nix_util.source_accessor.AccessorError.Other { .. } => false
+        }
+        assert not_reg
+    }
+}

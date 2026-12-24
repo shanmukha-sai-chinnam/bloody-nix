@@ -1,0 +1,362 @@
+namespace nix_util.posix_source_accessor
+
+// Zero-FFI port of `src/libutil/posix-source-accessor.cc` (`1,009` lines)
+// using Blood's `std.sys.Fs` capability service and reusing `nix_util.source_accessor`,
+// `nix_util.file_system`, `nix_util.filename`, `nix_util.canon_path`, and `nix_util.fs_nar`.
+//
+// Provides:
+// - `PosixSourceAccessor` — backed by a root directory, regular file, or symlink
+//   (matching `PosixDirectorySourceAccessor`, `PosixFileSourceAccessor`, and `SymlinkSourceAccessor`).
+// - `make_fs_source_accessor(root, follow_final_symlink)`
+// - `show_path`, `get_physical_path`, `maybe_lstat`, `lstat`, `path_exists`,
+//   `read_file`, `read_file_str`, `read_directory`, `read_link`, `get_nar_node`, `hash_path`.
+// - Rejects intermediate symlink traversal (`AccessorError.SymlinkNotAllowed`) when
+//   resolving paths beneath a directory root.
+//
+// Deferred / C++-only items:
+// - `*at`-FD handle pool / `globalDirFdCacheRegistry` / `RLIMIT_NOFILE` LRU cache
+//   (requires `std.os.DirFd` / `.Ffi`; `nix_util` stays zero-FFI under `std.sys.Fs`).
+// - `trackLastModified` atomic mtime tracking (available in `std.sys.Stat.mtime` later).
+// - `FailedFSSourceAccessor` exception_ptr wrapper (Blood returns typed `AccessorError`).
+// - `openDirectoryTraversable` mode-`0111` fallback (requires POSIX `O_PATH`).
+
+/// Root node kind for a `PosixSourceAccessor`.
+@derive(Copy, Eq, Show)
+pub enum RootKind {
+    Directory
+    File
+    Symlink
+}
+
+/// Filesystem-backed `SourceAccessor` rooted at `root`.
+@derive(Eq, Show)
+pub struct PosixSourceAccessor {
+    root: str
+    kind: RootKind
+}
+
+priv fn stat_to_accessor_stat(st: std.sys.Stat) -> nix_util.source_accessor.Stat {
+    let ft: nix_util.source_accessor.FileType = match st.kind {
+        .File => .Regular
+        .Dir => .Directory
+        .Symlink => .Symlink
+        .Other => .Unknown
+    }
+    let size: Option<u64> = if st.kind == .File { .Some(st.len) } else { .None }
+    let exec = st.kind == .File && (st.mode & 73u16) != 0u16
+    nix_util.source_accessor.Stat {
+        file_type: ft,
+        file_size: size,
+        is_executable: exec,
+        nar_offset: .None,
+    }
+}
+
+/// Opens a `PosixSourceAccessor` rooted at `root` (ports `nix::makeFSSourceAccessor`).
+pub fn make_fs_source_accessor(
+    root: str,
+    follow_final_symlink: bool,
+) -> PosixSourceAccessor needs { std.sys.Fs } fails { nix_util.source_accessor.AccessorError } {
+    let abs = nix_util.file_system.abs_path(root, .None, false) catch {
+        err => { fail .Other { msg: err.message() } }
+    }
+    let st = try {
+        if follow_final_symlink {
+            nix_util.file_system.stat(abs)?
+        } else {
+            nix_util.file_system.lstat(abs)?
+        }
+    } catch {
+        err => {
+            match err {
+                .Io { err: io_err, .. } => {
+                    if io_err.kind == .NotFound || io_err.kind == .NotDir {
+                        fail .FileNotFound { path: abs }
+                    }
+                    fail .Other { msg: err.message() }
+                }
+                .EmptyPath | .NotAbsolute { .. } | .SymlinkResolutionTooDeep { .. }
+                | .UnsupportedFileType { .. } | .InvalidUtf8 | .Fd { .. } => {
+                    fail .Other { msg: err.message() }
+                }
+            }
+        }
+    }
+    let kind: RootKind = match st.kind {
+        .Dir => .Directory
+        .File => .File
+        .Symlink => .Symlink
+        .Other => {
+            fail .Other { msg: "file '${abs}' has an unsupported type" }
+        }
+    }
+    PosixSourceAccessor { root: abs, kind: kind }
+}
+
+/// Renders the display path matching `SourceAccessor::showPath`.
+pub fn PosixSourceAccessor.show_path(
+    a: PosixSourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> str {
+    if path.is_root() {
+        return a.root.clone()
+    }
+    nix_util.fs_nar.join_path(a.root, path.rel())
+}
+
+/// Returns the physical host path for `path` (ports `getPhysicalPath`).
+pub fn PosixSourceAccessor.get_physical_path(
+    a: PosixSourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> Option<str> {
+    match a.kind {
+        .Directory => .Some(a.show_path(path))
+        .File | .Symlink => {
+            if path.is_root() {
+                .Some(a.root.clone())
+            } else {
+                .None
+            }
+        }
+    }
+}
+
+/// Walks ancestors of `path` beneath a directory root and fails with
+/// `SymlinkNotAllowed` if any intermediate component is a symlink.
+priv fn check_no_intermediate_symlinks(
+    a: PosixSourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> str needs { std.sys.Fs } fails { nix_util.source_accessor.AccessorError } {
+    let parts = path.components()
+    if parts.len() == 0 {
+        return a.root.clone()
+    }
+    let cur = a.root.clone()
+    for i in 0..parts.len() {
+        cur = nix_util.fs_nar.join_path(cur, parts[i])
+        if i + 1 < parts.len() {
+            let st = nix_util.file_system.maybe_lstat(cur) catch {
+                err => { fail .Other { msg: err.message() } }
+            }
+            if st is .Some(info) && info.kind == .Symlink {
+                let pstr = a.show_path(path)
+                fail .SymlinkNotAllowed {
+                    path: pstr.clone(),
+                    msg: "path '${pstr}' traverses a symlink at '${cur}'",
+                }
+            }
+        }
+    }
+    cur
+}
+
+/// Returns `Stat` for `path`, or `.None` if it does not exist (ports `maybeLstat`).
+pub fn PosixSourceAccessor.maybe_lstat(
+    a: PosixSourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> Option<nix_util.source_accessor.Stat> needs { std.sys.Fs } fails { nix_util.source_accessor.AccessorError } {
+    match a.kind {
+        .File | .Symlink => {
+            if !path.is_root() {
+                return .None
+            }
+            let st = nix_util.file_system.maybe_lstat(a.root) catch {
+                err => { fail .Other { msg: err.message() } }
+            }
+            match st {
+                .Some(info) => .Some(stat_to_accessor_stat(info))
+                .None => .None
+            }
+        }
+        .Directory => {
+            let phys = check_no_intermediate_symlinks(a, path)?
+            let st = nix_util.file_system.maybe_lstat(phys) catch {
+                err => { fail .Other { msg: err.message() } }
+            }
+            match st {
+                .Some(info) => .Some(stat_to_accessor_stat(info))
+                .None => .None
+            }
+        }
+    }
+}
+
+/// Returns `Stat` for `path`, failing with `FileNotFound` if missing (ports `lstat`).
+pub fn PosixSourceAccessor.lstat(
+    a: PosixSourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> nix_util.source_accessor.Stat needs { std.sys.Fs } fails { nix_util.source_accessor.AccessorError } {
+    let st = a.maybe_lstat(path)?
+    match st {
+        .Some(info) => info
+        .None => { fail .FileNotFound { path: a.show_path(path) } }
+    }
+}
+
+/// Returns true iff `path` exists under `a` (ports `pathExists`).
+pub fn PosixSourceAccessor.path_exists(
+    a: PosixSourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> bool needs { std.sys.Fs } fails { nix_util.source_accessor.AccessorError } {
+    a.maybe_lstat(path)?.is_some()
+}
+
+/// Reads the raw contents of regular file `path` (ports `readFile`).
+pub fn PosixSourceAccessor.read_file(
+    a: PosixSourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> Vec<u8> needs { std.sys.Fs } fails { nix_util.source_accessor.AccessorError } {
+    let phys = match a.kind {
+        .File => {
+            if !path.is_root() {
+                fail .NotADirectory { path: a.show_path(path) }
+            }
+            a.root.clone()
+        }
+        .Symlink => {
+            if !path.is_root() {
+                fail .NotADirectory { path: a.show_path(path) }
+            }
+            fail .NotARegularFile { path: a.show_path(path) }
+        }
+        .Directory => check_no_intermediate_symlinks(a, path)?
+    }
+    let st = nix_util.file_system.maybe_lstat(phys) catch {
+        err => { fail .Other { msg: err.message() } }
+    }
+    match st {
+        .None => { fail .FileNotFound { path: a.show_path(path) } }
+        .Some(info) => {
+            if info.kind != .File {
+                fail .NotARegularFile { path: a.show_path(path) }
+            }
+        }
+    }
+    nix_util.file_system.read_file(phys) catch {
+        err => { fail .Other { msg: err.message() } }
+    }
+}
+
+/// UTF-8 string convenience wrapper for `read_file`.
+pub fn PosixSourceAccessor.read_file_str(
+    a: PosixSourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> str needs { std.sys.Fs } fails { nix_util.source_accessor.AccessorError } {
+    let raw = a.read_file(path)?
+    std.text.from_utf8_slice(raw.view_of()) catch {
+        _ => { fail .Other { msg: "invalid UTF-8 in '${a.show_path(path)}'" } }
+    }
+}
+
+/// Lists entries of directory `path` sorted lexicographically (ports `readDirectory`).
+pub fn PosixSourceAccessor.read_directory(
+    a: PosixSourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> Vec<nix_util.source_accessor.DirEntry> needs { std.sys.Fs } fails { nix_util.source_accessor.AccessorError } {
+    let phys = match a.kind {
+        .File | .Symlink => {
+            fail .NotADirectory { path: a.show_path(path) }
+        }
+        .Directory => check_no_intermediate_symlinks(a, path)?
+    }
+    let st = nix_util.file_system.maybe_lstat(phys) catch {
+        err => { fail .Other { msg: err.message() } }
+    }
+    match st {
+        .None => { fail .FileNotFound { path: a.show_path(path) } }
+        .Some(info) => {
+            if info.kind != .Dir {
+                fail .NotADirectory { path: a.show_path(path) }
+            }
+        }
+    }
+    let listed = std.sys.Fs.list(phys) catch {
+        err => { fail .Other { msg: "listing '${phys}': ${nix_util.error.io_kind_label(err.kind)}" } }
+    }
+    listed.sort_by { (x: std.sys.DirEntry, y: std.sys.DirEntry) -> std.Ordering => x.name.cmp(y.name) }
+    let out = Vec.with_capacity<nix_util.source_accessor.DirEntry>(listed.len())
+    for i in 0..listed.len() {
+        let name_str = listed[i].name
+        let fname = nix_util.filename.parse(name_str) catch {
+            err => { fail .InvalidPath { msg: err.message() } }
+        }
+        let child_phys = nix_util.fs_nar.join_path(phys, name_str)
+        let cst = nix_util.file_system.maybe_lstat(child_phys) catch {
+            err => { fail .Other { msg: err.message() } }
+        }
+        let etype: Option<nix_util.source_accessor.FileType> = match cst {
+            .Some(cinfo) => .Some(stat_to_accessor_stat(cinfo).file_type)
+            .None => .None
+        }
+        out.push(nix_util.source_accessor.DirEntry { name: fname, entry_type: etype })
+    }
+    out
+}
+
+/// Reads the target of symlink `path` (ports `readLink`).
+pub fn PosixSourceAccessor.read_link(
+    a: PosixSourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> str needs { std.sys.Fs } fails { nix_util.source_accessor.AccessorError } {
+    let phys = match a.kind {
+        .File => {
+            if !path.is_root() {
+                fail .NotADirectory { path: a.show_path(path) }
+            }
+            fail .NotASymlink { path: a.show_path(path) }
+        }
+        .Symlink => {
+            if !path.is_root() {
+                fail .NotADirectory { path: a.show_path(path) }
+            }
+            a.root.clone()
+        }
+        .Directory => check_no_intermediate_symlinks(a, path)?
+    }
+    let st = nix_util.file_system.maybe_lstat(phys) catch {
+        err => { fail .Other { msg: err.message() } }
+    }
+    match st {
+        .None => { fail .FileNotFound { path: a.show_path(path) } }
+        .Some(info) => {
+            if info.kind != .Symlink {
+                fail .NotASymlink { path: a.show_path(path) }
+            }
+        }
+    }
+    nix_util.file_system.read_link(phys) catch {
+        err => { fail .Other { msg: err.message() } }
+    }
+}
+
+/// Loads `path` into a `NarNode` (reusing `nix_util.fs_nar.load_nar_node`).
+pub fn PosixSourceAccessor.get_nar_node(
+    a: PosixSourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> nix_util.nar.NarNode needs { std.sys.Fs } fails { nix_util.source_accessor.AccessorError } {
+    let phys = match a.kind {
+        .Directory => check_no_intermediate_symlinks(a, path)?
+        .File | .Symlink => {
+            if !path.is_root() {
+                fail .NotADirectory { path: a.show_path(path) }
+            }
+            a.root.clone()
+        }
+    }
+    nix_util.fs_nar.load_nar_node(phys) catch {
+        err => { fail .Other { msg: err.message() } }
+    }
+}
+
+/// Computes the NAR hash of `path` using `algo` (reusing `nix_util.fs_nar.hash_fs_path`).
+pub fn PosixSourceAccessor.hash_path(
+    a: PosixSourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+    algo: nix_util.hash.HashAlgorithm,
+) -> nix_util.hash.Hash needs { std.sys.Fs } fails { nix_util.source_accessor.AccessorError } {
+    let node = a.get_nar_node(path)?
+    let raw = nix_util.nar.dump_node_archive(node) catch {
+        _ => { fail .Other { msg: "invalid archive node at '${a.show_path(path)}'" } }
+    }
+    nix_util.hash.hash_bytes(algo, raw.view_of())
+}

@@ -1,0 +1,189 @@
+namespace nix_util.tarfile
+
+// Tests for `nix_util.tarfile` (zero-FFI pure-Blood USTAR / PAX / GNU LongLink tar reader).
+
+priv fn write_octal(mut buf: Vec<u8>, off: u64, width: u64, val: u64) {
+    let v = val
+    let i = width - 1
+    while i > 0 {
+        i -= 1
+        buf[off + i] = 48u8 + (v % 8u64).to_u8()
+        v /= 8u64
+    }
+    buf[off + width - 1] = 0u8
+}
+
+priv fn append_tar_entry(
+    mut out: std.bytes.Bytes,
+    name: str,
+    typeflag: u8,
+    mode: u64,
+    mtime: u64,
+    link_target: str,
+    payload: [u8],
+) {
+    let hdr = Vec.with_capacity<u8>(512)
+    for _ in 0..512 {
+        hdr.push(0u8)
+    }
+    let nb = std.bytes.of_str(name)
+    for i in 0..nb.len() {
+        hdr[i] = nb[i]
+    }
+    write_octal(mut hdr, 100, 8, mode)
+    write_octal(mut hdr, 124, 12, payload.len())
+    write_octal(mut hdr, 136, 12, mtime)
+    for i in 148..156 {
+        hdr[i] = 32u8
+    }
+    hdr[156] = typeflag
+    let lb = std.bytes.of_str(link_target)
+    for i in 0..lb.len() {
+        hdr[157 + i] = lb[i]
+    }
+    let magic = std.bytes.of_str("ustar")
+    for i in 0..magic.len() {
+        hdr[257 + i] = magic[i]
+    }
+    hdr[263] = 48u8
+    hdr[264] = 48u8
+
+    let sum: u64 = 0
+    for i in 0..512 {
+        sum += hdr[i].to_u64()
+    }
+    write_octal(mut hdr, 148, 7, sum)
+    hdr[155] = 32u8
+
+    out.push_bytes(hdr.view_of())
+    out.push_bytes(payload)
+    let rem = payload.len() % 512
+    if rem != 0 {
+        let pad = 512 - rem
+        for _ in 0..pad {
+            out.push_byte(0u8)
+        }
+    }
+}
+
+priv fn append_eof(mut out: std.bytes.Bytes) {
+    for _ in 0..1024 {
+        out.push_byte(0u8)
+    }
+}
+
+test "tarfile unpacks regular, executable, dir, symlink, hardlink, and compressed .tar.gz" {
+    let tar = std.bytes.Bytes.new()
+    append_tar_entry(mut tar, "dir/", 53u8, 493u64, 100u64, "", std.bytes.of_str("").view_of())
+    append_tar_entry(mut tar, "dir/hello.txt", 48u8, 420u64, 200u64, "", std.bytes.of_str("hello tar").view_of())
+    append_tar_entry(mut tar, "dir/run.sh", 48u8, 493u64, 150u64, "", std.bytes.of_str("#!/bin/sh\n").view_of())
+    append_tar_entry(mut tar, "dir/sym", 50u8, 511u64, 120u64, "hello.txt", std.bytes.of_str("").view_of())
+    append_tar_entry(mut tar, "dir/hard", 49u8, 420u64, 130u64, "dir/hello.txt", std.bytes.of_str("").view_of())
+    append_eof(mut tar)
+
+    let (acc, mtime) = unpack_tar_to_memory(tar.view_of())?
+    assert mtime == 200u64
+    let cp_hello = nix_util.canon_path.parse("/dir/hello.txt")?
+    let cp_run = nix_util.canon_path.parse("/dir/run.sh")?
+    let cp_sym = nix_util.canon_path.parse("/dir/sym")?
+    let cp_hard = nix_util.canon_path.parse("/dir/hard")?
+    assert acc.read_file_str(cp_hello)? == "hello tar"
+    assert !acc.lstat(cp_hello)?.is_executable
+    assert acc.lstat(cp_run)?.is_executable
+    assert acc.read_link(cp_sym)? == "hello.txt"
+    assert acc.read_file_str(cp_hard)? == "hello tar"
+
+    // Round-trip through pure-Blood gzip compression
+    let gz = nix_util.compression.compress(.Gzip, tar.view_of())?
+    let (acc_gz, mtime_gz) = unpack_tar_compressed_to_memory(.Gzip, gz.view_of(), 1024 * 1024)?
+    assert mtime_gz == 200u64
+    assert acc_gz.read_file_str(cp_hello)? == "hello tar"
+}
+
+test "tarfile rejects .. traversal, absolute paths, and bad checksum" {
+    let bad_dotdot = std.bytes.Bytes.new()
+    append_tar_entry(mut bad_dotdot, "a/../../evil", 48u8, 420u64, 0u64, "", std.bytes.of_str("x").view_of())
+    append_eof(mut bad_dotdot)
+    let r1 = try {
+        let _ = parse_tar(bad_dotdot.view_of())?
+        false
+    } catch {
+        TarError.InvalidPath { .. } => true
+        TarError.TruncatedHeader => false
+        TarError.TruncatedData { .. } => false
+        TarError.BadChecksum { .. } => false
+        TarError.InvalidOctal { .. } => false
+        TarError.UnsupportedType { .. } => false
+        TarError.HardlinkNotFound { .. } => false
+        TarError.Accessor { .. } => false
+        TarError.Sink { .. } => false
+        TarError.Compression { .. } => false
+    }
+    assert r1
+
+    let bad_abs = std.bytes.Bytes.new()
+    append_tar_entry(mut bad_abs, "/etc/passwd", 48u8, 420u64, 0u64, "", std.bytes.of_str("x").view_of())
+    append_eof(mut bad_abs)
+    let r2 = try {
+        let _ = parse_tar(bad_abs.view_of())?
+        false
+    } catch {
+        TarError.InvalidPath { .. } => true
+        TarError.TruncatedHeader => false
+        TarError.TruncatedData { .. } => false
+        TarError.BadChecksum { .. } => false
+        TarError.InvalidOctal { .. } => false
+        TarError.UnsupportedType { .. } => false
+        TarError.HardlinkNotFound { .. } => false
+        TarError.Accessor { .. } => false
+        TarError.Sink { .. } => false
+        TarError.Compression { .. } => false
+    }
+    assert r2
+
+    let bad_sum = std.bytes.Bytes.new()
+    append_tar_entry(mut bad_sum, "ok.txt", 48u8, 420u64, 0u64, "", std.bytes.of_str("hi").view_of())
+    append_eof(mut bad_sum)
+    let raw = bad_sum.into_vec()
+    raw[0] = 'X'
+    let r3 = try {
+        let _ = parse_tar(raw.view_of())?
+        false
+    } catch {
+        TarError.BadChecksum { .. } => true
+        TarError.TruncatedHeader => false
+        TarError.TruncatedData { .. } => false
+        TarError.InvalidOctal { .. } => false
+        TarError.InvalidPath { .. } => false
+        TarError.UnsupportedType { .. } => false
+        TarError.HardlinkNotFound { .. } => false
+        TarError.Accessor { .. } => false
+        TarError.Sink { .. } => false
+        TarError.Compression { .. } => false
+    }
+    assert r3
+}
+
+test "tarfile supports GNU LongLink and unpack_tar_to_path" {
+    let tar = std.bytes.Bytes.new()
+    let long_name = "deep/directory/name/with/more/than/a/few/segments/very_long_filename_example_0123456789_abcdef_end.txt"
+    append_tar_entry(mut tar, "././@LongLink", 76u8, 0u64, 0u64, "", std.bytes.of_str(long_name).view_of())
+    append_tar_entry(mut tar, "truncated", 48u8, 420u64, 50u64, "", std.bytes.of_str("long!").view_of())
+    append_eof(mut tar)
+
+    let (acc, _) = unpack_tar_to_memory(tar.view_of())?
+    let cp = nix_util.canon_path.parse("/${long_name}")?
+    assert acc.read_file_str(cp)? == "long!"
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.with_prefix("bloody-nix-tar")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let out = "${tmp.path()}/unpacked"
+        let simple = std.bytes.Bytes.new()
+        append_tar_entry(mut simple, "hello.txt", 48u8, 420u64, 77u64, "", std.bytes.of_str("disk").view_of())
+        append_eof(mut simple)
+        let mtime = unpack_tar_to_path(simple.view_of(), out)?
+        assert mtime == 77u64
+        assert nix_util.file_system.read_file_str("${out}/hello.txt")? == "disk"
+    }
+}

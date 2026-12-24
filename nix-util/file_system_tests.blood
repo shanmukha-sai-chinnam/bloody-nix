@@ -1,0 +1,135 @@
+namespace nix_util.file_system
+
+// Ports tests from `upstream/nix/src/libutil-tests/file-system.cc`.
+
+test "base_name_of matches upstream cases" {
+    assert base_name_of("") == ""
+    assert base_name_of("/dir") == "dir"
+    assert base_name_of("dir/foo") == "foo"
+    assert base_name_of("/") == ""
+    assert base_name_of("/dir/") == "dir"
+    assert base_name_of("/dir//") == "dir"
+    assert base_name_of("//") == ""
+    assert base_name_of("solo") == "solo"
+}
+
+test "is_in_dir and is_dir_or_in_dir match upstream cases" {
+    assert is_in_dir("/foo/bar", "/foo")
+    assert !is_in_dir("/zes/foo/bar", "/foo")
+    assert !is_in_dir("/zes/foo/bar", "")
+    assert is_in_dir("/foo/.ssh", "/foo")
+    assert is_in_dir("/foo/...", "/foo")
+    assert !is_in_dir("/foo", "/foo")
+    assert !is_in_dir("/foo/.", "/foo")
+    assert !is_in_dir("/foo/../bar", "/foo")
+    assert !is_in_dir("/foobar", "/foo")
+
+    assert is_dir_or_in_dir("/nix", "/nix")
+    assert is_dir_or_in_dir("/", "/")
+    assert is_dir_or_in_dir("", "")
+    assert !is_dir_or_in_dir("/foo", "/bar")
+    assert !is_dir_or_in_dir("/foo/..", "/foo")
+    assert !is_dir_or_in_dir("/foo/..", "/foo/.")
+}
+
+test "canon_path and abs_path canonicalize, reject relative, and resolve symlinks" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        assert canon_path("/this/is/a/path//", false)? == "/this/is/a/path"
+        assert canon_path("/this/./is/a/path/./", false)? == "/this/is/a/path"
+        assert canon_path("/this/a/../is/a////path/foo/..", false)? == "/this/is/a/path"
+        assert abs_path("/", .None, false)? == "/"
+        assert abs_path("", .Some("/tmp/base"), false)? == "/tmp/base"
+        assert abs_path("sub/./file", .Some("/tmp/base"), false)? == "/tmp/base/sub/file"
+
+        for bad in [".", "..", "../", ""] {
+            let rejected = try {
+                let _ = canon_path(bad, false)?
+                false
+            } catch {
+                FsError.EmptyPath => true
+                FsError.NotAbsolute { .. } => true
+                FsError.SymlinkResolutionTooDeep { .. } => false
+                FsError.UnsupportedFileType { .. } => false
+                FsError.Io { .. } => false
+                FsError.InvalidUtf8 => false
+                FsError.Fd { .. } => false
+            }
+            assert rejected
+        }
+
+        let tmp = std.test.TempDir.with_prefix("bloody-nix-fs")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+
+        let target = "${dir}/target"
+        create_dir(target, 493u32)?
+        write_file_str("${target}/file", "contents", 420u32, true)?
+        create_symlink("target", "${dir}/relative")?
+        create_symlink(target, "${dir}/absolute")?
+
+        let expected = canon_path("${target}/file", true)?
+        assert canon_path("${dir}/relative/file", true)? == expected
+        assert canon_path("${dir}/absolute/file", true)? == expected
+        assert read_file_str(expected)? == "contents"
+        assert canon_path("${dir}/relative/file", false)? == "${canon_path(dir, false)?}/relative/file"
+
+        // Symlink loop triggers SymlinkResolutionTooDeep
+        create_symlink("loop_b", "${dir}/loop_a")?
+        create_symlink("loop_a", "${dir}/loop_b")?
+        let looped = try {
+            let _ = canon_path("${dir}/loop_a", true)?
+            false
+        } catch {
+            FsError.SymlinkResolutionTooDeep { .. } => true
+            FsError.EmptyPath => false
+            FsError.NotAbsolute { .. } => false
+            FsError.UnsupportedFileType { .. } => false
+            FsError.Io { .. } => false
+            FsError.InvalidUtf8 => false
+            FsError.Fd { .. } => false
+        }
+        assert looped
+    }
+}
+
+test "path_exists, replace_symlink, copy_file, rename, recursive_sync, and delete_path" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        assert path_exists("/")?
+        assert path_exists(".")?
+        assert !path_exists("/schnitzel/darmstadt/pommes")?
+
+        let tmp = std.test.TempDir.with_prefix("bloody-nix-fs-ops")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+
+        // replace_symlink leaves no temp links behind
+        let link = "${dir}/link"
+        replace_symlink("first", link)?
+        assert read_link(link)? == "first"
+        replace_symlink("second", link)?
+        replace_symlink("third", link)?
+        assert read_link(link)? == "third"
+        assert is_symlink(link)?
+
+        // create_dirs, write/copy, rename, sync, unlink_if_exists, delete_path
+        let deep = "${dir}/a/b/c"
+        create_dirs(deep)?
+        write_file_str("${deep}/f", "data", 493u32, true)?
+        assert is_executable_file_ambient("${deep}/f")?
+        recursive_sync("${dir}/a")?
+
+        copy_file("${dir}/a", "${dir}/a_copy", false)?
+        assert read_file_str("${dir}/a_copy/b/c/f")? == "data"
+
+        rename_file("${dir}/a_copy/b/c/f", "${dir}/a_copy/b/c/g")?
+        assert !path_exists("${dir}/a_copy/b/c/f")?
+        assert read_file_str("${dir}/a_copy/b/c/g")? == "data"
+
+        unlink_if_exists("${dir}/does-not-exist")?
+        delete_path("${dir}/a_copy")?
+        assert !path_exists("${dir}/a_copy")?
+        delete_path("${dir}/a_copy")?
+
+        assert !default_temp_dir().is_empty()
+    }
+}
