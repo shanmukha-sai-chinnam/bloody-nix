@@ -1,0 +1,34 @@
+namespace nix_util.exit
+
+// Port of `src/libutil/exit.cc` (7 lines) and
+// `src/libutil/include/nix/util/exit.hh` (28 lines).
+//
+// C++-only / adapted:
+// - `Exit` is a typed Blood error struct rather than a `std::exception`
+//   subclass; no virtual destructor is needed.
+
+/// Typed error requesting program exit with a given exit code (ports `nix::Exit`).
+@derive(Copy, Eq, Show)
+pub struct Exit {
+    status: i32
+}
+
+/// Constructs an `Exit` with default status `0` (ports `Exit::Exit()`).
+pub fn ok() -> Exit {
+    Exit { status: 0 }
+}
+
+/// Constructs an `Exit` with the given exit code (ports `Exit::Exit(int)`).
+pub fn with_status(status: i32) -> Exit {
+    Exit { status: status }
+}
+
+/// Returns the exit code stored in `e`.
+pub fn Exit.code(e: Exit) -> i32 {
+    e.status
+}
+
+/// Returns `true` when `e.status == 0`.
+pub fn Exit.is_ok(e: Exit) -> bool {
+    e.status == 0
+}

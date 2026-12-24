@@ -1,0 +1,58 @@
+namespace nix_util.library_versions
+
+// Tests for `LibraryVersionRegistry` (no upstream test file exists in
+// `src/libutil-tests/`).
+
+test "LibraryVersionRegistry empty state" {
+    let reg = new()
+    assert reg.is_empty()
+    assert reg.len() == 0
+    assert !reg.contains("libcurl")
+    assert reg.get("libcurl").is_none()
+    assert reg.get_linked_library_versions().len() == 0
+}
+
+test "LibraryVersionRegistry register, sorted output, and emplace semantics" {
+    let reg = new()
+    assert reg.register("zlib", "1.3.1")
+    assert reg.register("libcurl", "8.7.1")
+    assert reg.register("blake3", "1.5.5")
+    // First registration wins, matching std::map::emplace.
+    assert !reg.register("libcurl", "9.9.9")
+
+    assert !reg.is_empty()
+    assert reg.len() == 3
+    assert reg.contains("libcurl")
+    assert reg.get("libcurl") == .Some("8.7.1")
+    assert reg.get("missing").is_none()
+
+    let entries = reg.get_linked_library_versions()
+    assert entries.len() == 3
+    assert entries[0].0 == "blake3"
+    assert entries[0].1 == "1.5.5"
+    assert entries[1].0 == "libcurl"
+    assert entries[1].1 == "8.7.1"
+    assert entries[2].0 == "zlib"
+    assert entries[2].1 == "1.3.1"
+}
+
+test "LibraryVersionRegistry register_lazy skips duplicate and clear resets" {
+    let reg = new()
+    let calls: u64 = 0
+    assert reg.register_lazy("openssl", || {
+        calls = calls + 1
+        "3.4.0"
+    })
+    assert calls == 1
+    assert !reg.register_lazy("openssl", || {
+        calls = calls + 1
+        "0.0.0"
+    })
+    assert calls == 1
+    assert reg.get("openssl") == .Some("3.4.0")
+
+    reg.clear()
+    assert reg.is_empty()
+    assert reg.len() == 0
+    assert reg.get("openssl").is_none()
+}

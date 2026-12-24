@@ -1,0 +1,144 @@
+namespace nix_util.chunked_vector
+
+// Port of `src/libutil/include/nix/util/chunked-vector.hh` (147 lines).
+//
+// C++-only / adapted:
+// - Compile-time `ChunkSize` and `MaxChunks` template parameters become runtime
+//   constructor arguments validated against `0`.
+// - `uint32_t` indices are widened to `u64` with explicit `ChunkedVectorError`
+//   returns instead of `unreachable()` / unchecked `operator[]`.
+// - Raw pointer-stability guarantees (`&v.add(x).first == &v[idx]`) are adapted
+//   to Blood value/view semantics; each chunk is pre-allocated with
+//   `Vec.with_capacity(chunk_size)` so chunk backing storage does not resize.
+// - Copy/move deletion is omitted; Blood enforces explicit ownership/moves.
+//
+// Deferred to Phase 6.3 (concurrency):
+// - Atomic `size_`, CAS-based `ensureChunk` with acquire/release ordering,
+//   `hardware_destructive_interference_size` cache-line alignment, and the
+//   multi-threaded `ConcurrentAdd` test.
+
+/// Typed error returned by `ChunkedVector` operations.
+@derive(Copy, Eq, Show)
+pub enum ChunkedVectorError {
+    /// `chunk_size == 0` or `max_chunks == 0`.
+    InvalidConfig
+    /// Inserting another element would require chunk index `>= max_chunks`.
+    Full
+    /// Requested element index is `>= size()`.
+    IndexOutOfBounds
+}
+
+/// Chunk-allocated growable container (ports `nix::ChunkedVector`).
+///
+/// Allocates elements in fixed-capacity chunks of `chunk_size` elements, up to
+/// `max_chunks` chunks, avoiding contiguous full-vector reallocations on growth.
+pub struct ChunkedVector<T> {
+    chunk_size: u64
+    max_chunks: u64
+    len: u64
+    chunks: Vec<Vec<T>>
+}
+
+/// Creates an empty `ChunkedVector<T>` with the given chunk geometry.
+/// Fails with `ChunkedVectorError.InvalidConfig` if either argument is `0`.
+pub fn new<T>(chunk_size: u64, max_chunks: u64) -> ChunkedVector<T> fails { ChunkedVectorError } {
+    if chunk_size == 0 || max_chunks == 0 {
+        fail ChunkedVectorError.InvalidConfig
+    }
+    ChunkedVector {
+        chunk_size: chunk_size,
+        max_chunks: max_chunks,
+        len: 0,
+        chunks: Vec.new<Vec<T>>(),
+    }
+}
+
+/// Returns the current number of stored elements (ports `ChunkedVector::size`).
+pub fn ChunkedVector.size<T>(v: ChunkedVector<T>) -> u64 {
+    v.len
+}
+
+/// Returns `true` when the vector contains no elements.
+pub fn ChunkedVector.is_empty<T>(v: ChunkedVector<T>) -> bool {
+    v.len == 0
+}
+
+/// Returns the configured per-chunk capacity.
+pub fn ChunkedVector.chunk_size<T>(v: ChunkedVector<T>) -> u64 {
+    v.chunk_size
+}
+
+/// Returns the configured maximum number of chunks.
+pub fn ChunkedVector.max_chunks<T>(v: ChunkedVector<T>) -> u64 {
+    v.max_chunks
+}
+
+/// Returns the number of allocated active chunks (overflow-safe ceil division).
+/// Ports `ChunkedVector::numActiveChunks`.
+pub fn ChunkedVector.num_active_chunks<T>(v: ChunkedVector<T>) -> u64 {
+    if v.len == 0 {
+        return 0
+    }
+    ((v.len - 1) / v.chunk_size) + 1
+}
+
+/// Appends `value` without requiring `std.Clone`, returning its assigned index.
+pub fn ChunkedVector.push<T>(mut v: ChunkedVector<T>, move value: T) -> u64 fails { ChunkedVectorError } {
+    if v.len == 0xFFFF_FFFF_FFFF_FFFF {
+        fail ChunkedVectorError.Full
+    }
+    let idx = v.len
+    let chunk_idx = idx / v.chunk_size
+    if chunk_idx >= v.max_chunks {
+        fail ChunkedVectorError.Full
+    }
+    while v.chunks.len() <= chunk_idx {
+        v.chunks.push(Vec.with_capacity<T>(v.chunk_size))
+    }
+    v.chunks[chunk_idx].push(move value)
+    v.len = idx + 1
+    idx
+}
+
+/// Appends `value`, returning `(value_copy, index)` (ports `ChunkedVector::add`).
+pub fn ChunkedVector.add<T: std.Clone>(
+    mut v: ChunkedVector<T>,
+    move value: T,
+) -> (T, u64) fails { ChunkedVectorError } {
+    let copy = value.clone()
+    let idx = v.push(move value)?
+    (copy, idx)
+}
+
+/// Returns a clone of the element at `idx` (checked port of `operator[]`).
+pub fn ChunkedVector.get<T: std.Clone>(v: ChunkedVector<T>, idx: u64) -> T fails { ChunkedVectorError } {
+    if idx >= v.len {
+        fail ChunkedVectorError.IndexOutOfBounds
+    }
+    let chunk_idx = idx / v.chunk_size
+    let offset = idx % v.chunk_size
+    v.chunks[chunk_idx][offset].clone()
+}
+
+/// Returns `Some(element)` if `idx < size()`, or `None` otherwise.
+pub fn ChunkedVector.get_opt<T: std.Clone>(v: ChunkedVector<T>, idx: u64) -> Option<T> {
+    if idx >= v.len {
+        return .None
+    }
+    let chunk_idx = idx / v.chunk_size
+    let offset = idx % v.chunk_size
+    .Some(v.chunks[chunk_idx][offset].clone())
+}
+
+/// Calls `f` for every element in insertion order (ports `ChunkedVector::forEach`).
+pub fn ChunkedVector.for_each<T>(v: ChunkedVector<T>, f: |T| -> ()) {
+    let remaining = v.len
+    let active = v.num_active_chunks()
+    for c in 0..active {
+        let count = if remaining < v.chunk_size { remaining } else { v.chunk_size }
+        for j in 0..count {
+            f(v.chunks[c][j])
+        }
+        remaining = remaining - count
+    }
+}

@@ -1,0 +1,194 @@
+namespace nix_util.chunked_vector
+
+// Ports single-threaded tests from `upstream/nix/src/libutil-tests/chunked-vector.cc`
+// plus boundary/error cases. (`ConcurrentAdd` is deferred to Phase 6.3.)
+
+test "ChunkedVector InitEmpty" {
+    let v = new<i64>(2, 100) catch {
+        ChunkedVectorError.InvalidConfig => { assert false; return () }
+        ChunkedVectorError.Full => { assert false; return () }
+        ChunkedVectorError.IndexOutOfBounds => { assert false; return () }
+    }
+    assert v.size() == 0
+    assert v.is_empty()
+    assert v.num_active_chunks() == 0
+    assert v.chunk_size() == 2
+    assert v.max_chunks() == 100
+}
+
+test "ChunkedVector GrowsCorrectly" {
+    let v = new<u64>(2, 100) catch {
+        ChunkedVectorError.InvalidConfig => { assert false; return () }
+        ChunkedVectorError.Full => { assert false; return () }
+        ChunkedVectorError.IndexOutOfBounds => { assert false; return () }
+    }
+    for i in 1..20 {
+        let _ = v.add(i) catch {
+            ChunkedVectorError.InvalidConfig => { assert false; return () }
+            ChunkedVectorError.Full => { assert false; return () }
+            ChunkedVectorError.IndexOutOfBounds => { assert false; return () }
+        }
+        assert v.size() == i
+        assert v.num_active_chunks() == ((i - 1) / 2) + 1
+    }
+}
+
+test "ChunkedVector AddAndGet" {
+    let v = new<i64>(2, 100) catch {
+        ChunkedVectorError.InvalidConfig => { assert false; return () }
+        ChunkedVectorError.Full => { assert false; return () }
+        ChunkedVectorError.IndexOutOfBounds => { assert false; return () }
+    }
+    for i in 1..20 {
+        let val: i64 = i.to_i64()
+        let (v2, idx) = v.add(val) catch {
+            ChunkedVectorError.InvalidConfig => { assert false; return () }
+            ChunkedVectorError.Full => { assert false; return () }
+            ChunkedVectorError.IndexOutOfBounds => { assert false; return () }
+        }
+        let v3 = v.get(idx) catch {
+            ChunkedVectorError.InvalidConfig => { assert false; return () }
+            ChunkedVectorError.Full => { assert false; return () }
+            ChunkedVectorError.IndexOutOfBounds => { assert false; return () }
+        }
+        assert idx == i - 1
+        assert val == v2
+        assert v2 == v3
+    }
+    assert v.get_opt(19).is_none()
+}
+
+test "ChunkedVector ForEach" {
+    let v = new<i64>(2, 100) catch {
+        ChunkedVectorError.InvalidConfig => { assert false; return () }
+        ChunkedVectorError.Full => { assert false; return () }
+        ChunkedVectorError.IndexOutOfBounds => { assert false; return () }
+    }
+    for i in 1..20 {
+        let _ = v.push(i.to_i64()) catch {
+            ChunkedVectorError.InvalidConfig => { assert false; return () }
+            ChunkedVectorError.Full => { assert false; return () }
+            ChunkedVectorError.IndexOutOfBounds => { assert false; return () }
+        }
+    }
+    let count: u64 = 0
+    let sum: i64 = 0
+    v.for_each(|elt| {
+        count = count + 1
+        sum = sum + elt
+    })
+    assert count == v.size()
+    assert sum == 190
+}
+
+test "ChunkedVector NonTrivialType" {
+    let v = new<Vec<i64>>(2, 10) catch {
+        ChunkedVectorError.InvalidConfig => { assert false; return () }
+        ChunkedVectorError.Full => { assert false; return () }
+        ChunkedVectorError.IndexOutOfBounds => { assert false; return () }
+    }
+    let _ = v.push([1, 2]) catch {
+        ChunkedVectorError.InvalidConfig => { assert false; return () }
+        ChunkedVectorError.Full => { assert false; return () }
+        ChunkedVectorError.IndexOutOfBounds => { assert false; return () }
+    }
+    let _ = v.push([3, 4]) catch {
+        ChunkedVectorError.InvalidConfig => { assert false; return () }
+        ChunkedVectorError.Full => { assert false; return () }
+        ChunkedVectorError.IndexOutOfBounds => { assert false; return () }
+    }
+    let _ = v.push([5, 6]) catch {
+        ChunkedVectorError.InvalidConfig => { assert false; return () }
+        ChunkedVectorError.Full => { assert false; return () }
+        ChunkedVectorError.IndexOutOfBounds => { assert false; return () }
+    }
+    assert v.size() == 3
+    let second = v.get(1) catch {
+        ChunkedVectorError.InvalidConfig => { assert false; return () }
+        ChunkedVectorError.Full => { assert false; return () }
+        ChunkedVectorError.IndexOutOfBounds => { assert false; return () }
+    }
+    assert second.len() == 2
+    assert second[0] == 3
+    assert second[1] == 4
+}
+
+test "ChunkedVector invalid config, full, and bounds errors" {
+    let bad_chunk = false
+    let _ = new<i64>(0, 4) catch {
+        ChunkedVectorError.InvalidConfig => {
+            bad_chunk = true
+            return ()
+        }
+        ChunkedVectorError.Full => { assert false; return () }
+        ChunkedVectorError.IndexOutOfBounds => { assert false; return () }
+    }
+    assert bad_chunk
+}
+
+test "ChunkedVector zero max_chunks rejected" {
+    let rejected = false
+    let _ = new<i64>(4, 0) catch {
+        ChunkedVectorError.InvalidConfig => {
+            rejected = true
+            return ()
+        }
+        ChunkedVectorError.Full => { assert false; return () }
+        ChunkedVectorError.IndexOutOfBounds => { assert false; return () }
+    }
+    assert rejected
+}
+
+test "ChunkedVector rejects push when full and get out of bounds" {
+    let v = new<i64>(2, 2) catch {
+        ChunkedVectorError.InvalidConfig => { assert false; return () }
+        ChunkedVectorError.Full => { assert false; return () }
+        ChunkedVectorError.IndexOutOfBounds => { assert false; return () }
+    }
+    for i in 0..4 {
+        let _ = v.push(i.to_i64()) catch {
+            ChunkedVectorError.InvalidConfig => { assert false; return () }
+            ChunkedVectorError.Full => { assert false; return () }
+            ChunkedVectorError.IndexOutOfBounds => { assert false; return () }
+        }
+    }
+    let full_hit = false
+    let _ = v.push(99) catch {
+        ChunkedVectorError.Full => {
+            full_hit = true
+            0u64
+        }
+        ChunkedVectorError.InvalidConfig => { assert false; 0u64 }
+        ChunkedVectorError.IndexOutOfBounds => { assert false; 0u64 }
+    }
+    assert full_hit
+
+    let oob_hit = false
+    let _ = v.get(4) catch {
+        ChunkedVectorError.IndexOutOfBounds => {
+            oob_hit = true
+            0i64
+        }
+        ChunkedVectorError.InvalidConfig => { assert false; 0i64 }
+        ChunkedVectorError.Full => { assert false; 0i64 }
+    }
+    assert oob_hit
+    assert v.size() == 4
+    assert v.num_active_chunks() == 2
+}
+
+test "ChunkedVector chunk size 1 and large max_chunks without overflow" {
+    let v = new<u64>(1, 0xFFFF_FFFF_FFFF_FFFF) catch {
+        ChunkedVectorError.InvalidConfig => { assert false; return () }
+        ChunkedVectorError.Full => { assert false; return () }
+        ChunkedVectorError.IndexOutOfBounds => { assert false; return () }
+    }
+    let idx0 = v.push(42) catch {
+        ChunkedVectorError.InvalidConfig => { assert false; return () }
+        ChunkedVectorError.Full => { assert false; return () }
+        ChunkedVectorError.IndexOutOfBounds => { assert false; return () }
+    }
+    assert idx0 == 0
+    assert v.num_active_chunks() == 1
+    assert v.get_opt(0) == .Some(42)
+}

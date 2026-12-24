@@ -1,0 +1,240 @@
+namespace nix_util.pool
+
+// Port of `src/libutil/include/nix/util/pool.hh` (226 lines).
+// Single-threaded, capability-safe resource pool.
+//
+// C++-only / adapted:
+// - Blood 0.0.19 closures are borrow-scoped (non-escaping), so `factory` and
+//   `validator` are passed explicitly to `get` / `with_resource` / `flush_bad`
+//   instead of stored as member fields.
+// - Blood has no RAII destructors (`~Handle`, `~Pool`): use `Pool.with_resource`
+//   for automatic return (recommended), or pair `Pool.get` with `Pool.release`.
+//   `Pool.is_quiescent` replaces the `~Pool()` `assert(!state_->inUse)` check.
+// - `inc_capacity` and `dec_capacity` return `PoolError` on `u64` overflow or
+//   underflow instead of wrapping.
+// - `PoolHandle.mark_bad` prevents returning an unhealthy resource to `idle`.
+// - `Pool.get_default` matches the upstream default validator `[](ref<R>) { return true; }`.
+//
+// Deferred to Phase 6.3 (concurrency):
+// - `Sync<State>` mutex protection, `std::condition_variable wakeup`, blocking
+//   wait in `get()` when `idle.empty() && inUse >= max` (returns
+//   `PoolError.Exhausted` instead), and lock-release around `factory()`.
+
+/// Typed error returned by `Pool` operations.
+@derive(Copy, Eq, Show)
+pub enum PoolError {
+    /// No idle resource passed validation and `in_use >= max`.
+    Exhausted
+    /// `inc_capacity` or checkout would overflow `u64`.
+    CapacityOverflow
+    /// `dec_capacity` was called when `capacity() == 0`.
+    CapacityUnderflow
+}
+
+/// Checked-out resource handle (ports `nix::Pool<R>::Handle`).
+@derive(Copy)
+pub struct PoolHandle<R> {
+    value: Option<R>
+    bad: bool
+}
+
+/// Marks this handle's resource as unusable so it is discarded on release
+/// (ports `Pool::Handle::markBad`).
+pub fn PoolHandle.mark_bad<R>(mut h: PoolHandle<R>) {
+    h.bad = true
+}
+
+/// Returns `true` if `mark_bad` has been called on this handle.
+pub fn PoolHandle.is_bad<R>(h: PoolHandle<R>) -> bool {
+    h.bad
+}
+
+/// Returns a clone of the held resource if still active.
+pub fn PoolHandle.get<R: std.Clone>(h: PoolHandle<R>) -> Option<R> {
+    if h.value is .Some(v) {
+        return .Some(v.clone())
+    }
+    .None
+}
+
+/// Mutates the held resource in place if still active.
+pub fn PoolHandle.update<R>(mut h: PoolHandle<R>, f: |mut R| -> ()) {
+    match move h.value {
+        .Some(v) => {
+            f(mut v)
+            h.value = .Some(move v)
+        }
+        .None => { h.value = .None }
+    }
+}
+
+/// Single-threaded resource pool (ports `nix::Pool<R>`).
+pub struct Pool<R> {
+    in_use: u64
+    max: u64
+    idle: Vec<R>
+}
+
+/// Creates a new `Pool<R>` with initial capacity `max` (ports `Pool::Pool`).
+pub fn new<R>(max: u64) -> Pool<R> {
+    Pool {
+        in_use: 0,
+        max: max,
+        idle: Vec.new<R>(),
+    }
+}
+
+/// Increments pool capacity by 1, rejecting `u64` overflow
+/// (ports `Pool::incCapacity`).
+pub fn Pool.inc_capacity<R>(mut p: Pool<R>) fails { PoolError } {
+    if p.max == 0xFFFF_FFFF_FFFF_FFFF {
+        fail PoolError.CapacityOverflow
+    }
+    p.max = p.max + 1
+}
+
+/// Decrements pool capacity by 1, rejecting underflow below `0`
+/// (ports `Pool::decCapacity`).
+pub fn Pool.dec_capacity<R>(mut p: Pool<R>) fails { PoolError } {
+    if p.max == 0 {
+        fail PoolError.CapacityUnderflow
+    }
+    p.max = p.max - 1
+}
+
+/// Returns the total number of live resources (`idle + in_use`)
+/// (ports `Pool::count`).
+pub fn Pool.count<R>(p: Pool<R>) -> u64 {
+    p.idle.len() + p.in_use
+}
+
+/// Returns the number of currently checked-out resources.
+pub fn Pool.in_use_count<R>(p: Pool<R>) -> u64 {
+    p.in_use
+}
+
+/// Returns the number of currently idle resources.
+pub fn Pool.idle_count<R>(p: Pool<R>) -> u64 {
+    p.idle.len()
+}
+
+/// Returns the configured maximum pool capacity (ports `Pool::capacity`).
+pub fn Pool.capacity<R>(p: Pool<R>) -> u64 {
+    p.max
+}
+
+/// Returns `true` when no resources are currently checked out
+/// (explicit counterpart to the `~Pool()` assertion `assert(!state_->inUse)`).
+pub fn Pool.is_quiescent<R>(p: Pool<R>) -> bool {
+    p.in_use == 0
+}
+
+/// Checks out a resource from `p`, validating idle instances with `validator`
+/// and invoking `factory()` when none are reusable (ports `Pool::get`).
+///
+/// Pair every successful `get` with `Pool.release`, or prefer `Pool.with_resource`.
+pub fn Pool.get<R>(
+    mut p: Pool<R>,
+    factory: || -> R,
+    validator: |R| -> bool,
+) -> PoolHandle<R> fails { PoolError } {
+    if p.idle.len() == 0 && p.in_use >= p.max {
+        fail PoolError.Exhausted
+    }
+    while p.idle.len() > 0 {
+        let candidate = p.idle.pop() catch {
+            std.NotFound => break
+        }
+        if validator(candidate) {
+            if p.in_use == 0xFFFF_FFFF_FFFF_FFFF {
+                p.idle.push(move candidate)
+                fail PoolError.CapacityOverflow
+            }
+            p.in_use = p.in_use + 1
+            return PoolHandle { value: .Some(move candidate), bad: false }
+        }
+    }
+    if p.in_use >= p.max {
+        fail PoolError.Exhausted
+    }
+    if p.in_use == 0xFFFF_FFFF_FFFF_FFFF {
+        fail PoolError.CapacityOverflow
+    }
+    p.in_use = p.in_use + 1
+    let created = factory()
+    PoolHandle { value: .Some(move created), bad: false }
+}
+
+/// Checks out a resource assuming all idle instances remain valid
+/// (matches upstream default `Validator`).
+pub fn Pool.get_default<R>(mut p: Pool<R>, factory: || -> R) -> PoolHandle<R> fails { PoolError } {
+    p.get(factory, |_| true)?
+}
+
+/// Returns a checked-out handle to `p`, discarding it if `mark_bad` was called
+/// (ports `Pool::Handle::~Handle`).
+pub fn Pool.release<R>(mut p: Pool<R>, move h: PoolHandle<R>) {
+    if h.value is .Some(v) {
+        if !h.bad {
+            p.idle.push(move v)
+        }
+        if p.in_use > 0 {
+            p.in_use = p.in_use - 1
+        }
+    }
+}
+
+/// Capability-safe scoped checkout: runs `body` with a borrowed `PoolHandle<R>`
+/// and always releases the handle back into `p` afterward.
+pub fn Pool.with_resource<R, U>(
+    mut p: Pool<R>,
+    factory: || -> R,
+    validator: |R| -> bool,
+    body: |mut PoolHandle<R>| -> U,
+) -> U fails { PoolError } {
+    let h = p.get(factory, validator)?
+    let out = body(mut h)
+    p.release(move h)
+    out
+}
+
+/// Drops all idle resources for which `validator` returns `false`, preserving
+/// order of surviving entries without requiring `std.Clone`
+/// (ports `Pool::flushBad`).
+pub fn Pool.flush_bad<R>(mut p: Pool<R>, validator: |R| -> bool) {
+    let rev = Vec.with_capacity<R>(p.idle.len())
+    while p.idle.len() > 0 {
+        let item = p.idle.pop() catch {
+            std.NotFound => break
+        }
+        rev.push(move item)
+    }
+    while rev.len() > 0 {
+        let item = rev.pop() catch {
+            std.NotFound => break
+        }
+        if validator(item) {
+            p.idle.push(move item)
+        }
+    }
+}
+
+/// Removes and returns all idle resources without affecting checked-out handles
+/// (ports `Pool::clear`).
+pub fn Pool.clear<R>(mut p: Pool<R>) -> Vec<R> {
+    let rev = Vec.with_capacity<R>(p.idle.len())
+    while p.idle.len() > 0 {
+        let item = p.idle.pop() catch {
+            std.NotFound => break
+        }
+        rev.push(move item)
+    }
+    let out = Vec.with_capacity<R>(rev.len())
+    while rev.len() > 0 {
+        let item = rev.pop() catch {
+            std.NotFound => break
+        }
+        out.push(move item)
+    }
+    out
+}

@@ -1,0 +1,219 @@
+namespace nix_util.pool
+
+// Ports all tests from `upstream/nix/src/libutil-tests/pool.cc` plus
+// mark_bad, exhaustion, capacity overflow/underflow, and clear tests.
+
+@derive(Copy, Eq, Show)
+struct TestResource {
+    dummy_value: i64
+    good: bool
+    num: i64
+}
+
+test "Pool freshPoolHasZeroCountAndSpecifiedCapacity" {
+    let pool = new<TestResource>(1)
+    assert pool.count() == 0
+    assert pool.capacity() == 1
+    assert pool.is_quiescent()
+}
+
+test "Pool freshPoolCanGetAResource" {
+    let pool = new<TestResource>(1)
+    assert pool.count() == 0
+    let counter: i64 = 0
+    let h = pool.get(
+        || {
+            let n = counter
+            counter = counter + 1
+            TestResource { dummy_value: 1, good: true, num: n }
+        },
+        |res| res.good,
+    ) catch {
+        PoolError.Exhausted => { assert false; return () }
+        PoolError.CapacityOverflow => { assert false; return () }
+        PoolError.CapacityUnderflow => { assert false; return () }
+    }
+    assert pool.count() == 1
+    assert pool.in_use_count() == 1
+    assert pool.capacity() == 1
+    let r = h.get()
+    pool.release(move h)
+    assert pool.count() == 1
+    assert pool.idle_count() == 1
+    assert pool.is_quiescent()
+    assert r == .Some(TestResource { dummy_value: 1, good: true, num: 0 })
+}
+
+test "Pool capacityCanBeIncremented" {
+    let pool = new<TestResource>(1)
+    assert pool.capacity() == 1
+    pool.inc_capacity() catch {
+        PoolError.Exhausted => { assert false; return () }
+        PoolError.CapacityOverflow => { assert false; return () }
+        PoolError.CapacityUnderflow => { assert false; return () }
+    }
+    assert pool.capacity() == 2
+}
+
+test "Pool capacityCanBeDecremented" {
+    let pool = new<TestResource>(1)
+    assert pool.capacity() == 1
+    pool.dec_capacity() catch {
+        PoolError.Exhausted => { assert false; return () }
+        PoolError.CapacityOverflow => { assert false; return () }
+        PoolError.CapacityUnderflow => { assert false; return () }
+    }
+    assert pool.capacity() == 0
+    let underflow = false
+    pool.dec_capacity() catch {
+        PoolError.CapacityUnderflow => { underflow = true }
+        PoolError.Exhausted => { assert false }
+        PoolError.CapacityOverflow => { assert false }
+    }
+    assert underflow
+}
+
+test "Pool flushBadDropsOutOfScopeResources" {
+    let pool = new<TestResource>(1)
+    let counter: i64 = 0
+    let h = pool.get(
+        || {
+            let n = counter
+            counter = counter + 1
+            TestResource { dummy_value: 1, good: true, num: n }
+        },
+        |_| false,
+    ) catch {
+        PoolError.Exhausted => { assert false; return () }
+        PoolError.CapacityOverflow => { assert false; return () }
+        PoolError.CapacityUnderflow => { assert false; return () }
+    }
+    let _ = h.get()
+    assert pool.count() == 1
+    pool.release(move h)
+    pool.flush_bad(|_| false)
+    assert pool.count() == 0
+}
+
+test "Pool reuseResource" {
+    let pool = new<TestResource>(1)
+    let counter: i64 = 0
+    let first = pool.with_resource(
+        || {
+            let n = counter
+            counter = counter + 1
+            TestResource { dummy_value: 1, good: true, num: n }
+        },
+        |_| true,
+        |mut h| h.get(),
+    ) catch {
+        PoolError.Exhausted => { assert false; return () }
+        PoolError.CapacityOverflow => { assert false; return () }
+        PoolError.CapacityUnderflow => { assert false; return () }
+    }
+    let second = pool.with_resource(
+        || {
+            let n = counter
+            counter = counter + 1
+            TestResource { dummy_value: 1, good: true, num: n }
+        },
+        |_| true,
+        |mut h| h.get(),
+    ) catch {
+        PoolError.Exhausted => { assert false; return () }
+        PoolError.CapacityOverflow => { assert false; return () }
+        PoolError.CapacityUnderflow => { assert false; return () }
+    }
+    assert first == second
+    assert counter == 1
+}
+
+test "Pool badResourceIsNotReused" {
+    let pool = new<TestResource>(1)
+    let counter: i64 = 0
+    let first = pool.with_resource(
+        || {
+            let n = counter
+            counter = counter + 1
+            TestResource { dummy_value: 1, good: true, num: n }
+        },
+        |_| false,
+        |mut h| h.get(),
+    ) catch {
+        PoolError.Exhausted => { assert false; return () }
+        PoolError.CapacityOverflow => { assert false; return () }
+        PoolError.CapacityUnderflow => { assert false; return () }
+    }
+    let second = pool.with_resource(
+        || {
+            let n = counter
+            counter = counter + 1
+            TestResource { dummy_value: 1, good: true, num: n }
+        },
+        |_| false,
+        |mut h| h.get(),
+    ) catch {
+        PoolError.Exhausted => { assert false; return () }
+        PoolError.CapacityOverflow => { assert false; return () }
+        PoolError.CapacityUnderflow => { assert false; return () }
+    }
+    assert first != second
+    assert counter == 2
+}
+
+test "Pool mark_bad discards resource, clear returns idle in order, and exhaustion errors" {
+    let pool = new<TestResource>(2)
+    let counter: i64 = 0
+    let h1 = pool.get_default(|| {
+        let n = counter
+        counter = counter + 1
+        TestResource { dummy_value: 1, good: true, num: n }
+    }) catch {
+        PoolError.Exhausted => { assert false; return () }
+        PoolError.CapacityOverflow => { assert false; return () }
+        PoolError.CapacityUnderflow => { assert false; return () }
+    }
+    let h2 = pool.get_default(|| {
+        let n = counter
+        counter = counter + 1
+        TestResource { dummy_value: 1, good: true, num: n }
+    }) catch {
+        PoolError.Exhausted => { assert false; return () }
+        PoolError.CapacityOverflow => { assert false; return () }
+        PoolError.CapacityUnderflow => { assert false; return () }
+    }
+
+    // Pool is at capacity (2/2) with no idle resources.
+    let exhausted = false
+    let _ = pool.get_default(|| TestResource { dummy_value: 1, good: true, num: 99 }) catch {
+        PoolError.Exhausted => {
+            exhausted = true
+            PoolHandle<TestResource> { value: Option.None, bad: true }
+        }
+        PoolError.CapacityOverflow => {
+            assert false
+            PoolHandle<TestResource> { value: Option.None, bad: true }
+        }
+        PoolError.CapacityUnderflow => {
+            assert false
+            PoolHandle<TestResource> { value: Option.None, bad: true }
+        }
+    }
+    assert exhausted
+
+    h1.mark_bad()
+    assert h1.is_bad()
+    pool.release(move h1)
+    assert pool.count() == 1
+    assert pool.idle_count() == 0
+
+    pool.release(move h2)
+    assert pool.count() == 1
+    assert pool.idle_count() == 1
+
+    let cleared = pool.clear()
+    assert cleared.len() == 1
+    assert cleared[0].num == 1
+    assert pool.count() == 0
+    assert pool.is_quiescent()
+}
