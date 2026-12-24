@@ -1,0 +1,30 @@
+namespace nix_util.memo
+
+// Port of `src/libutil/include/nix/util/memo.hh` (`40` lines).
+// Single-threaded lazy memoization cell (thread-safe `std::call_once` variant
+// awaits Phase 6.3 concurrency).
+
+/// Lazily computes and caches a single value of type `T`.
+@derive(Copy)
+pub struct Memo<T> {
+    cached: Option<T>
+}
+
+/// Creates an empty `Memo<T>`.
+pub fn new<T>() -> Memo<T> {
+    Memo { cached: .None }
+}
+
+/// Returns the cached value, computing and storing `compute()` on first access.
+pub fn Memo.get_or_init<T: std.Clone>(mut m: Memo<T>, compute: || -> T) -> T {
+    if m.cached is .Some(v) {
+        return v.clone()
+    }
+    let val = compute()
+    m.cached = .Some(val.clone())
+    val
+}
+
+pub fn Memo.is_initialized<T>(m: Memo<T>) -> bool {
+    m.cached.is_some()
+}

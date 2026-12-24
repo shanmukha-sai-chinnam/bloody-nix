@@ -1,0 +1,61 @@
+namespace nix_util.lru_cache
+
+// Ports all tests from `upstream/nix/src/libutil-tests/lru-cache.cc`.
+
+test "LruCache size, upsert, get, zero-capacity, update, and LRU eviction" {
+    let c = new<str>(10)
+    assert c.size() == 0
+    assert c.get("x").is_none()
+
+    c.upsert("foo", "bar")
+    assert c.size() == 1
+    assert c.get("foo") == .Some("bar")
+    assert c.get("another").is_none()
+
+    let zero = new<str>(0)
+    zero.upsert("foo", "bar")
+    assert zero.get("foo").is_none()
+    assert zero.size() == 0
+
+    let one = new<str>(1)
+    one.upsert("foo", "bar")
+    assert one.get("foo") == .Some("bar")
+    assert one.size() == 1
+    one.upsert("foo", "changed")
+    assert one.get("foo") == .Some("changed")
+    assert one.size() == 1
+
+    let three = new<str>(3)
+    three.upsert("one", "eins")
+    three.upsert("two", "zwei")
+    three.upsert("three", "drei")
+    assert three.size() == 3
+    // Accessing "one" promotes it so "two" is now oldest.
+    assert three.get("one") == .Some("eins")
+    three.upsert("another", "whatever")
+    assert three.size() == 3
+    assert three.get("two").is_none()
+    assert three.get("another") == .Some("whatever")
+    assert three.get("one") == .Some("eins")
+    assert three.get("three") == .Some("drei")
+}
+
+test "LruCache clear and erase" {
+    let empty = new<str>(10)
+    empty.clear()
+    assert empty.size() == 0
+    assert !empty.erase("foo")
+    assert empty.size() == 0
+
+    let c = new<str>(10)
+    c.upsert("one", "eins")
+    c.upsert("two", "zwei")
+    c.upsert("three", "drei")
+    assert c.size() == 3
+    assert !c.erase("missing")
+    assert c.erase("one")
+    assert c.size() == 2
+    assert c.get("one").is_none()
+    c.clear()
+    assert c.size() == 0
+}

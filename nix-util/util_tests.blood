@@ -1,0 +1,86 @@
+namespace nix_util.util
+
+// Ports core tests from `upstream/nix/src/libutil-tests/util.cc`.
+
+test "has_prefix, has_suffix, get_line, to_lower, chomp, trim, replace_strings" {
+    assert !has_prefix("", "foo")
+    assert has_prefix("foo", "")
+    assert has_prefix("foobar", "foo")
+    assert !has_suffix("", "foo")
+    assert has_suffix("foo", "foo")
+    assert has_suffix("foobar", "bar")
+
+    assert get_line("foo\nbar\nxyzzy") == ("foo", "bar\nxyzzy")
+    assert get_line("foo\r\nbar\r\nxyzzy") == ("foo", "bar\r\nxyzzy")
+    assert get_line("foo\n") == ("foo", "")
+    assert get_line("foo") == ("foo", "")
+    assert get_line("") == ("", "")
+
+    assert to_lower("") == ""
+    assert to_lower("!@(*$#)(@#=\\234_") == "!@(*$#)(@#=\\234_"
+    assert to_lower("ÄÖÜ") == "ÄÖÜ"
+    assert to_lower("HeLLo") == "hello"
+
+    assert chomp("") == ""
+    assert chomp(" foo bar baz  ") == " foo bar baz"
+    assert chomp("\t foo bar baz\n") == "\t foo bar baz"
+
+    assert trim("", " \n\r\t") == ""
+    assert trim("     \t foo bar baz\n", " \n\r\t") == "foo bar baz"
+
+    assert replace_strings("", "this", "that") == ""
+    assert replace_strings("this and that", "", "") == "this and that"
+    assert replace_strings("this and that", "this", "that") == "that and that"
+    assert replace_strings("this and that", "foo", "bar") == "this and that"
+}
+
+test "string_to_i64, string_to_u64, escape_shell_arg_always, quote_strings, strip_indentation" {
+    assert string_to_i64("").is_none()
+    assert string_to_i64("1") == .Some(1)
+    assert string_to_i64("0") == .Some(0)
+    assert string_to_i64("-100") == .Some(-100)
+    assert string_to_i64("007") == .Some(7)
+    assert string_to_i64("+012") == .Some(12)
+    assert string_to_i64("-013") == .Some(-13)
+    assert string_to_i64("9223372036854775807") == .Some(i64.MAX)
+    assert string_to_i64("-9223372036854775808") == .Some(i64.MIN)
+    assert string_to_i64("9223372036854775808").is_none()
+    assert string_to_u64("-1").is_none()
+    assert string_to_u64("42") == .Some(42u64)
+
+    assert escape_shell_arg_always("a'b") == "'a'\\''b'"
+    assert escape_shell_arg_always("") == "''"
+
+    let qs = quote_strings(["foo", "bar", "'baz'"])
+    assert qs.len() == 3 && qs[0] == "'foo'" && qs[2] == "''baz''"
+
+    assert strip_indentation("  a\n    b\n") == "a\n  b\n"
+}
+
+test "get_size_unit, get_common_size_unit, and render_size match upstream" {
+    assert get_size_unit(0) == .Base
+    assert get_size_unit(100) == .Base
+    assert get_size_unit(972) == .Base
+    assert get_size_unit(1024) == .Base
+    assert get_size_unit(-1024) == .Base
+    assert get_size_unit(1024 * 1024) == .Kilo
+    assert get_size_unit(1100 * 1024) == .Mega
+    assert get_size_unit(2 * 1024 * 1024 * 1024) == .Giga
+    assert get_size_unit(2100 * 1024 * 1024 * 1024) == .Tera
+
+    assert get_common_size_unit([0, 100]) == .Some(.Base)
+    assert get_common_size_unit([100, 1024 * 1024]).is_none()
+    assert get_common_size_unit([1024 * 1024, 1024 * 1024]) == .Some(.Kilo)
+
+    assert render_size(0, true) == "   0.0 KiB"
+    assert render_size(100, true) == "   0.1 KiB"
+    assert render_size(100, false) == "0.1 KiB"
+    assert render_size(972, true) == "   0.9 KiB"
+    assert render_size(973, true) == "   1.0 KiB"
+    assert render_size(1024, true) == "   1.0 KiB"
+    assert render_size(-1024, true) == "  -1.0 KiB"
+    assert render_size(1024 * 1024, true) == "1024.0 KiB"
+    assert render_size(1100 * 1024, true) == "   1.1 MiB"
+    assert render_size(2 * 1024 * 1024 * 1024, true) == "   2.0 GiB"
+    assert render_size(2100 * 1024 * 1024 * 1024, true) == "   2.1 TiB"
+}

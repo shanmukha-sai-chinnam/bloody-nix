@@ -1,0 +1,30 @@
+namespace nix_util.with_top
+
+// Ports tests from `upstream/nix/src/libutil-tests/with-top.cc`.
+
+test "WithTop ordering and min treat Top as greatest element" {
+    let top: WithTop<i64> = .Top
+    let one: WithTop<i64> = .Value { v: 1 }
+    let two: WithTop<i64> = .Value { v: 2 }
+
+    assert !top.has_value()
+    assert one.has_value()
+    assert cmp_i64(one, two) == .Less
+    assert cmp_i64(two, top) == .Less
+    assert cmp_i64(top, two) == .Greater
+    assert cmp_i64(top, .Top) == .Equal
+    assert min_i64(top, two) == two
+    assert min_i64(one, two) == one
+
+    let u_top: WithTop<u64> = .Top
+    let u_max: WithTop<u64> = .Value { v: u64.MAX }
+    assert cmp_u64(u_max, u_top) == .Less
+    assert min_u64(u_top, u_max) == u_max
+}
+
+test "WithTop transform maps finite values and preserves Top" {
+    let top: WithTop<i64> = .Top
+    let two: WithTop<i64> = .Value { v: 2 }
+    assert two.transform { (x: i64) -> i64 => x * 2 } == .Value { v: 4 }
+    assert top.transform { (x: i64) -> i64 => x * 2 } == .Top
+}

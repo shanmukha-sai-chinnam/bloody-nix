@@ -1,0 +1,156 @@
+namespace nix_util.os_canon_path
+
+// Port of `src/libutil/os-canon-path.cc` (`144` lines).
+// Relative canonical path (no leading `/`, no `.`, `..`, or empty components),
+// reusing `nix_util.canon_path` and `nix_util.filename`.
+//
+// Differences:
+// - Returns typed `OsCanonPathError` instead of `assert` on invalid input or `pop()` of empty.
+
+/// Typed errors raised by `OsCanonPath` operations.
+@derive(Copy, Eq, Show)
+pub enum OsCanonPathError {
+    AbsolutePath
+    InvalidComponent
+    EmptyPath
+}
+
+/// Relative canonical OS path (ports `nix::OsCanonPath`).
+@derive(Eq, Show)
+pub struct OsCanonPath {
+    parts: Vec<str>
+}
+
+/// Returns an empty `OsCanonPath`.
+pub fn empty() -> OsCanonPath {
+    OsCanonPath { parts: Vec.new<str>() }
+}
+
+/// Converts a portable `CanonPath` to `OsCanonPath` (ports `OsCanonPath(const CanonPath &)`).
+pub fn from_canon_path(cp: nix_util.canon_path.CanonPath) -> OsCanonPath {
+    OsCanonPath { parts: cp.components() }
+}
+
+/// Constructs an `OsCanonPath` from a single validated filename.
+pub fn from_filename(name: nix_util.filename.Filename) -> OsCanonPath {
+    let parts = Vec.new<str>()
+    parts.push(name.as_str().clone())
+    OsCanonPath { parts: parts }
+}
+
+/// Parses and validates a relative canonical path string (rejects leading `/`, `.`, `..`).
+pub fn parse(raw: str) -> OsCanonPath fails { OsCanonPathError } {
+    if raw.is_empty() {
+        return empty()
+    }
+    if raw.starts_with("/") {
+        fail .AbsolutePath
+    }
+    let bytes = std.bytes.of_str(raw)
+    let bv = bytes.view_of()
+    let parts = Vec.new<str>()
+    let i: u64 = 0
+    while i < bv.len() {
+        let start = i
+        while i < bv.len() && bv[i] != 47u8 {
+            i += 1
+        }
+        let seg = raw[start..i].clone()
+        let _ = nix_util.filename.parse(seg) catch {
+            _ => { fail .InvalidComponent }
+        }
+        parts.push(seg)
+        if i < bv.len() && bv[i] == 47u8 {
+            i += 1
+            if i == bv.len() {
+                fail .InvalidComponent
+            }
+        }
+    }
+    OsCanonPath { parts: parts }
+}
+
+pub fn OsCanonPath.is_empty(p: OsCanonPath) -> bool {
+    p.parts.len() == 0
+}
+
+pub fn OsCanonPath.as_str(p: OsCanonPath) -> str {
+    if p.parts.len() == 0 {
+        return ""
+    }
+    let out = std.bytes.Bytes.new()
+    for i in 0..p.parts.len() {
+        if i > 0 {
+            out.push_byte('/')
+        }
+        out.push_str(p.parts[i])
+    }
+    out.into_str_lossy()
+}
+
+pub fn OsCanonPath.join(a: OsCanonPath, b: OsCanonPath) -> OsCanonPath {
+    let out = Vec.with_capacity<str>(a.parts.len() + b.parts.len())
+    for i in 0..a.parts.len() {
+        out.push(a.parts[i].clone())
+    }
+    for i in 0..b.parts.len() {
+        out.push(b.parts[i].clone())
+    }
+    OsCanonPath { parts: out }
+}
+
+pub fn OsCanonPath.join_filename(a: OsCanonPath, name: nix_util.filename.Filename) -> OsCanonPath {
+    let out = Vec.with_capacity<str>(a.parts.len() + 1)
+    for i in 0..a.parts.len() {
+        out.push(a.parts[i].clone())
+    }
+    out.push(name.as_str().clone())
+    OsCanonPath { parts: out }
+}
+
+pub fn OsCanonPath.pop(mut p: OsCanonPath) fails { OsCanonPathError } {
+    if p.parts.len() == 0 {
+        fail .EmptyPath
+    }
+    p.parts.truncate(p.parts.len() - 1)
+}
+
+pub fn OsCanonPath.parent(p: OsCanonPath) -> Option<OsCanonPath> {
+    if p.parts.len() == 0 {
+        return .None
+    }
+    let n = p.parts.len() - 1
+    let out = Vec.with_capacity<str>(n)
+    for i in 0..n {
+        out.push(p.parts[i].clone())
+    }
+    .Some(OsCanonPath { parts: out })
+}
+
+pub fn OsCanonPath.is_within(p: OsCanonPath, prefix: OsCanonPath) -> bool {
+    if prefix.parts.len() > p.parts.len() {
+        return false
+    }
+    for i in 0..prefix.parts.len() {
+        if !(prefix.parts[i] == p.parts[i]) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn OsCanonPath.remove_prefix(p: OsCanonPath, prefix: OsCanonPath) -> OsCanonPath fails { OsCanonPathError } {
+    if !p.is_within(prefix) {
+        fail .InvalidComponent
+    }
+    let start = prefix.parts.len()
+    let out = Vec.with_capacity<str>(p.parts.len() - start)
+    for i in start..p.parts.len() {
+        out.push(p.parts[i].clone())
+    }
+    OsCanonPath { parts: out }
+}
+
+pub fn OsCanonPath.to_portable(p: OsCanonPath) -> nix_util.canon_path.CanonPath fails { nix_util.canon_path.BadCanonPath } {
+    nix_util.canon_path.from_components(p.parts.view_of())?
+}

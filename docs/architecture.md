@@ -46,6 +46,7 @@ bloody-nix/
     ├── compression.blood
     ├── compression_algo.blood
     ├── compression_settings.blood
+    ├── compute_levels.blood
     ├── config_global.blood
     ├── configuration.blood
     ├── crypto.blood
@@ -64,6 +65,8 @@ bloody-nix/
     ├── hilite.blood
     ├── json_utils.blood
     ├── logging.blood
+    ├── lru_cache.blood
+    ├── memo.blood
     ├── memory_source_accessor.blood
     ├── merkle_files.blood
     ├── mounted_source_accessor.blood
@@ -71,11 +74,14 @@ bloody-nix/
     ├── nar_accessor.blood
     ├── nar_cache.blood
     ├── nar_listing.blood
+    ├── os_canon_path.blood
+    ├── os_filename.blood
     ├── pos_table.blood
     ├── position.blood
     ├── posix_source_accessor.blood
     ├── repair_flag.blood
     ├── serialise.blood
+    ├── sort.blood
     ├── source_accessor.blood
     ├── source_path.blood
     ├── split.blood
@@ -87,6 +93,8 @@ bloody-nix/
     ├── topo_sort.blood
     ├── union_source_accessor.blood
     ├── url.blood
+    ├── util.blood
+    ├── with_top.blood
     ├── xml_writer.blood
     └── *_tests.blood
 ```
@@ -157,6 +165,14 @@ bloody-nix/
 | `split` | In-place `string_view&` mutation | Pure functions returning `Option<(str, str)>` / `Option<str>` |
 | `topo_sort` | `std::set` / `std::variant` template | Deduplicated reverse-topological sort over `str` nodes with `Cycle { path, parent }` |
 | `repair_flag` | `enum RepairFlag : bool` | Typed `RepairFlag { NoRepair, Repair }` |
+| `compute_levels` | `libcpuid` feature detection | No-`libcpuid` `#else` branch returning empty `Vec<str>` |
+| `lru_cache` | Doubly-linked list + hash map | Single-threaded `Vec<LruEntry<V>>` ordered oldest -> newest with `get`/`upsert` promotion |
+| `memo` | Thread-safe `std::call_once` | Single-threaded `Memo<T>` cell (`call_once` variant deferred to Phase 6.3) |
+| `os_canon_path` | `assert` on invalid input or empty `pop()` | Typed `OsCanonPathError` (`AbsolutePath`, `InvalidComponent`, `EmptyPath`) |
+| `os_filename` | `std::wstring` on Windows | Reuses `nix_util.filename` directly over UTF-8 Unix strings |
+| `sort` | C++ iterator/comparator templates | Generic PeekSort (`[T]`, `less` closure) plus insertion sort and monotonic run helpers |
+| `util` | `initLibUtil`, `stringsToCharPtrs`, exception-ignore helpers, `string2Float` | Pure utilities ported; OpenSSL/Winsock init, C argv marshaling, exception unwinding, and `string2Float` omitted/deferred |
+| `with_top` | `std::optional`-based `WithTop<T>` | Enum `WithTop<T> { Value { v }, Top }` with `cmp_i64`/`min_i64`/`cmp_u64`/`min_u64` |
 
 ## Toolchain Notes
 

@@ -1,0 +1,58 @@
+namespace nix_util.with_top
+
+// Port of `src/libutil/include/nix/util/with-top.hh` (`99` lines).
+// An optional value whose empty state (`Top`) sorts GREATER than every finite value
+// (useful for deadlines/limits where "none" means "never" or "unbounded").
+
+/// Optional value with empty state as the greatest element (ports `nix::WithTop<T>`).
+@derive(Copy, Eq, Show)
+pub enum WithTop<T> {
+    Value { v: T }
+    Top
+}
+
+/// Returns `true` iff `w` holds a finite value (ports `WithTop::has_value`).
+pub fn WithTop.has_value<T>(w: WithTop<T>) -> bool {
+    match w {
+        .Value { .. } => true
+        .Top => false
+    }
+}
+
+/// Maps the inner value with `f`, preserving `.Top` (ports `WithTop::transform`).
+pub fn WithTop.transform<T, U>(w: WithTop<T>, f: |T| -> U) -> WithTop<U> {
+    match w {
+        .Value { v } => .Value { v: f(v) }
+        .Top => .Top
+    }
+}
+
+/// Compares two `WithTop<i64>` values where `.Top` is greater than every `i64`.
+pub fn cmp_i64(a: WithTop<i64>, b: WithTop<i64>) -> std.Ordering {
+    match (a, b) {
+        (.Value { v: x }, .Value { v: y }) => x.cmp(y)
+        (.Value { .. }, .Top) => .Less
+        (.Top, .Value { .. }) => .Greater
+        (.Top, .Top) => .Equal
+    }
+}
+
+/// Returns the lesser of two `WithTop<i64>` values (ports `std::min` on `WithTop`).
+pub fn min_i64(a: WithTop<i64>, b: WithTop<i64>) -> WithTop<i64> {
+    if cmp_i64(a, b) == .Greater { b } else { a }
+}
+
+/// Compares two `WithTop<u64>` values where `.Top` is greater than every `u64`.
+pub fn cmp_u64(a: WithTop<u64>, b: WithTop<u64>) -> std.Ordering {
+    match (a, b) {
+        (.Value { v: x }, .Value { v: y }) => x.cmp(y)
+        (.Value { .. }, .Top) => .Less
+        (.Top, .Value { .. }) => .Greater
+        (.Top, .Top) => .Equal
+    }
+}
+
+/// Returns the lesser of two `WithTop<u64>` values.
+pub fn min_u64(a: WithTop<u64>, b: WithTop<u64>) -> WithTop<u64> {
+    if cmp_u64(a, b) == .Greater { b } else { a }
+}

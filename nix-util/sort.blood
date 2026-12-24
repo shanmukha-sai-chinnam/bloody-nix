@@ -1,0 +1,235 @@
+namespace nix_util.sort
+
+// Port of `src/libutil/include/nix/util/sort.hh` (`297` lines) — PeekSort
+// stable, Ord-safe natural mergesort (adapted from Sebastian Wild's reference
+// implementation, MIT-licensed in upstream Nix) plus insertion sort and
+// monotonic subrange helpers.
+
+pub const INSERTION_SORT_THRESHOLD: u64 = 16
+
+/// Finds maximal `i <= end` such that `[begin, i)` is strictly decreasing under `less`.
+pub fn strictly_decreasing_prefix<T>(
+    items: [T],
+    begin: u64,
+    end: u64,
+    less: |T, T| -> bool,
+) -> u64 {
+    if begin >= end {
+        return begin
+    }
+    let i = begin
+    while i + 1 < end && less(items[i + 1], items[i]) {
+        i += 1
+    }
+    i + 1
+}
+
+/// Finds minimal `i >= begin` such that `[i, end)` is strictly decreasing under `less`.
+pub fn strictly_decreasing_suffix<T>(
+    items: [T],
+    begin: u64,
+    end: u64,
+    less: |T, T| -> bool,
+) -> u64 {
+    if begin >= end {
+        return end
+    }
+    let i = end
+    while i - 1 > begin && less(items[i - 1], items[i - 2]) {
+        i -= 1
+    }
+    i - 1
+}
+
+/// Finds maximal `i <= end` such that `[begin, i)` is weakly increasing under `less`.
+pub fn weakly_increasing_prefix<T>(
+    items: [T],
+    begin: u64,
+    end: u64,
+    less: |T, T| -> bool,
+) -> u64 {
+    if begin >= end {
+        return begin
+    }
+    let i = begin
+    while i + 1 < end && !less(items[i + 1], items[i]) {
+        i += 1
+    }
+    i + 1
+}
+
+/// Finds minimal `i >= begin` such that `[i, end)` is weakly increasing under `less`.
+pub fn weakly_increasing_suffix<T>(
+    items: [T],
+    begin: u64,
+    end: u64,
+    less: |T, T| -> bool,
+) -> u64 {
+    if begin >= end {
+        return end
+    }
+    let i = end
+    while i - 1 > begin && !less(items[i - 1], items[i - 2]) {
+        i -= 1
+    }
+    i - 1
+}
+
+priv fn reverse_range<T: std.Clone>(mut items: Vec<T>, begin: u64, end: u64) {
+    if end <= begin + 1 {
+        return ()
+    }
+    let lo = begin
+    let hi = end - 1
+    while lo < hi {
+        let tmp = items[lo].clone()
+        items[lo] = items[hi].clone()
+        items[hi] = tmp
+        lo += 1
+        hi -= 1
+    }
+}
+
+/// Stable insertion sort on `[begin, end)` (ports `nix::insertionsort`).
+pub fn insertion_sort_range<T: std.Clone>(
+    mut items: Vec<T>,
+    begin: u64,
+    end: u64,
+    less: |T, T| -> bool,
+) {
+    if end <= begin + 1 {
+        return ()
+    }
+    for cur in (begin + 1)..end {
+        let pos = cur
+        while pos > begin && less(items[pos], items[pos - 1]) {
+            let tmp = items[pos].clone()
+            items[pos] = items[pos - 1].clone()
+            items[pos - 1] = tmp
+            pos -= 1
+        }
+    }
+}
+
+/// Convenience wrapper sorting an entire `Vec<T>` with insertion sort.
+pub fn insertion_sort<T: std.Clone>(mut items: Vec<T>, less: |T, T| -> bool) {
+    let n = items.len()
+    insertion_sort_range(mut items, 0, n, less)
+}
+
+priv fn merge_sorted_runs<T: std.Clone>(
+    mut items: Vec<T>,
+    begin: u64,
+    middle: u64,
+    end: u64,
+    mut buf: Vec<T>,
+    less: |T, T| -> bool,
+) {
+    let len = end - begin
+    if len == 0 {
+        return ()
+    }
+    buf.clear()
+    for k in begin..end {
+        buf.push(items[k].clone())
+    }
+    let mid_off = middle - begin
+    let left: u64 = 0
+    let right = mid_off
+    let out = begin
+    while left < mid_off && right < len {
+        if !less(buf[right], buf[left]) {
+            items[out] = buf[left].clone()
+            left += 1
+        } else {
+            items[out] = buf[right].clone()
+            right += 1
+        }
+        out += 1
+    }
+    while left < mid_off {
+        items[out] = buf[left].clone()
+        left += 1
+        out += 1
+    }
+    while right < len {
+        items[out] = buf[right].clone()
+        right += 1
+        out += 1
+    }
+}
+
+priv fn peeksort_impl<T: std.Clone>(
+    mut items: Vec<T>,
+    begin: u64,
+    end: u64,
+    left_run_end: u64,
+    right_run_begin: u64,
+    mut buf: Vec<T>,
+    less: |T, T| -> bool,
+) {
+    if left_run_end == end || right_run_begin == begin {
+        return ()
+    }
+    let length = end - begin
+    if length <= INSERTION_SORT_THRESHOLD {
+        insertion_sort_range(mut items, begin, end, less)
+        return ()
+    }
+
+    let middle = begin + (length / 2)
+    if middle <= left_run_end {
+        peeksort_impl(mut items, left_run_end, end, left_run_end + 1, right_run_begin, mut buf, less)
+        merge_sorted_runs(mut items, begin, left_run_end, end, mut buf, less)
+        return ()
+    }
+    if middle >= right_run_begin {
+        peeksort_impl(mut items, begin, right_run_begin, left_run_end, right_run_begin - 1, mut buf, less)
+        merge_sorted_runs(mut items, begin, right_run_begin, end, mut buf, less)
+        return ()
+    }
+
+    let i: u64 = 0
+    let j: u64 = 0
+    if !less(items[middle], items[middle - 1]) {
+        i = weakly_increasing_suffix(items.view_of(), left_run_end, middle, less)
+        j = weakly_increasing_prefix(items.view_of(), middle - 1, right_run_begin, less)
+    } else {
+        i = strictly_decreasing_suffix(items.view_of(), left_run_end, middle, less)
+        j = strictly_decreasing_prefix(items.view_of(), middle - 1, right_run_begin, less)
+        reverse_range(mut items, i, j)
+    }
+
+    if i == begin && j == end {
+        return ()
+    }
+
+    if middle - i < j - middle {
+        peeksort_impl(mut items, begin, i, left_run_end, i - 1, mut buf, less)
+        peeksort_impl(mut items, i, end, j, right_run_begin, mut buf, less)
+        merge_sorted_runs(mut items, begin, i, end, mut buf, less)
+    } else {
+        peeksort_impl(mut items, begin, j, left_run_end, i, mut buf, less)
+        peeksort_impl(mut items, j, end, j + 1, right_run_begin, mut buf, less)
+        merge_sorted_runs(mut items, begin, j, end, mut buf, less)
+    }
+}
+
+/// Stable, Ord-safe natural mergesort (ports `nix::peeksort`).
+/// Even for non-transitive / broken comparators, output is always a permutation of input.
+pub fn peeksort<T: std.Clone>(mut items: Vec<T>, less: |T, T| -> bool) {
+    let n = items.len()
+    if n <= 1 {
+        return ()
+    }
+    if n == 2 {
+        if less(items[1], items[0]) {
+            let tmp = items[0].clone()
+            items[0] = items[1].clone()
+            items[1] = tmp
+        }
+        return ()
+    }
+    let buf = Vec.with_capacity<T>(n)
+    peeksort_impl(mut items, 0, n, 0, n, mut buf, less)
+}

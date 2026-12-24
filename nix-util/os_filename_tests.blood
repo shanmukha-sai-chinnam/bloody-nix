@@ -1,0 +1,18 @@
+namespace nix_util.os_filename
+
+// Tests for `nix_util.os_filename`.
+
+test "os_filename validates filenames and rejects empty, dot, dotdot, slash, and NUL" {
+    assert from_path("hello.txt")?.as_str() == "hello.txt"
+    validate("valid-name")?
+
+    for bad in ["", ".", "..", "a/b", "a\0b"] {
+        let rejected = try {
+            let _ = from_path(bad)?
+            false
+        } catch {
+            nix_util.filename.BadFilename { .. } => true
+        }
+        assert rejected
+    }
+}

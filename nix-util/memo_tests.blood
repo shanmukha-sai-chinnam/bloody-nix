@@ -1,0 +1,21 @@
+namespace nix_util.memo
+
+// Tests for `nix_util.memo`.
+
+test "Memo computes value at most once and caches subsequent calls" {
+    let m = new<i64>()
+    assert !m.is_initialized()
+    let calls: i64 = 0
+    let v1 = m.get_or_init { () -> i64 =>
+        calls += 1
+        42
+    }
+    let v2 = m.get_or_init { () -> i64 =>
+        calls += 1
+        99
+    }
+    assert v1 == 42
+    assert v2 == 42
+    assert calls == 1
+    assert m.is_initialized()
+}

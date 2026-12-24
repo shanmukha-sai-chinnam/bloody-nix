@@ -1,0 +1,93 @@
+namespace nix_util.sort
+
+// Ports core tests from `upstream/nix/src/libutil-tests/sort.cc`.
+
+priv fn is_sorted_i64(xs: [i64], less: |i64, i64| -> bool) -> bool {
+    if xs.len() <= 1 {
+        return true
+    }
+    for i in 1..xs.len() {
+        if less(xs[i], xs[i - 1]) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn asc(a: i64, b: i64) -> bool { a < b }
+priv fn desc(a: i64, b: i64) -> bool { a > b }
+
+test "monotonic subrange helpers match upstream sort.cc" {
+    let empty: Vec<i64> = []
+    assert weakly_increasing_prefix<i64>(empty.view_of(), 0, 0, asc) == 0
+    assert weakly_increasing_suffix<i64>(empty.view_of(), 0, 0, asc) == 0
+    assert strictly_decreasing_prefix<i64>(empty.view_of(), 0, 0, asc) == 0
+    assert strictly_decreasing_suffix<i64>(empty.view_of(), 0, 0, asc) == 0
+
+    let basic: Vec<i64> = [1, 0, -1, -100, 10, 10, 20, 40, 5, 5, 20, 10, 10, 1, -5]
+    assert strictly_decreasing_prefix<i64>(basic.view_of(), 0, basic.len(), asc) == 4
+    assert strictly_decreasing_suffix<i64>(basic.view_of(), 0, basic.len(), asc) == 12
+
+    let rev = Vec.with_capacity<i64>(basic.len())
+    let i = basic.len()
+    while i > 0 {
+        i -= 1
+        rev.push(basic[i])
+    }
+    assert weakly_increasing_prefix<i64>(rev.view_of(), 0, rev.len(), asc) == 5
+    assert weakly_increasing_suffix<i64>(rev.view_of(), 0, rev.len(), asc) == 11
+}
+
+test "peeksort and insertion_sort handle empty, small, large, descending, and stability" {
+    let empty: Vec<i64> = []
+    insertion_sort<i64>(mut empty, asc)
+    peeksort<i64>(mut empty, asc)
+    assert empty.len() == 0
+
+    let two: Vec<i64> = [9, 2]
+    peeksort<i64>(mut two, asc)
+    assert two[0] == 2 && two[1] == 9
+
+    // Deterministic pseudo-random 200-element input with duplicates and negatives.
+    let xs = Vec.with_capacity<i64>(200)
+    let seed: u64 = 123456789
+    for _ in 0..200 {
+        seed = (seed * 1103515245u64 + 12345u64) % 2147483648u64
+        let v = (seed % 50u64).to_i64() - 25i64
+        xs.push(v)
+    }
+    peeksort<i64>(mut xs, asc)
+    assert is_sorted_i64(xs.view_of(), asc)
+    peeksort<i64>(mut xs, desc)
+    assert is_sorted_i64(xs.view_of(), desc)
+
+    // Stability check: equal keys keep ascending sequence id.
+    let pairs = Vec.with_capacity<(i64, u64)>(40)
+    for k in 0u64..40u64 {
+        pairs.push(((k % 5u64).to_i64(), k))
+    }
+    peeksort<(i64, u64)>(mut pairs, { (a: (i64, u64), b: (i64, u64)) -> bool => a.0 < b.0 })
+    for k in 1..pairs.len() {
+        let p = pairs[k - 1]
+        let q = pairs[k]
+        assert p.0 <= q.0
+        if p.0 == q.0 {
+            assert p.1 < q.1
+        }
+    }
+}
+
+test "peeksort remains safe on a broken comparator (always true)" {
+    let xs: Vec<i64> = [5, 1, 4, 2, 3, 9, 0, 8, 7, 6, 11, 10, 15, 12, 14, 13, 19, 17, 18, 16]
+    let sum_before: i64 = 0
+    for i in 0..xs.len() {
+        sum_before += xs[i]
+    }
+    peeksort<i64>(mut xs, { (_a: i64, _b: i64) -> bool => true })
+    assert xs.len() == 20
+    let sum_after: i64 = 0
+    for i in 0..xs.len() {
+        sum_after += xs[i]
+    }
+    assert sum_after == sum_before
+}

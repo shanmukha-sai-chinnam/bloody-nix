@@ -1,0 +1,90 @@
+namespace nix_util.lru_cache
+
+// Port of `src/libutil/include/nix/util/lru-cache.hh` (`144` lines).
+// Single-threaded LRU cache backed by a `Vec<(str, str)>`? Wait:
+// keyed by `K: str` / generic value `V` (`LruCache<V>`), ordered oldest -> newest.
+// `get` and `upsert` promote accessed entries to the back (most recently used).
+//
+// Note: `Vec` index promotion is simple, cache-friendly, and zero-pointer/zero-unsafe
+// (exact semantics match upstream `LRUCache`; for very large capacities, swap the
+// backing list for a doubly-linked index arena).
+
+/// Single entry in `LruCache<V>`.
+pub struct LruEntry<V> {
+    key: str
+    value: V
+}
+
+/// Least-recently-used cache mapping `str` keys to `V` values (ports `nix::LRUCache`).
+pub struct LruCache<V> {
+    capacity: u64
+    entries: Vec<LruEntry<V>>
+}
+
+/// Creates a new `LruCache<V>` with maximum entry count `capacity`.
+pub fn new<V>(capacity: u64) -> LruCache<V> {
+    LruCache { capacity: capacity, entries: Vec.new<LruEntry<V>>() }
+}
+
+/// Returns the number of cached entries (ports `LRUCache::size`).
+pub fn LruCache.size<V>(c: LruCache<V>) -> u64 {
+    c.entries.len()
+}
+
+/// Removes all entries from the cache (ports `LRUCache::clear`).
+pub fn LruCache.clear<V>(mut c: LruCache<V>) {
+    c.entries.clear()
+}
+
+priv fn find_index<V>(entries: [LruEntry<V>], key: str) -> Option<u64> {
+    for i in 0..entries.len() {
+        if entries[i].key == key {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Removes `key` if present, returning `true` iff it existed (ports `LRUCache::erase`).
+pub fn LruCache.erase<V: std.Clone>(mut c: LruCache<V>, key: str) -> bool {
+    let .Some(idx) = find_index(c.entries.view_of(), key) else {
+        return false
+    }
+    let last = c.entries.len() - 1
+    for i in idx..last {
+        c.entries[i] = c.entries[i + 1].clone()
+    }
+    c.entries.truncate(last)
+    true
+}
+
+/// Inserts or updates `key -> value`, evicting the oldest entry if at capacity
+/// (ports `LRUCache::upsert`). A capacity-0 cache ignores all insertions.
+pub fn LruCache.upsert<V: std.Clone>(mut c: LruCache<V>, key: str, move value: V) {
+    if c.capacity == 0 {
+        return ()
+    }
+    let _ = c.erase(key)
+    if c.entries.len() >= c.capacity {
+        let last = c.entries.len() - 1
+        for i in 0..last {
+            c.entries[i] = c.entries[i + 1].clone()
+        }
+        c.entries.truncate(last)
+    }
+    c.entries.push(LruEntry { key: key.clone(), value: move value })
+}
+
+/// Looks up `key`, promoting it to most-recently-used on hit (ports `LRUCache::get`).
+pub fn LruCache.get<V: std.Clone>(mut c: LruCache<V>, key: str) -> Option<V> {
+    let .Some(idx) = find_index(c.entries.view_of(), key) else {
+        return .None
+    }
+    let hit = c.entries[idx].clone()
+    let last = c.entries.len() - 1
+    for i in idx..last {
+        c.entries[i] = c.entries[i + 1].clone()
+    }
+    c.entries[last] = hit.clone()
+    .Some(hit.value)
+}

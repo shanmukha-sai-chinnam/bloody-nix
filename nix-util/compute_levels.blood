@@ -1,0 +1,11 @@
+namespace nix_util.compute_levels
+
+// Port of `src/libutil/compute-levels.cc` (`45` lines).
+// Without `libcpuid` (upstream `#else` branch), returns an empty list of
+// x86_64 microarchitecture feature levels.
+
+/// Returns detected CPU microarchitecture feature levels (ports `nix::computeLevels`).
+/// Empty when built without `libcpuid`.
+pub fn compute_levels() -> Vec<str> {
+    Vec.new<str>()
+}

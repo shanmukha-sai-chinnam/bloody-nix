@@ -1,0 +1,15 @@
+namespace nix_util.os_filename
+
+// Port of `src/libutil/os-filename.cc` (`46` lines).
+// Reuses `nix_util.filename` (`parse`, `why_invalid`, `BadFilename`, `Filename`)
+// since Blood strings represent Unix paths directly (no `std::wstring` on Windows).
+
+/// Validates and wraps a single OS filename (ports `nix::OsFilename::fromPathThrowing`).
+pub fn from_path(s: str) -> nix_util.filename.Filename fails { nix_util.filename.BadFilename } {
+    nix_util.filename.parse(s)?
+}
+
+/// Validates a single OS filename without wrapping (ports `nix::OsFilename::validateThrow`).
+pub fn validate(s: str) fails { nix_util.filename.BadFilename } {
+    let _ = nix_util.filename.parse(s)?
+}

@@ -1,0 +1,52 @@
+namespace nix_util.os_canon_path
+
+// Ports tests from `upstream/nix/src/libutil-tests/os-canon-path.cc`.
+
+test "OsCanonPath parses, joins, pops, checks prefixes, and converts to CanonPath" {
+    let e = empty()
+    assert e.is_empty()
+    assert e.as_str() == ""
+    assert e.parent().is_none()
+
+    let p = parse("foo/bar/baz")?
+    assert !p.is_empty()
+    assert p.as_str() == "foo/bar/baz"
+
+    let fn_bar = nix_util.filename.parse("bar")?
+    let base = parse("foo")?
+    assert base.join_filename(fn_bar).as_str() == "foo/bar"
+    assert e.join_filename(fn_bar).as_str() == "bar"
+    assert from_filename(fn_bar).join(parse("baz/qux")?).as_str() == "bar/baz/qux"
+
+    assert p.is_within(base)
+    assert p.remove_prefix(base)?.as_str() == "bar/baz"
+    assert p.remove_prefix(p)?.is_empty()
+    assert p.to_portable()?.abs() == "/foo/bar/baz"
+
+    let mut_p = p.clone()
+    mut_p.pop()?
+    assert mut_p.as_str() == "foo/bar"
+
+    for bad in ["/foo", "foo/./bar", "foo/../bar", "foo/"] {
+        let rejected = try {
+            let _ = parse(bad)?
+            false
+        } catch {
+            OsCanonPathError.AbsolutePath => true
+            OsCanonPathError.InvalidComponent => true
+            OsCanonPathError.EmptyPath => false
+        }
+        assert rejected
+    }
+
+    let pop_empty = try {
+        let ep = empty()
+        ep.pop()?
+        false
+    } catch {
+        OsCanonPathError.EmptyPath => true
+        OsCanonPathError.AbsolutePath => false
+        OsCanonPathError.InvalidComponent => false
+    }
+    assert pop_empty
+}

@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | Split into 6.1–6.6 (6.1: 5 `.cc` + 4 `.hh` ported) | In progress (155 / 155 tests) |
+| Phase 6 | Split into 6.1–6.6 (6.1: 9 `.cc` + 8 `.hh` ported) | In progress (168 / 168 tests) |
 
 ## Easy — Pure Logic (18 / 18 files · 3,136 C++ lines)
 
@@ -73,9 +73,9 @@ OS FD and Boost.Coroutine2 stream classes from `serialise.cc` are deferred to Me
 
 ## Phase 6 — Subphases & Exhaustive Gap Inventory
 
-Ground truth against `upstream/nix/src/libutil`: **`64` top-level `.cc` files** (`49` covered by Blood modules; `15` remaining below), **`42` header-only `.hh` files**, and **`8` source subdirs** (`async/`, `linux/`, `unix/`, `darwin/`, `freebsd/`, `windows/`, `memory-source-accessor/`, `widecharwidth/`).
+Ground truth against `upstream/nix/src/libutil`: **`64` top-level `.cc` files** (`53` covered by Blood modules; `11` remaining below), **`42` header-only `.hh` files**, and **`8` source subdirs** (`async/`, `linux/`, `unix/`, `darwin/`, `freebsd/`, `windows/`, `memory-source-accessor/`, `widecharwidth/`).
 
-### 6.1 — Remaining `libutil` helpers, accessors & header-only utilities *(in progress · 5 `.cc` + 4 `.hh` done)*
+### 6.1 — Remaining `libutil` helpers, accessors & header-only utilities *(in progress · 9 `.cc` + 8 `.hh` done)*
 
 | Upstream File | Blood Module | C++ Lines | Tests / Verification |
 |---|---|---:|---|
@@ -84,21 +84,25 @@ Ground truth against `upstream/nix/src/libutil`: **`64` top-level `.cc` files** 
 | `mounted-source-accessor.cc` | `nix-util/mounted_source_accessor.blood` | 124 | `mounted_source_accessor_tests.blood` (deepest mount dispatch) |
 | `union-source-accessor.cc` | `nix-util/union_source_accessor.blood` | 114 | `union_source_accessor_tests.blood` (first-wins overlay, unioned `read_directory`) |
 | `source-path.cc` | `nix-util/source_path.blood` | 93 | `source_path_tests.blood` (`base_name`, `parent`, `join`, `read_file`, `hash_path`) |
+| `compute-levels.cc` | `nix-util/compute_levels.blood` | 45 | no-`libcpuid` fallback (`Vec.new<str>()`) |
+| `os-canon-path.cc` | `nix-util/os_canon_path.blood` | 144 | `os_canon_path_tests.blood` (`parse`, `from_canon_path`, `from_filename`, typed `OsCanonPathError`) |
+| `os-filename.cc` | `nix-util/os_filename.blood` | 46 | `os_filename_tests.blood` (`from_path`, `validate` reusing `filename`) |
+| `util.cc` | `nix-util/util.blood` | 349 | `util_tests.blood` (pure utilities, `SizeUnit`, `render_size`, `string2_int`, `strip_indentation`) |
 | `alignment.hh` | `nix-util/alignment.blood` | 28 | `alignment_tests.blood` (`u8`/`u32`/`u64`, non-power-of-two, overflow) |
 | `split.hh` | `nix-util/split.blood` | 38 | `split_tests.blood` (`split_prefix_to`, `split_prefix`) |
 | `repair-flag.hh` | `nix-util/repair_flag.blood` | 9 | type-only (`NoRepair` / `Repair`) |
 | `topo-sort.hh` | `nix-util/topo_sort.blood` | 68 | `topo_sort_tests.blood` (chains, DAGs, self-loops, missing refs, 2/3-node cycles) |
+| `lru-cache.hh` | `nix-util/lru_cache.blood` | 144 | `lru_cache_tests.blood` (`get`, `upsert`, eviction, `clear`, `size`) |
+| `memo.hh` | `nix-util/memo.blood` | 40 | `memo_tests.blood` (`Memo.get_or_init`, `is_initialized`) |
+| `sort.hh` | `nix-util/sort.blood` | 297 | `sort_tests.blood` (PeekSort stability, monotonic runs, insertion sort) |
+| `with-top.hh` | `nix-util/with_top.blood` | 99 | `with_top_tests.blood` (`has_value`, `transform`, `cmp_*`/`min_*` with `Top` greatest) |
 
-Remaining top-level `.cc` in 6.1 (**10 files**):
-- `bump-memory-resource.cc` (`130`), `compute-levels.cc` (`45`), `current-process.cc` (`139`), `executable-path.cc` (`100`), `exit.cc` (`7`), `library-versions.cc` (`31`), `os-canon-path.cc` (`144`), `os-filename.cc` (`46`), `register-library-versions.cc` (`68`), `util.cc` (`349`)
+Remaining top-level `.cc` in 6.1 (**6 files**):
+- `bump-memory-resource.cc` (`130`), `current-process.cc` (`139`), `executable-path.cc` (`100`), `exit.cc` (`7`), `library-versions.cc` (`31`), `register-library-versions.cc` (`68`)
 
-Remaining pure-logic header-only utilities in 6.1 (previously unlisted!):
-- `sort.hh` (`297` lines + `sort.cc` test — PeekSort)
-- `lru-cache.hh` (`144` lines + `lru-cache.cc` test)
-- `with-top.hh` (`99` lines + `with-top.cc` test)
+Remaining pure-logic header-only utilities in 6.1:
 - `chunked-vector.hh` (`147` lines + `chunked-vector.cc` test)
 - `pool.hh` (`226` lines + `pool.cc` test)
-- `memo.hh` (`40` lines + `memo.cc` test)
 - `pos-idx.hh` (`65` lines)
 - `file-system-at.hh` (`270` lines + `file-system-at.cc` test — `*at` FDs, Phase 6.2)
 - `widecharwidth/` (`1` file, `419` lines — compact subset currently in `terminal.blood`)
