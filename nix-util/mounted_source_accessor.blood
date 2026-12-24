@@ -150,3 +150,20 @@ pub fn MountedSourceAccessor.read_link(
     let (acc, sub) = m.resolve(path)?
     acc.read_link(sub)?
 }
+
+pub fn MountedSourceAccessor.path_exists(
+    m: MountedSourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> bool fails { nix_util.source_accessor.AccessorError } {
+    m.maybe_lstat(path)?.is_some()
+}
+
+/// Returns the physical host path for `path` (always `.None` for in-memory mounts,
+/// matching `MemorySourceAccessor::getPhysicalPath`).
+pub fn MountedSourceAccessor.get_physical_path(
+    m: MountedSourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> Option<str> fails { nix_util.source_accessor.AccessorError } {
+    let _ = m.resolve(path)?
+    .None
+}

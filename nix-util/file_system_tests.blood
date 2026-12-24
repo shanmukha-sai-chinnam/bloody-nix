@@ -131,5 +131,20 @@ test "path_exists, replace_symlink, copy_file, rename, recursive_sync, and delet
         delete_path("${dir}/a_copy")?
 
         assert !default_temp_dir().is_empty()
+
+        // replace_symlink rejects empty basename (e.g. "/")
+        let bad_sym = try {
+            replace_symlink("x", "/")?
+            false
+        } catch {
+            FsError.Io { err, .. } => err.kind == .Invalid
+            FsError.EmptyPath => false
+            FsError.NotAbsolute { .. } => false
+            FsError.SymlinkResolutionTooDeep { .. } => false
+            FsError.UnsupportedFileType { .. } => false
+            FsError.InvalidUtf8 => false
+            FsError.Fd { .. } => false
+        }
+        assert bad_sym
     }
 }

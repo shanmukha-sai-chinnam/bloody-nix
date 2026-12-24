@@ -14,6 +14,7 @@ namespace nix_util.tarfile
 //
 // Deferred / C++-only items (require `libarchive` C FFI):
 // - Zip archives, `bzip2`/`xz`/`lzma`/`lz4`/`lzip`/`compress` filters, `mac-ext` metadata.
+// - GNU base-256 numeric fields (USTAR octal only).
 // - Boost.Coroutine2 `sourceToSink` unwind semantics.
 
 pub const BLOCK_SIZE: u64 = 512
@@ -197,7 +198,7 @@ priv fn parse_pax_records(data: [u8]) -> (Option<str>, Option<str>) fails { TarE
             len = len * 10u64 + (data[sp] - 48u8).to_u64()
             sp += 1
         }
-        if sp == pos || sp >= data.len() || data[sp] != 32u8 || len == 0 || len > data.len() - pos {
+        if sp == pos || sp >= data.len() || data[sp] != 32u8 || len <= (sp - pos) + 1 || len > data.len() - pos {
             break
         }
         let rec_end = pos + len

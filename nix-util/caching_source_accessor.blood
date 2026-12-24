@@ -88,3 +88,17 @@ pub fn CachingSourceAccessor.read_directory(
 ) -> Vec<nix_util.source_accessor.DirEntry> needs { std.sys.Fs } fails { nix_util.source_accessor.AccessorError } {
     c.inner.read_directory(path)?
 }
+
+pub fn CachingSourceAccessor.path_exists(
+    mut c: CachingSourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> bool needs { std.sys.Fs } fails { nix_util.source_accessor.AccessorError } {
+    c.maybe_lstat(path)?.is_some()
+}
+
+pub fn CachingSourceAccessor.get_physical_path(
+    c: CachingSourceAccessor,
+    path: nix_util.canon_path.CanonPath,
+) -> Option<str> {
+    c.inner.get_physical_path(path)
+}

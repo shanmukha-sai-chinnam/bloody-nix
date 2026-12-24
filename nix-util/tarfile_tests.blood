@@ -187,3 +187,64 @@ test "tarfile supports GNU LongLink and unpack_tar_to_path" {
         assert nix_util.file_system.read_file_str("${out}/hello.txt")? == "disk"
     }
 }
+
+test "tarfile handles valid PAX path/linkpath and malformed PAX length safely" {
+    // Valid PAX record: "19 path=pax_dir/f\n" is 18 bytes -> "18 path=pax_dir/f\n"
+    // "21 linkpath=pax_tgt\n" is 20 bytes -> "20 linkpath=pax_tgt\n"
+    let pax_file = std.bytes.of_str("18 path=pax_dir/f\n")
+    let pax_sym = std.bytes.of_str("20 linkpath=pax_tgt\n")
+    let tar = std.bytes.Bytes.new()
+    append_tar_entry(mut tar, "pax_hdr_1", 120u8, 0u64, 0u64, "", pax_file.view_of())
+    append_tar_entry(mut tar, "ignored_name", 48u8, 420u64, 12u64, "", std.bytes.of_str("pax!").view_of())
+    append_tar_entry(mut tar, "pax_hdr_2", 120u8, 0u64, 0u64, "", pax_sym.view_of())
+    append_tar_entry(mut tar, "pax_dir/sym", 50u8, 511u64, 12u64, "ignored", std.bytes.of_str("").view_of())
+    append_eof(mut tar)
+
+    let (acc, mtime) = unpack_tar_to_memory(tar.view_of())?
+    assert mtime == 12u64
+    let cp_f = nix_util.canon_path.parse("/pax_dir/f")?
+    let cp_s = nix_util.canon_path.parse("/pax_dir/sym")?
+    assert acc.read_file_str(cp_f)? == "pax!"
+    assert acc.read_link(cp_s)? == "pax_tgt"
+
+    // Malformed short PAX record ("1 x") must not panic or underflow slice bounds
+    let bad_pax = std.bytes.Bytes.new()
+    append_tar_entry(mut bad_pax, "bad", 120u8, 0u64, 0u64, "", std.bytes.of_str("1 x").view_of())
+    append_tar_entry(mut bad_pax, "safe.txt", 48u8, 420u64, 1u64, "", std.bytes.of_str("ok").view_of())
+    append_eof(mut bad_pax)
+    let (acc2, _) = unpack_tar_to_memory(bad_pax.view_of())?
+    let cp_safe = nix_util.canon_path.parse("/safe.txt")?
+    assert acc2.read_file_str(cp_safe)? == "ok"
+
+    // Invalid octal digit ('8') in size field fails with InvalidOctal (recompute checksum!)
+    let bad_oct = std.bytes.Bytes.new()
+    append_tar_entry(mut bad_oct, "oct.txt", 48u8, 420u64, 0u64, "", std.bytes.of_str("x").view_of())
+    append_eof(mut bad_oct)
+    let raw = bad_oct.into_vec()
+    raw[134] = '8'
+    for i in 148..156 {
+        raw[i] = 32u8
+    }
+    let sum: u64 = 0
+    for i in 0..512 {
+        sum += raw[i].to_u64()
+    }
+    write_octal(mut raw, 148, 7, sum)
+    raw[155] = 32u8
+    let oct_err = try {
+        let _ = parse_tar(raw.view_of())?
+        false
+    } catch {
+        TarError.InvalidOctal { field } => field == "size"
+        TarError.TruncatedHeader => false
+        TarError.TruncatedData { .. } => false
+        TarError.BadChecksum { .. } => false
+        TarError.InvalidPath { .. } => false
+        TarError.UnsupportedType { .. } => false
+        TarError.HardlinkNotFound { .. } => false
+        TarError.Accessor { .. } => false
+        TarError.Sink { .. } => false
+        TarError.Compression { .. } => false
+    }
+    assert oct_err
+}

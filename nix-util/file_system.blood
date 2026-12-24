@@ -446,6 +446,12 @@ pub fn create_symlink(target: str, link: str) needs { std.sys.Fs } fails { FsErr
 pub fn replace_symlink(target: str, link: str) needs { std.sys.Fs } fails { FsError } {
     let parent = parent_of(link)
     let name = base_name_of(link)
+    if name.is_empty() {
+        fail .Io {
+            op: "replacing symlink",
+            err: std.sys.IoError { kind: .Invalid, path: link.clone() },
+        }
+    }
     let n: u64 = 0
     loop {
         let tmp = nix_util.fs_nar.join_path(parent, ".${n}_${name}")
@@ -470,6 +476,7 @@ pub fn replace_symlink(target: str, link: str) needs { std.sys.Fs } fails { FsEr
             true
         } catch {
             std.sys.IoError { kind, path: ep } => {
+                unlink_if_exists(tmp)?
                 if kind == .Exists {
                     false
                 } else {
