@@ -1,0 +1,14 @@
+# Security Policy
+
+## Project Status
+
+`bloody-nix` is an incremental port of [NixOS/nix](https://github.com/NixOS/nix) (`1e58ec10a440517a3ff81decac8d501f369ac3d6`) to [Blood](https://github.com/anomalyco/blood). It currently implements `nix_util` (`49` modules) and the standalone `bloody-nix-hash` CLI (zero C FFI). It is not yet a production replacement for the Nix daemon or evaluator.
+
+## Reporting a Vulnerability
+
+Please report security issues (path traversal, archive extraction bugs, hash/crypto discrepancies, integer/slice panics, or sanitizer findings) privately via **GitHub Security Advisories** on this repository, or open a minimal non-exploitable issue at <https://github.com/shanmukha-sai-chinnam/bloody-nix/issues> if no advisory channel is available.
+
+Include:
+- Commit SHA and Blood toolchain version (`blood --version`)
+- Minimal reproducing input or test case
+- Expected behavior (e.g., `nix 2.35.6` / RFC output) vs observed output

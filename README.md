@@ -16,6 +16,9 @@
   <a href="https://shanmukha-sai-chinnam.github.io/bloody-nix/">
     <img src="https://img.shields.io/badge/demo-bloody--nix-9e0014?style=flat" alt="Live Page" />
   </a>
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/license-LGPL--2.1--or--later-4c1?style=flat" alt="License" />
+  </a>
 </p>
 
 ## Status
@@ -55,3 +58,7 @@ blood build bloody_nix_hash.main --release -o dist/bloody-nix-hash
 - [Architecture](docs/architecture.md) — layout, conventions, and intentional C++ differences
 - [Benchmarks](docs/benchmarks.md) — `BaseNix32`, SHA-256, and NAR performance vs C++/OpenSSL
 - [AGENTS.md](AGENTS.md) — porting rules, Blood `0.0.19` gotchas, and `.agents/` skills/hooks
+
+## License
+
+`bloody-nix` is licensed under the [GNU Lesser General Public License v2.1 or later](LICENSE) (`LGPL-2.1-or-later`), matching upstream [NixOS/nix](https://github.com/NixOS/nix) (`1e58ec10a440517a3ff81decac8d501f369ac3d6`). See [SECURITY.md](SECURITY.md) for reporting issues.
