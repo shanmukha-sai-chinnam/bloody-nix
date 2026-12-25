@@ -1,0 +1,48 @@
+namespace nix_store.store_reference
+
+// Tests for `nix_store.store_reference`.
+
+test "StoreReference parses auto, daemon, local, path, and URL forms with params" {
+    let empty = Map.new<str, str>()
+
+    let r_auto = parse("auto", empty)?
+    assert r_auto.kind == .Auto
+    assert r_auto.render(true) == "auto"
+
+    let r_empty = parse("", empty)?
+    assert r_empty.kind == .Auto
+
+    let r_daemon = parse("daemon", empty)?
+    assert r_daemon.kind == .Daemon
+    assert r_daemon.render(true) == "daemon"
+
+    let r_daemon_p = parse("daemon?max-jobs=4", empty)?
+    assert r_daemon_p.kind == .Specified { scheme: "unix", authority: "" }
+    assert r_daemon_p.params.get_cloned("max-jobs") == .Some("4")
+    assert r_daemon_p.render(true) == "unix://?max-jobs=4"
+
+    let r_local = parse("local", empty)?
+    assert r_local.kind == .Local
+    assert r_local.render(true) == "local"
+
+    let r_local_p = parse("local?root=/tmp/s", empty)?
+    assert r_local_p.kind == .Specified { scheme: "local", authority: "" }
+    assert r_local_p.params.get_cloned("root") == .Some("/tmp/s")
+
+    let r_https = parse("https://cache.nixos.org?priority=40", empty)?
+    assert r_https.kind == .Specified { scheme: "https", authority: "cache.nixos.org" }
+    assert r_https.params.get_cloned("priority") == .Some("40")
+    assert r_https.render(false) == "https://cache.nixos.org"
+
+    let r_path = parse("/tmp/my store", empty)?
+    assert r_path.kind == .Specified { scheme: "local", authority: "/tmp/my%20store" }
+
+    let bad = try {
+        let _ = parse("not-a-valid-store-spec", empty)?
+        false
+    } catch {
+        StoreRefError.InvalidStore { .. } => true
+        StoreRefError.Url { .. } => false
+    }
+    assert bad
+}

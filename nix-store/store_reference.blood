@@ -1,0 +1,153 @@
+namespace nix_store.store_reference
+
+// Zero-FFI port of `src/libstore/store-reference.cc` (`202` lines) and
+// `src/libstore/include/nix/store/store-reference.hh`.
+//
+// Deferred: Boost.URL unbracketed IPv6 ZoneID compat shim and JSON serializers.
+
+/// Errors raised when parsing a store reference URI.
+@derive(Eq, Show)
+pub enum StoreRefError {
+    InvalidStore { uri: str }
+    Url { err: nix_util.url.BadURL }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn StoreRefError.message(err: StoreRefError) -> str {
+    match err {
+        .InvalidStore { uri } => "Cannot parse Nix store '${uri}'"
+        .Url { err: u } => "invalid store URL: ${u}"
+    }
+}
+
+/// Parsed store reference variant (ports `StoreReference::Variant`).
+@derive(Eq, Show)
+pub enum StoreRefKind {
+    Auto
+    Daemon
+    Local
+    Specified { scheme: str, authority: str }
+}
+
+/// Parsed store URI and query parameters (ports `nix::StoreReference`).
+@derive(Eq, Show)
+pub struct StoreReference {
+    pub kind: StoreRefKind
+    pub params: std.Map<str, str>
+}
+
+/// Splits `uri` at the first `?` into `(base_uri, decoded_params)`
+/// (ports `splitUriAndParams`).
+pub fn split_uri_and_params(uri: str) -> (str, std.Map<str, str>) fails { StoreRefError } {
+    let bytes = std.bytes.of_str(uri)
+    let bv = bytes.view_of()
+    let q_opt: Option<u64> = .None
+    for i in 0..bv.len() {
+        if bv[i] == '?' {
+            q_opt = .Some(i)
+            break
+        }
+    }
+    let .Some(q) = q_opt else {
+        return (uri.clone(), Map.new<str, str>())
+    }
+    let base = uri[0..q].clone()
+    let query = uri[(q + 1u64)..bv.len()].clone()
+    let params = nix_util.url.decode_query(query, true) catch {
+        err => { fail .Url { err: err } }
+    }
+    (base, params)
+}
+
+priv fn is_non_uri_path(spec: str) -> bool {
+    if spec.contains("://") {
+        return false
+    }
+    let bytes = std.bytes.of_str(spec)
+    nix_util.strings.contains_byte(bytes.view_of(), '/')
+}
+
+/// Renders a `StoreReference` back into URI form (ports `StoreReference::render`).
+pub fn StoreReference.render(sr: StoreReference, with_params: bool) -> str {
+    let base = match sr.kind {
+        .Auto => "auto"
+        .Daemon => "daemon"
+        .Local => "local"
+        .Specified { scheme, authority } => "${scheme}://${authority}"
+    }
+    if with_params && !sr.params.is_empty() {
+        "${base}?${nix_util.url.encode_query(sr.params)}"
+    } else {
+        base
+    }
+}
+
+priv fn merge_params(
+    base: std.Map<str, str>,
+    extra: std.Map<str, str>,
+) -> std.Map<str, str> {
+    let out = base.clone()
+    let pairs = extra.entries()
+    for i in 0..pairs.len() {
+        let (k, v) = pairs[i]
+        if !out.contains(k) {
+            let _ = out.insert(k.clone(), v.clone())
+        }
+    }
+    out
+}
+
+/// Parses a Nix store reference URI (ports `StoreReference::parse`).
+/// Reuses `nix_util.url.parse_url` in lenient mode and handles `""`, `"auto"`,
+/// `"daemon"`, `"local"`, and non-URI absolute paths (e.g. `"/tmp/store"`).
+pub fn parse(uri: str, extra_params: std.Map<str, str>) -> StoreReference fails { StoreRefError } {
+    let url_res: Result<nix_util.url.ParsedURL, nix_util.url.BadURL> = try {
+        .Ok(nix_util.url.parse_url(uri, true)?)
+    } catch {
+        err => .Err(err)
+    }
+    if url_res is .Ok(parsed) {
+        let auth = parsed.render_authority_and_path() catch {
+            err => { fail .Url { err: err } }
+        }
+        let params = merge_params(extra_params, parsed.query)
+        return StoreReference {
+            kind: .Specified { scheme: parsed.scheme.clone(), authority: auth },
+            params: params,
+        }
+    }
+
+    let (base, uri_params) = split_uri_and_params(uri)?
+    let params = merge_params(extra_params, uri_params)
+
+    if base.is_empty() || base == "auto" {
+        return StoreReference { kind: .Auto, params: params }
+    }
+    if base == "daemon" {
+        if params.is_empty() {
+            return StoreReference { kind: .Daemon, params: params }
+        }
+        return StoreReference {
+            kind: .Specified { scheme: "unix", authority: "" },
+            params: params,
+        }
+    }
+    if base == "local" {
+        if params.is_empty() {
+            return StoreReference { kind: .Local, params: params }
+        }
+        return StoreReference {
+            kind: .Specified { scheme: "local", authority: "" },
+            params: params,
+        }
+    }
+    if is_non_uri_path(base) {
+        let segs = nix_util.url.path_to_url_path(base)
+        let encoded = nix_util.url.encode_url_path(segs.view_of())
+        return StoreReference {
+            kind: .Specified { scheme: "local", authority: encoded },
+            params: params,
+        }
+    }
+    fail .InvalidStore { uri: uri.clone() }
+}
