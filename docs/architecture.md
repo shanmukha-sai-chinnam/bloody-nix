@@ -77,6 +77,7 @@ bloody-nix/
     │   ├── derived_path_map.blood
     │   ├── downstream_placeholder.blood
     │   ├── export_import.blood
+    │   ├── indirect_root_store.blood
     │   ├── local_binary_cache_store.blood
     │   ├── machines.blood
     │   ├── make_content_addressed.blood

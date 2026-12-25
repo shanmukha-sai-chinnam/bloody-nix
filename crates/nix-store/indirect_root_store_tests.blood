@@ -1,0 +1,64 @@
+namespace nix_store.indirect_root_store
+
+// Tests for `nix_store.indirect_root_store`.
+
+test "add_perm_root forbids roots inside store and refuses to clobber non-store files or symlinks" {
+    provide { std.sys.SystemFs } {
+        let store = nix_store.store_dir_config.default_config()
+        let sp = nix_store.store_path.parse("00000000000000000000000000000000-hello")?
+
+        let in_store = try {
+            let _ = add_perm_root(store, sp, "/nix/store/result")?
+            false
+        } catch {
+            IndirectRootError.RootInsideStore { .. } => true
+            IndirectRootError.WouldClobber { .. } => false
+            IndirectRootError.Fs { .. } => false
+        }
+        assert in_store
+
+        let root = "/tmp/bloody_nix_gcroot_test_${nix_util.hash.hash_str(.SHA256, "gcroot").to_str(.Base16, false)[0..12]}"
+        if nix_util.file_system.path_exists(root)? {
+            nix_util.file_system.delete_path(root)?
+        }
+        nix_util.file_system.create_dirs(root)?
+
+        // Regular file must not be clobbered.
+        let reg = "${root}/regular"
+        nix_util.file_system.write_file_str(reg, "keep", 0o644u32, false)?
+        let clobber_file = try {
+            let _ = add_perm_root(store, sp, reg)?
+            false
+        } catch {
+            IndirectRootError.WouldClobber { .. } => true
+            IndirectRootError.RootInsideStore { .. } => false
+            IndirectRootError.Fs { .. } => false
+        }
+        assert clobber_file
+
+        // Symlink pointing outside /nix/store must not be clobbered.
+        let ext_link = "${root}/ext"
+        make_symlink(ext_link, "/tmp/elsewhere")?
+        let clobber_link = try {
+            let _ = add_perm_root(store, sp, ext_link)?
+            false
+        } catch {
+            IndirectRootError.WouldClobber { .. } => true
+            IndirectRootError.RootInsideStore { .. } => false
+            IndirectRootError.Fs { .. } => false
+        }
+        assert clobber_link
+
+        // Fresh link and overwriting an existing store link both succeed.
+        let good = "${root}/nested/result"
+        let placed = add_perm_root(store, sp, good)?
+        assert placed == good
+        assert nix_util.file_system.read_link(good)? == "/nix/store/00000000000000000000000000000000-hello"
+
+        let sp2 = nix_store.store_path.parse("11111111111111111111111111111111-world")?
+        let _ = add_perm_root(store, sp2, good)?
+        assert nix_util.file_system.read_link(good)? == "/nix/store/11111111111111111111111111111111-world"
+
+        nix_util.file_system.delete_path(root)?
+    }
+}

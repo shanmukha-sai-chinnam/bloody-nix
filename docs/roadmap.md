@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`2`) · `nix_store` (`23`) · `nix_store_os` (`1`) · `nix_expr` (`15`) · `bloody-nix-eval` | 121 modules (292 / 292 tests) |
+| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`2`) · `nix_store` (`24`) · `nix_store_os` (`1`) · `nix_expr` (`15`) · `bloody-nix-eval` | 122 modules (293 / 293 tests) |
 | Phase A | Store engine, daemon RPC, SQLite DB & GC (`nix_store`, `nix_util_os`, `nix_store_os`) | Next |
 | Phase B | Full lazy evaluator (`${...}`, closures, thunks, contexts, `builtins.*`, `--file`) | Planned |
 | Phase C | Sandboxed Linux builder (`crates/nix-builder`, namespaces, FODs, build logs) | Planned |
@@ -170,6 +170,7 @@ Remaining in 6.2 (deferred POSIX/`nix-util-os`):
 | `local-binary-cache-store.cc` | `crates/nix-store/local_binary_cache_store.blood` | 162 | `local_binary_cache_store_tests.blood` (traversal guards, atomic `put`/`get`, `.narinfo` store, hash listing) |
 | `serve-protocol.cc` + `serve-protocol-connection.cc` | `crates/nix-store/serve_protocol.blood` | 263 + 107 | `serve_protocol_tests.blood` (`SERVE_MAGIC_1/2`, `Command` codes, `BuildOptions`, `ValidPathInfo`, `DrvOutput`, `Realisation`) |
 | `machines.cc` | `crates/nix-store/machines.blood` | 211 | `machines_tests.blood` (comments, `;`, schemeless `ssh://`, base64 host key, `@include`, `complete_store_reference`) |
+| `indirect-root-store.cc` | `crates/nix-store/indirect_root_store.blood` | 47 | `indirect_root_store_tests.blood` (in-store guard, non-clobber check, atomic symlink swap) |
 
 ### 6.5 — `libexpr` *(zero-FFI `nix_expr` crate started)*
 
@@ -209,7 +210,7 @@ Goal: a NixOS-feature-complete OS whose control plane runs **100% in Blood** ins
 ### Phase A — Store Engine, OS Layer & Daemon Protocol *(Next)*
 - **A.1 Pure `libstore`:** **complete** (`references.cc`, `derived-path-map.cc`, `common-protocol.cc`, `export-import.cc`, `make-content-addressed.cc`).
 - **A.2 Tier C POSIX/Linux (`crates/nix-util-os`):** `async/stream-descriptor.cc` (`47` — **done**), `unix/environment-variables.cc` (`65`), `unix/users.cc` (`70`), `unix/current-process.cc` (`67`), `unix/signals.cc` (`117`), `unix/file-descriptor.cc` (`357`), `unix/file-system.cc` (`421`), `unix/processes.cc` (`441`), `linux/linux-namespaces.cc` (`203`), `linux/processes.cc` (`410`).
-- **A.3 Store DB & GC (`crates/nix-store-os`):** SQLite `/nix/var/nix/db/db.sqlite`, local registration, GC roots, `local-gc.cc` (`152`), `local-binary-cache-store.cc` (`162` — **done** in `nix_store`), `indirect-root-store.cc` (`47`), `store-registration.cc` (`169`).
+- **A.3 Store DB & GC (`crates/nix-store-os`):** SQLite `/nix/var/nix/db/db.sqlite`, local registration, GC roots, `local-gc.cc` (`152`), `local-binary-cache-store.cc` (`162` — **done** in `nix_store`), `indirect-root-store.cc` (`47` — **done** in `nix_store`), `store-registration.cc` (`169`).
 - **A.4 Daemon RPC:** **complete** (`uds-remote-store.cc` `121` in `nix_store_os`, live handshake v1.38 + `IsValidPath` + `QueryPathInfo` verified against `/nix/var/nix/daemon-socket/socket` / `nix-daemon 2.35.6`; `serve-protocol.cc` `263` + `serve-protocol-connection.cc` `107` in `nix_store`).
 - **Exit gate:** `bloody-nix-store` verifies, exports/imports, signs, and garbage-collects real `/nix/store` paths identically to `nix 2.35.6`.
 

@@ -1,0 +1,99 @@
+namespace nix_store.indirect_root_store
+
+// Zero-FFI port of `src/libstore/indirect-root-store.cc` (`47` lines).
+//
+// Provides safe permanent GC-root symlink creation: forbids roots inside the
+// Nix store, refuses to clobber an existing path that is not already a symlink
+// pointing into the store, and atomically replaces symlinks.
+//
+// Deferred: daemon registration callbacks (`addTempRoot` / `addIndirectRoot`),
+// which are invoked by the store implementation wrapping these helpers.
+
+/// Errors raised when validating or installing an indirect GC root symlink.
+@derive(Eq, Show)
+pub enum IndirectRootError {
+    RootInsideStore { gc_root: str, store_dir: str }
+    WouldClobber { gc_root: str }
+    Fs { err: nix_util.file_system.FsError }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn IndirectRootError.message(err: IndirectRootError) -> str {
+    match err {
+        .RootInsideStore { gc_root, store_dir } => "creating a garbage collector root ('${gc_root}') inside store '${store_dir}' is forbidden"
+        .WouldClobber { gc_root } => "cannot create GC root symlink '${gc_root}'; path already exists and does not point into the store"
+        .Fs { err: f } => f.message()
+    }
+}
+
+priv fn parent_dir(path: str) -> str {
+    let bytes = std.bytes.of_str(path)
+    let bv = bytes.view_of()
+    let i = bv.len()
+    while i > 0u64 {
+        i -= 1u64
+        if bv[i] == '/' {
+            if i == 0u64 { return "/" }
+            return path[0..i].clone()
+        }
+    }
+    ""
+}
+
+/// Returns `true` if `path` is equal to `store.store_dir` or strictly beneath it.
+pub fn is_in_store(store: nix_store.store_dir_config.StoreDirConfig, path: str) -> bool {
+    if store.store_dir == "/" {
+        return path.starts_with("/")
+    }
+    path == store.store_dir || path.starts_with("${store.store_dir}/")
+}
+
+/// Creates parent directories and atomically swaps symlink `link -> target`
+/// (ports `IndirectRootStore::makeSymlink`).
+pub fn make_symlink(link: str, target: str) needs { std.sys.Fs } fails { IndirectRootError } {
+    let parent = parent_dir(link)
+    if !parent.is_empty() {
+        nix_util.file_system.create_dirs(parent) catch {
+            err => { fail .Fs { err: err } }
+        }
+    }
+    nix_util.file_system.replace_symlink(target, link) catch {
+        err => { fail .Fs { err: err } }
+    }
+}
+
+/// Validates `gc_root` and atomically links it to `store_path`
+/// (ports `IndirectRootStore::addPermRoot`).
+/// Returns the canonicalized `gc_root` path.
+pub fn add_perm_root(
+    store: nix_store.store_dir_config.StoreDirConfig,
+    sp: nix_store.store_path.StorePath,
+    gc_root_raw: str,
+) -> str needs { std.sys.Fs } fails { IndirectRootError } {
+    let gc_root = nix_util.file_system.canon_path(gc_root_raw, false) catch {
+        err => { fail .Fs { err: err } }
+    }
+    if is_in_store(store, gc_root) {
+        fail .RootInsideStore { gc_root: gc_root, store_dir: store.store_dir.clone() }
+    }
+    let existing = nix_util.file_system.maybe_lstat(gc_root) catch {
+        err => { fail .Fs { err: err } }
+    }
+    if existing.is_some() {
+        let is_link = nix_util.file_system.is_symlink(gc_root) catch {
+            err => { fail .Fs { err: err } }
+        }
+        if !is_link {
+            fail .WouldClobber { gc_root: gc_root }
+        }
+        let target = nix_util.file_system.read_link(gc_root) catch {
+            err => { fail .Fs { err: err } }
+        }
+        if !is_in_store(store, target) {
+            fail .WouldClobber { gc_root: gc_root }
+        }
+    }
+    let target_path = store.print_store_path(sp)
+    make_symlink(gc_root, target_path)?
+    gc_root
+}
