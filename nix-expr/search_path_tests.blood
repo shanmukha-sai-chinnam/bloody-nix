@@ -1,0 +1,21 @@
+namespace nix_expr.search_path
+
+// Tests for `nix_expr.search_path`.
+
+test "LookupPath parses prefix=path entries and matches suffixes on '/' boundaries" {
+    let lp = parse(["nixpkgs=/nix/var/nixpkgs", "/custom/overlay"])
+    assert lp.elements.len() == 2u64
+    assert lp.elements[0].prefix.s == "nixpkgs"
+    assert lp.elements[0].path == "/nix/var/nixpkgs"
+    assert lp.elements[1].prefix.s == ""
+    assert lp.elements[1].path == "/custom/overlay"
+
+    let p = lp.elements[0].prefix
+    assert p.suffix_if_match("nixpkgs") == .Some("")
+    assert p.suffix_if_match("nixpkgs/pkgs") == .Some("pkgs")
+    assert p.suffix_if_match("nixpkgs-unstable").is_none()
+    assert p.suffix_if_match("nix").is_none()
+
+    let empty = Prefix { s: "" }
+    assert empty.suffix_if_match("foo/bar") == .Some("foo/bar")
+}

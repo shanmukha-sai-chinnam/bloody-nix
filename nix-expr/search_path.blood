@@ -1,0 +1,77 @@
+namespace nix_expr.search_path
+
+// Zero-FFI port of `src/libexpr/search-path.cc` (`50` lines) and
+// `src/libexpr/include/nix/expr/search-path.hh`.
+
+/// Search-path prefix (e.g. `"nixpkgs"` in `"nixpkgs=/path"`).
+@derive(Eq, Show)
+pub struct Prefix {
+    pub s: str
+}
+
+/// Checks whether `path` matches `prefix`, returning the remaining suffix after
+/// the `/` boundary if matched (ports `LookupPath::Prefix::suffixIfPotentialMatch`).
+pub fn Prefix.suffix_if_match(p: Prefix, path: str) -> Option<str> {
+    let pb = std.bytes.of_str(p.s)
+    let tb = std.bytes.of_str(path)
+    let n = pb.len()
+    let need_sep = n > 0u64 && n < tb.len()
+    if n > tb.len() {
+        return .None
+    }
+    if need_sep && tb[n] != '/' {
+        return .None
+    }
+    for i in 0..n {
+        if tb[i] != pb[i] {
+            return .None
+        }
+    }
+    let start = if need_sep { n + 1u64 } else { n }
+    .Some(path[start..tb.len()].clone())
+}
+
+/// Single `NIX_PATH` lookup entry (`prefix=path` or bare `path`).
+@derive(Eq, Show)
+pub struct Elem {
+    pub prefix: Prefix
+    pub path: str
+}
+
+/// Parses one `NIX_PATH` entry (ports `LookupPath::Elem::parse`).
+pub fn parse_elem(raw: str) -> Elem {
+    let bytes = std.bytes.of_str(raw)
+    let bv = bytes.view_of()
+    let eq_opt: Option<u64> = .None
+    for i in 0..bv.len() {
+        if bv[i] == '=' {
+            eq_opt = .Some(i)
+            break
+        }
+    }
+    match eq_opt {
+        .Some(pos) => Elem {
+            prefix: Prefix { s: raw[0..pos].clone() },
+            path: raw[(pos + 1u64)..bv.len()].clone(),
+        }
+        .None => Elem {
+            prefix: Prefix { s: "" },
+            path: raw.clone(),
+        }
+    }
+}
+
+/// Parsed `NIX_PATH` lookup list (ports `nix::LookupPath`).
+@derive(Eq, Show)
+pub struct LookupPath {
+    pub elements: Vec<Elem>
+}
+
+/// Parses a list of `NIX_PATH` entries (ports `LookupPath::parse`).
+pub fn parse(raw_elems: Vec<str>) -> LookupPath {
+    let out = Vec.with_capacity<Elem>(raw_elems.len())
+    for i in 0..raw_elems.len() {
+        out.push(parse_elem(raw_elems[i]))
+    }
+    LookupPath { elements: out }
+}

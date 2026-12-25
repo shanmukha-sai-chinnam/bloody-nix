@@ -30,6 +30,10 @@ bloody-nix/
 ├── bloody-nix-hash/
 │   ├── package.blood
 │   └── main.blood
+├── nix-expr/
+│   ├── package.blood
+│   ├── search_path.blood
+│   └── *_tests.blood
 ├── nix-store/
 │   ├── package.blood
 │   ├── build_result.blood
@@ -239,6 +243,7 @@ bloody-nix/
 | `nix_store.build_result` | nlohmann JSON serializers | `SuccessStatus`, `FailureStatus`, `ExitStatusFlags` exact bitmask (`1`/`100`/`101`/`102`/`104`), `BuildResult` |
 | `nix_store.path_references` | Streaming `TeeSink` OS overload | Zero-FFI `scan_bytes`, `scan_nar` (reusing `nix_util.nar.dump_node_archive`), `scan_deep` |
 | `nix_store.path_with_outputs` | `followLinksToStorePathWithOutputs` | Zero-FFI `StorePathWithOutputs` (`!` split, sorted dedup outputs, round-trip) |
+| `nix_expr.search_path` | — | Zero-FFI `LookupPath` / `Prefix` (`NIX_PATH` parsing + `/` boundary matching) |
 
 ## Toolchain Notes
 
