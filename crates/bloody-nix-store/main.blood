@@ -1,0 +1,238 @@
+namespace bloody_nix_store
+
+// `nix store` / `nix path-info` CLI powered by `nix_store_os.uds_remote_store`
+// talking live to `nix-daemon` over Unix domain socket.
+//
+// Usage:
+//   bloody-nix-store ping
+//   bloody-nix-store is-valid <store-path>
+//   bloody-nix-store path-info [--json] <store-path>
+//   bloody-nix-store --version | --help
+
+pub const VERSION: str = "bloody-nix-store 0.1.0 (Blood 0.0.23, worker_protocol 1.38)"
+
+priv fn usage() -> str {
+    "usage:\n  bloody-nix-store ping\n  bloody-nix-store is-valid <store-path>\n  bloody-nix-store path-info [--json] <store-path>\n  bloody-nix-store --version | --help"
+}
+
+priv fn json_escape(s: str) -> str fails { std.Malformed } {
+    let bytes = std.bytes.of_str(s)
+    let bv = bytes.view_of()
+    let out = std.bytes.Bytes.with_capacity(bv.len() + 2u64)
+    out.push_byte('"')
+    for i in 0..bv.len() {
+        let b = bv[i]
+        if b == '"' {
+            out.push_str("\\\"")
+        } else if b == '\\' {
+            out.push_str("\\\\")
+        } else if b == '\n' {
+            out.push_str("\\n")
+        } else if b == '\r' {
+            out.push_str("\\r")
+        } else if b == '\t' {
+            out.push_str("\\t")
+        } else if b < 0x20u8 {
+            out.push_str("\\u00")
+            out.push_hex(b.to_u64(), 2u64, .Lower)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.push_byte('"')
+    std.text.from_utf8_slice(out.view_of())?
+}
+
+priv fn format_path_info_json(
+    cfg: nix_store.store_dir_config.StoreDirConfig,
+    info: nix_store.path_info.ValidPathInfo,
+) -> str fails { std.Malformed } {
+    let p_str = cfg.print_store_path(info.path)
+    let nar_sri = info.nar_hash.to_str(.SRI, true)
+    let deriver_json = match info.deriver {
+        .Some(d) => json_escape(cfg.print_store_path(d))?
+        .None => "null"
+    }
+    let refs = Vec.with_capacity<str>(info.references.len())
+    for i in 0..info.references.len() {
+        refs.push(json_escape(cfg.print_store_path(info.references[i]))?)
+    }
+    let refs_json = "[${nix_util.strings.concat_sep(",", refs.view_of())}]"
+    let sigs = Vec.with_capacity<str>(info.sigs.len())
+    for j in 0..info.sigs.len() {
+        sigs.push(json_escape(info.sigs[j].format())?)
+    }
+    let sigs_json = "[${nix_util.strings.concat_sep(",", sigs.view_of())}]"
+    let ca_json = match info.ca {
+        .Some(c) => json_escape(c.render())?
+        .None => "null"
+    }
+    let ult = if info.ultimate { "true" } else { "false" }
+    "{\"ca\":${ca_json},\"deriver\":${deriver_json},\"narHash\":${json_escape(nar_sri)?},\"narSize\":${info.nar_size},\"path\":${json_escape(p_str)?},\"references\":${refs_json},\"registrationTime\":${info.registration_time},\"signatures\":${sigs_json},\"ultimate\":${ult}}"
+}
+
+priv fn format_path_info_text(
+    cfg: nix_store.store_dir_config.StoreDirConfig,
+    info: nix_store.path_info.ValidPathInfo,
+) -> str {
+    let out = Vec.new<str>()
+    out.push("path: ${cfg.print_store_path(info.path)}")
+    match info.deriver {
+        .Some(d) => out.push("deriver: ${cfg.print_store_path(d)}")
+        .None => {}
+    }
+    out.push("narHash: ${info.nar_hash.to_str(.SRI, true)}")
+    out.push("narSize: ${info.nar_size}")
+    out.push("registrationTime: ${info.registration_time}")
+    out.push("ultimate: ${if info.ultimate { "true" } else { "false" }}")
+    if info.references.len() > 0u64 {
+        let refs = Vec.with_capacity<str>(info.references.len())
+        for i in 0..info.references.len() {
+            refs.push(cfg.print_store_path(info.references[i]))
+        }
+        out.push("references: ${nix_util.strings.concat_sep(" ", refs.view_of())}")
+    }
+    if info.sigs.len() > 0u64 {
+        let sigs = Vec.with_capacity<str>(info.sigs.len())
+        for j in 0..info.sigs.len() {
+            sigs.push(info.sigs[j].format())
+        }
+        out.push("signatures: ${nix_util.strings.concat_sep(" ", sigs.view_of())}")
+    }
+    if info.ca is .Some(c) {
+        out.push("ca: ${c.render()}")
+    }
+    nix_util.strings.concat_sep("\n", out.view_of())
+}
+
+fn main() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() == 0u64 {
+        std.sys.Stdio.eprintln(usage())
+        return 1u8
+    }
+    let cmd = args[0]
+    if cmd == "--version" || cmd == "-V" {
+        std.sys.Stdio.write_out("${VERSION}\n")?
+        return 0u8
+    }
+    if cmd == "--help" || cmd == "-h" {
+        std.sys.Stdio.write_out("${usage()}\n")?
+        return 0u8
+    }
+
+    let cfg = nix_store.store_dir_config.default_config()
+    let sock = nix_store_os.uds_remote_store.daemon_socket_path()
+
+    if cmd == "ping" {
+        if args.len() != 1u64 {
+            std.sys.Stdio.eprintln("error: ping takes no arguments")
+            return 1u8
+        }
+        let conn = nix_store_os.uds_remote_store.connect_daemon(sock, cfg) catch {
+            err => {
+                std.sys.Stdio.eprintln("error: ${err.message()}")
+                return 1u8
+            }
+        }
+        defer conn.close_quiet()
+        let maj = nix_store.worker_protocol.protocol_major(conn.proto_version)
+        let min = nix_store.worker_protocol.protocol_minor(conn.proto_version)
+        let trust_str = match conn.trusted {
+            .Some(true) => "trusted"
+            .Some(false) => "untrusted"
+            .None => "unknown"
+        }
+        std.sys.Stdio.write_out("Store URL: daemon\nVersion: ${conn.daemon_nix_version}\nProtocol: ${maj}.${min}\nTrusted: ${trust_str}\n")?
+        return 0u8
+    }
+
+    if cmd == "is-valid" {
+        if args.len() != 2u64 {
+            std.sys.Stdio.eprintln("error: is-valid requires <store-path>")
+            return 1u8
+        }
+        let sp = cfg.parse_store_path(args[1]) catch {
+            err => {
+                std.sys.Stdio.eprintln("error: ${err.message()}")
+                return 1u8
+            }
+        }
+        let conn = nix_store_os.uds_remote_store.connect_daemon(sock, cfg) catch {
+            err => {
+                std.sys.Stdio.eprintln("error: ${err.message()}")
+                return 1u8
+            }
+        }
+        defer conn.close_quiet()
+        let ok = conn.is_valid_path(sp) catch {
+            err => {
+                std.sys.Stdio.eprintln("error: ${err.message()}")
+                return 1u8
+            }
+        }
+        if ok {
+            std.sys.Stdio.write_out("true\n")?
+            return 0u8
+        }
+        std.sys.Stdio.write_out("false\n")?
+        return 1u8
+    }
+
+    if cmd == "path-info" {
+        let as_json = false
+        let path_opt: Option<str> = .None
+        for i in 1..args.len() {
+            if args[i] == "--json" {
+                as_json = true
+            } else if path_opt.is_none() {
+                path_opt = .Some(args[i].clone())
+            } else {
+                std.sys.Stdio.eprintln("error: unexpected argument '${args[i]}'")
+                return 1u8
+            }
+        }
+        let .Some(path_arg) = path_opt else {
+            std.sys.Stdio.eprintln("error: path-info requires <store-path>")
+            return 1u8
+        }
+        let sp = cfg.parse_store_path(path_arg) catch {
+            err => {
+                std.sys.Stdio.eprintln("error: ${err.message()}")
+                return 1u8
+            }
+        }
+        let conn = nix_store_os.uds_remote_store.connect_daemon(sock, cfg) catch {
+            err => {
+                std.sys.Stdio.eprintln("error: ${err.message()}")
+                return 1u8
+            }
+        }
+        defer conn.close_quiet()
+        let info_opt = conn.query_path_info(sp) catch {
+            err => {
+                std.sys.Stdio.eprintln("error: ${err.message()}")
+                return 1u8
+            }
+        }
+        let .Some(info) = info_opt else {
+            std.sys.Stdio.eprintln("error: path '${path_arg}' is not valid")
+            return 1u8
+        }
+        let rendered = if as_json {
+            format_path_info_json(cfg, info) catch {
+                std.Malformed { .. } => {
+                    std.sys.Stdio.eprintln("error: path-info contained invalid UTF-8")
+                    return 1u8
+                }
+            }
+        } else {
+            format_path_info_text(cfg, info)
+        }
+        std.sys.Stdio.write_out("${rendered}\n")?
+        return 0u8
+    }
+
+    std.sys.Stdio.eprintln("error: unknown subcommand '${cmd}'\n${usage()}")
+    1u8
+}

@@ -131,4 +131,42 @@ got_filt="$("$EVAL_BIN" --json --expr "let a = $attrsets_src; in a.filterAttrs (
 [[ "$got_filt" == '{"b":2,"c":3}' ]] || fail "lib/attrsets.nix filterAttrs mismatch: $got_filt"
 ok
 
+if [[ -n "${BLOODY_NIX_STORE:-}" && -x "$BLOODY_NIX_STORE" ]]; then
+  echo "==> integration: bloody-nix-store CLI"
+  "$BLOODY_NIX_STORE" --version | grep -q "bloody-nix-store" || fail "store --version"
+  ok
+  "$BLOODY_NIX_STORE" --help | grep -q "path-info" || fail "store --help"
+  ok
+  expect_fail "store unknown cmd" "$BLOODY_NIX_STORE" bogus
+  expect_fail "store no args" "$BLOODY_NIX_STORE"
+  expect_fail "store is-valid missing arg" "$BLOODY_NIX_STORE" is-valid
+  expect_fail "store path-info missing arg" "$BLOODY_NIX_STORE" path-info
+
+  if [[ -S /nix/var/nix/daemon-socket/socket && "$HAS_NIX" -eq 1 ]]; then
+    ping_out="$("$BLOODY_NIX_STORE" ping)"
+    echo "$ping_out" | grep -q "Protocol: 1\." || fail "store ping protocol mismatch: $ping_out"
+    ok
+    if missing_out="$("$BLOODY_NIX_STORE" is-valid /nix/store/00000000000000000000000000000000-bloody-missing)"; then
+      fail "store is-valid missing should exit non-zero"
+    fi
+    [[ "$missing_out" == "false" ]] || fail "store is-valid missing stdout mismatch: $missing_out"
+    ok
+    expect_fail "store path-info missing" "$BLOODY_NIX_STORE" path-info /nix/store/00000000000000000000000000000000-bloody-missing
+    real_path="$(command -v nix | xargs readlink -f | sed 's|\(/nix/store/[^/]*\).*|\1|')"
+    "$BLOODY_NIX_STORE" is-valid "$real_path" | grep -qx "true" || fail "store is-valid real failed"
+    ok
+    ours_json="$("$BLOODY_NIX_STORE" path-info --json "$real_path")"
+    theirs_json="$(nix path-info --json --json-format 1 "$real_path")"
+    python3 - "$real_path" "$ours_json" "$theirs_json" <<'PY'
+import json, sys
+p, ours, theirs_map = sys.argv[1], json.loads(sys.argv[2]), json.loads(sys.argv[3])
+theirs = theirs_map[p]
+for k in ("ca", "deriver", "narHash", "narSize", "references", "registrationTime", "signatures", "ultimate"):
+    if ours[k] != theirs[k]:
+        raise SystemExit(f"path-info mismatch on {k}: ours={ours[k]!r} nix={theirs[k]!r}")
+PY
+    ok
+  fi
+fi
+
 echo "ok: integration suite passed ($checks checks, differential nix=$HAS_NIX)"

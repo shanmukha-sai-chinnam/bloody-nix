@@ -213,7 +213,7 @@ Goal: a NixOS-feature-complete OS whose control plane runs **100% in Blood** ins
 - **A.2 Tier C POSIX/Linux (`crates/nix-util-os`):** `async/stream-descriptor.cc` (`47` — **done**), `unix/environment-variables.cc` (`65`), `unix/users.cc` (`70`), `unix/current-process.cc` (`67`), `unix/signals.cc` (`117`), `unix/file-descriptor.cc` (`357`), `unix/file-system.cc` (`421`), `unix/processes.cc` (`441`), `linux/linux-namespaces.cc` (`203`), `linux/processes.cc` (`410`).
 - **A.3 Store DB & GC (`crates/nix-store-os`):** SQLite `/nix/var/nix/db/db.sqlite`, local registration, GC roots, `local-gc.cc` (`152`), `local-binary-cache-store.cc` (`162` — **done** in `nix_store`), `indirect-root-store.cc` (`47` — **done** in `nix_store`), `store-registration.cc` (`169`).
 - **A.4 Daemon RPC:** **complete** (`uds-remote-store.cc` `121` in `nix_store_os`, live handshake v1.38 + `IsValidPath` + `QueryPathInfo` verified against `/nix/var/nix/daemon-socket/socket` / `nix-daemon 2.35.6`; `serve-protocol.cc` `263` + `serve-protocol-connection.cc` `107` in `nix_store`).
-- **Exit gate:** `bloody-nix-store` verifies, exports/imports, signs, and garbage-collects real `/nix/store` paths identically to `nix 2.35.6`.
+- **Exit gate:** **partial live parity achieved** (`bloody-nix-store` `ping`, `is-valid`, `path-info --json` match `nix 2.35.6` field-for-field over `/nix/var/nix/daemon-socket/socket`); SQLite DB + GC (`local-gc.cc`, `store-registration.cc`) remain for full standalone local store.
 
 ### Phase B — Full Lazy Evaluator (`crates/nix-expr` + `bloody-nix-eval`)
 - **B.1 Foundations:** **complete** (`function-trace.cc`, `diagnose.cc`, `eval-profiler-settings.cc`, `eval-settings.cc` pure, `value-to-xml.cc`, `eval-error.cc`, `paths.cc` pure).

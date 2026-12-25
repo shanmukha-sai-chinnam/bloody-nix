@@ -1,0 +1,12 @@
+Package {
+    name: "bloody_nix_store"
+    version: "0.1.0"
+    entry: "bloody_nix_store.main"
+    ffi: .Some { value: Ffi { symbols: [] } }
+    deps: [
+        Dep { name: "nix_util", source: .Path { path: "../nix-util" }, caps: [.Fs, .Env, .Stdio] },
+        Dep { name: "nix_util_os", source: .Path { path: "../nix-util-os" }, caps: [.Fs, .Env, .Process], allow_ffi: true },
+        Dep { name: "nix_store", source: .Path { path: "../nix-store" }, caps: [.Fs, .Env] },
+        Dep { name: "nix_store_os", source: .Path { path: "../nix-store-os" }, caps: [.Fs, .Env, .Process], allow_ffi: true }
+    ]
+}

@@ -28,12 +28,16 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 
 EVAL_BIN="${BLOODY_NIX_EVAL:-$TMP_DIR/bloody-nix-eval}"
 HASH_BIN="${BLOODY_NIX_HASH:-$TMP_DIR/bloody-nix-hash}"
+STORE_BIN="${BLOODY_NIX_STORE:-$TMP_DIR/bloody-nix-store}"
 
 if [[ ! -x "$EVAL_BIN" ]]; then
   blood build bloody_nix_eval.main --release -o "$EVAL_BIN"
 fi
 if [[ ! -x "$HASH_BIN" ]]; then
   blood build bloody_nix_hash.main --release -o "$HASH_BIN"
+fi
+if [[ ! -x "$STORE_BIN" ]]; then
+  blood build bloody_nix_store.main --release -o "$STORE_BIN"
 fi
 
 HAS_NIX=0
@@ -150,7 +154,7 @@ if [[ "$RUN_FUZZ" -eq 1 ]]; then
 fi
 
 echo "==> end-to-end CLI integration tests (tests/integration/run.sh)"
-BLOODY_NIX_EVAL="$EVAL_BIN" BLOODY_NIX_HASH="$HASH_BIN" ./tests/integration/run.sh
+BLOODY_NIX_EVAL="$EVAL_BIN" BLOODY_NIX_HASH="$HASH_BIN" BLOODY_NIX_STORE="$STORE_BIN" ./tests/integration/run.sh
 
 echo "==> differential grammar fuzzing (scripts/diff_fuzz.py)"
 python3 ./scripts/diff_fuzz.py --eval-bin "$EVAL_BIN" --count 80 --seed 20261225

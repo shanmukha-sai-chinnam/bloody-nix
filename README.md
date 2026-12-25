@@ -40,7 +40,8 @@
 | `nix_store_os` | Tier C FFI-isolated crate (`std.sys.Unix` + `std.os.Libc`): `uds_remote_store` (live `nix-daemon` RPC: handshake v1.38, `IsValidPath`, `QueryPathInfo`), `path_locks` (`flock(2)` advisory locking) | included in suite |
 | `nix_expr` | Zero-FFI `libexpr` crate (`15` modules): `search_path`, `symbol_table`, `print_literal`, `attr_path`, `lexer`, `value`, `eval_core`, `json_value`, `diagnose`, `function_trace`, `eval_profiler_settings`, `eval_settings`, `value_to_xml`, `eval_error`, `paths` (verified vs `nix eval` & `builtins.toXML`) | included in suite |
 | `bloody_nix_hash` | Standalone CLI (`file`, `path`, `convert`; 376 KB release binary, zero C FFI) | 13 / 13 exact matches vs `nix 2.35.6` (MD5, SHA-1, SHA-256, SHA-512, BLAKE3) |
-| `bloody_nix_eval` | Standalone CLI (`--expr`, `--json`, `--version`; 273 KB release binary, zero C FFI) | Verified vs `nix eval` (`nix 2.35.6`) |
+| `bloody_nix_eval` | Standalone CLI (`--expr`, `--file`, `--json`, `--version`; 273 KB release binary, zero C FFI) | Verified vs `nix eval` (`nix 2.35.6`) |
+| `bloody_nix_store` | Standalone CLI (`ping`, `is-valid`, `path-info [--json]`; 443 KB release binary, live `nix-daemon` RPC) | Exact field-for-field JSON match vs `nix path-info --json --json-format 1` |
 
 Reference C++ commit: `NixOS/nix` `1e58ec10a440517a3ff81decac8d501f369ac3d6`.
 
