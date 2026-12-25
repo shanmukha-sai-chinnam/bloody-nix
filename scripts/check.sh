@@ -104,4 +104,7 @@ PY
   fi
 fi
 
+echo "==> coverage & smell audit"
+./scripts/coverage_audit.sh
+
 echo "ok: all checks passed"
