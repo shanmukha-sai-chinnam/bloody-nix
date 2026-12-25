@@ -1,0 +1,637 @@
+namespace nix_store.derivations
+
+// Zero-FFI port of `src/libstore/derivations.cc` (`649` lines) and
+// `src/libstore/derivation/aterm.cc` (`1,339` lines) covering the traditional
+// `Derive(...)` ATerm format, all 5 output variants (`InputAddressed`, `CAFixed`,
+// `CAFloating`, `Deferred`, `Impure`), strict canonical ordering/dedup checks,
+// strict string escape validation, trailing-byte rejection, and `.drv` store path hashing.
+//
+// Deferred: `DrvWithVersion("xp-dyn-drv", ...)`, masked hash inputs, and JSON codecs.
+
+/// Errors raised while parsing or validating a `.drv` ATerm derivation.
+@derive(Eq, Show)
+pub enum DerivationError {
+    Format { message: str }
+    StoreDir { err: nix_store.store_dir_config.StoreDirError }
+    ContentAddress { err: nix_store.content_address.ContentAddressError }
+    BadHash { err: nix_util.hash.BadHash }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn DerivationError.message(err: DerivationError) -> str {
+    match err {
+        .Format { message } => message.clone()
+        .StoreDir { err: s } => s.message()
+        .ContentAddress { err: ca } => ca.message()
+        .BadHash { err: h } => "invalid hash in derivation: ${h}"
+    }
+}
+
+/// A single output entry in a derivation (ports `nix::derivation::Output`).
+@derive(Eq, Show)
+pub enum DerivationOutput {
+    InputAddressed { path: nix_store.store_path.StorePath }
+    CAFixed { ca: nix_store.content_address.ContentAddress }
+    CAFloating {
+        method: nix_store.content_address.ContentAddressMethod
+        hash_algo: nix_util.hash.HashAlgorithm
+    }
+    Deferred
+    Impure {
+        method: nix_store.content_address.ContentAddressMethod
+        hash_algo: nix_util.hash.HashAlgorithm
+    }
+}
+
+/// Named derivation output pair (`(output_name, output)`).
+@derive(Eq, Show)
+pub struct NamedOutput {
+    pub name: str
+    pub output: DerivationOutput
+}
+
+/// Input derivation reference (`(drv_path, sorted output_names)`).
+@derive(Eq, Show)
+pub struct InputDrv {
+    pub path: nix_store.store_path.StorePath
+    pub outputs: Vec<str>
+}
+
+/// Parsed Nix derivation in canonical sorted order (ports `nix::BasicDerivation` / `Derivation`).
+@derive(Eq, Show)
+pub struct Derivation {
+    pub name: str
+    pub outputs: Vec<NamedOutput>
+    pub input_drvs: Vec<InputDrv>
+    pub input_srcs: Vec<nix_store.store_path.StorePath>
+    pub platform: str
+    pub builder: str
+    pub args: Vec<str>
+    pub env: Vec<(str, str)>
+}
+
+/// Returns `true` when `drv.builder` starts with `"builtin:"` (ports `isBuiltin`).
+pub fn Derivation.is_builtin(drv: Derivation) -> bool {
+    drv.builder.starts_with("builtin:")
+}
+
+/// Computes the expected output store path when known (ports `Output::path`).
+pub fn DerivationOutput.store_path(
+    out: DerivationOutput,
+    store: nix_store.store_dir_config.StoreDirConfig,
+    drv_name: str,
+    output_name: str,
+) -> Option<nix_store.store_path.StorePath> fails { DerivationError } {
+    match out {
+        .InputAddressed { path } => .Some(path.clone())
+        .CAFixed { ca } => {
+            let full_ca = nix_store.content_address.without_refs(ca)
+            let name = nix_store.store_dir_config.output_path_name(drv_name, output_name)
+            let sp = store.make_fixed_output_path_from_ca(name, full_ca) catch {
+                err => { fail .StoreDir { err: err } }
+            }
+            .Some(sp)
+        }
+        .CAFloating { .. } => .None
+        .Deferred => .None
+        .Impure { .. } => .None
+    }
+}
+
+priv struct Cursor {
+    pub text: str
+    pub bytes: Vec<u8>
+    pub pos: u64
+}
+
+priv fn Cursor.peek(c: Cursor) -> Option<u8> {
+    if c.pos >= c.bytes.len() {
+        .None
+    } else {
+        .Some(c.bytes[c.pos])
+    }
+}
+
+priv fn Cursor.get(mut c: Cursor) -> Option<u8> {
+    if c.pos >= c.bytes.len() {
+        return .None
+    }
+    let b = c.bytes[c.pos]
+    c.pos += 1u64
+    .Some(b)
+}
+
+priv fn Cursor.expect_char(mut c: Cursor, expected: u8) fails { DerivationError } {
+    match c.get() {
+        .Some(b) => {
+            if b != expected {
+                fail .Format { message: "expected unexpected character in derivation" }
+            }
+        }
+        .None => {
+            fail .Format { message: "unexpected end of input in derivation" }
+        }
+    }
+}
+
+priv fn Cursor.expect_str(mut c: Cursor, expected: str) fails { DerivationError } {
+    let eb = std.bytes.of_str(expected)
+    let ev = eb.view_of()
+    if ev.len() > c.bytes.len() - c.pos {
+        fail .Format { message: "expected '${expected}' in derivation" }
+    }
+    for i in 0..ev.len() {
+        if c.bytes[c.pos + i] != ev[i] {
+            fail .Format { message: "expected '${expected}' in derivation" }
+        }
+    }
+    c.pos += ev.len()
+}
+
+priv fn parse_quoted_str(mut c: Cursor) -> str fails { DerivationError } {
+    c.expect_char('"')?
+    let out = std.bytes.Bytes.new()
+    while true {
+        let .Some(b) = c.get() else {
+            fail .Format { message: "unterminated string in derivation" }
+        }
+        if b == '"' {
+            return std.text.from_utf8_slice(out.view_of()) catch {
+                _ => { fail .Format { message: "invalid UTF-8 in derivation string" } }
+            }
+        }
+        if b == '\\' {
+            let .Some(esc) = c.get() else {
+                fail .Format { message: "unterminated escape in derivation" }
+            }
+            if esc == 'n' {
+                out.push_byte('\n')
+            } else if esc == 'r' {
+                out.push_byte('\r')
+            } else if esc == 't' {
+                out.push_byte('\t')
+            } else if esc == '\\' {
+                out.push_byte('\\')
+            } else if esc == '"' {
+                out.push_byte('"')
+            } else {
+                fail .Format { message: "unknown escape sequence in derivation" }
+            }
+        } else if b == '\n' || b == '\r' || b == '\t' {
+            // Characters that have escapes must be escaped in canonical ATerm.
+            fail .Format { message: "unescaped control character in derivation string" }
+        } else {
+            out.push_byte(b)
+        }
+    }
+    ""
+}
+
+priv fn parse_unquoted_str(mut c: Cursor) -> str fails { DerivationError } {
+    c.expect_char('"')?
+    let start = c.pos
+    while c.pos < c.bytes.len() && c.bytes[c.pos] != '"' {
+        if c.bytes[c.pos] == '\\' {
+            fail .Format { message: "unexpected escape sequence in unquoted string" }
+        }
+        c.pos += 1u64
+    }
+    if c.pos >= c.bytes.len() {
+        fail .Format { message: "unterminated string in derivation" }
+    }
+    let s = c.text[start..c.pos].clone()
+    c.pos += 1u64
+    s
+}
+
+priv fn check_monotonic(prev: Option<str>, next: str, label: str) fails { DerivationError } {
+    if prev is .Some(p) {
+        if p == next {
+            fail .Format { message: "duplicate ${label} '${next}'" }
+        }
+        if next < p {
+            fail .Format { message: "${label} '${next}' does not appear in sorted order" }
+        }
+    }
+}
+
+priv fn parse_string_list_unquoted(mut c: Cursor) -> Vec<str> fails { DerivationError } {
+    let out = Vec.new<str>()
+    c.expect_char('[')?
+    if c.peek() == .Some(']') {
+        let _ = c.get()
+        return out
+    }
+    let prev: Option<str> = .None
+    while true {
+        let item = parse_unquoted_str(mut c)?
+        check_monotonic(prev, item, "set item")?
+        prev = .Some(item.clone())
+        out.push(item)
+        match c.get() {
+            .Some(']') => { return out }
+            .Some(',') => {}
+            _ => { fail .Format { message: "invalid list in derivation" } }
+        }
+    }
+    out
+}
+
+priv fn parse_store_path_canon(
+    store: nix_store.store_dir_config.StoreDirConfig,
+    raw: str,
+) -> nix_store.store_path.StorePath fails { DerivationError } {
+    store.parse_store_path_canonical(raw) catch {
+        err => { fail .StoreDir { err: err } }
+    }
+}
+
+priv fn parse_ca_method_algo(
+    raw: str,
+) -> (nix_store.content_address.ContentAddressMethod, nix_util.hash.HashAlgorithm) fails { DerivationError } {
+    if raw.is_empty() {
+        fail .Format { message: "content-addressing derivation output must specify a hash algorithm" }
+    }
+    let (method, algo_str) = nix_store.content_address.parse_prefix(raw)
+    let algo = nix_util.hash.parse_hash_algo(algo_str) catch {
+        err => { fail .BadHash { err: err } }
+    }
+    (method, algo)
+}
+
+priv struct RawOutput {
+    pub path: str
+    pub hash_algo: str
+    pub hash: str
+}
+
+priv fn parse_output(
+    store: nix_store.store_dir_config.StoreDirConfig,
+    drv_name: str,
+    out_name: str,
+    raw: RawOutput,
+) -> DerivationOutput fails { DerivationError } {
+    if raw.hash_algo.is_empty() && !raw.hash.is_empty() {
+        fail .Format { message: "hash specified without hash algorithm" }
+    }
+    if !raw.hash_algo.is_empty() {
+        let (method, algo) = parse_ca_method_algo(raw.hash_algo)?
+        if raw.hash == "impure" {
+            if !raw.path.is_empty() {
+                fail .Format { message: "impure derivation output should not specify output path" }
+            }
+            return .Impure { method: method, hash_algo: algo }
+        }
+        if !raw.hash.is_empty() {
+            let path = parse_store_path_canon(store, raw.path)?
+            let (h, _) = nix_util.hash.parse_non_sri_unprefixed(raw.hash, algo) catch {
+                err => { fail .BadHash { err: err } }
+            }
+            let out = DerivationOutput.CAFixed {
+                ca: nix_store.content_address.ContentAddress { method: method, hash: h },
+            }
+            let expected = out.store_path(store, drv_name, out_name)?
+            if expected != .Some(path) {
+                fail .Format {
+                    message: "derivation output '${out_name}' has path '${raw.path}', which does not match its content address",
+                }
+            }
+            return out
+        }
+        if !raw.path.is_empty() {
+            fail .Format { message: "content-addressing derivation output should not specify output path" }
+        }
+        return .CAFloating { method: method, hash_algo: algo }
+    }
+    if raw.path.is_empty() {
+        return .Deferred
+    }
+    .InputAddressed { path: parse_store_path_canon(store, raw.path)? }
+}
+
+/// Parses a traditional `Derive(...)` ATerm string (ports `derivation::parse`).
+pub fn parse(
+    store: nix_store.store_dir_config.StoreDirConfig,
+    input: str,
+    drv_name: str,
+) -> Derivation fails { DerivationError } {
+    let c = Cursor {
+        text: input.clone(),
+        bytes: std.bytes.of_str(input),
+        pos: 0u64,
+    }
+    c.expect_str("Derive(")?
+
+    // 1. outputs
+    let outputs = Vec.new<NamedOutput>()
+    c.expect_char('[')?
+    if c.peek() == .Some(']') {
+        let _ = c.get()
+    } else {
+        let prev_out: Option<str> = .None
+        while true {
+            c.expect_char('(')?
+            let oname = parse_unquoted_str(mut c)?
+            c.expect_char(',')?
+            let opath = parse_unquoted_str(mut c)?
+            c.expect_char(',')?
+            let oalgo = parse_quoted_str(mut c)?
+            c.expect_char(',')?
+            let ohash = parse_quoted_str(mut c)?
+            c.expect_char(')')?
+            check_monotonic(prev_out, oname, "output name")?
+            prev_out = .Some(oname.clone())
+            let out_val = parse_output(
+                store,
+                drv_name,
+                oname,
+                RawOutput { path: opath, hash_algo: oalgo, hash: ohash },
+            )?
+            outputs.push(NamedOutput { name: oname, output: out_val })
+            match c.get() {
+                .Some(']') => { break }
+                .Some(',') => {}
+                _ => { fail .Format { message: "invalid outputs list in derivation" } }
+            }
+        }
+    }
+
+    // 2. inputDrvs
+    c.expect_char(',')?
+    let input_drvs = Vec.new<InputDrv>()
+    c.expect_char('[')?
+    if c.peek() == .Some(']') {
+        let _ = c.get()
+    } else {
+        let prev_drv: Option<str> = .None
+        while true {
+            c.expect_char('(')?
+            let raw_path = parse_unquoted_str(mut c)?
+            let sp = parse_store_path_canon(store, raw_path)?
+            sp.require_derivation() catch {
+                _ => { fail .Format { message: "inputDrvs path '${raw_path}' is not a .drv" } }
+            }
+            c.expect_char(',')?
+            let outs = parse_string_list_unquoted(mut c)?
+            if outs.len() == 0u64 {
+                fail .Format { message: "inputDrvs entry for '${raw_path}' specifies no outputs" }
+            }
+            c.expect_char(')')?
+            check_monotonic(prev_drv, sp.base_name, "input derivation")?
+            prev_drv = .Some(sp.base_name.clone())
+            input_drvs.push(InputDrv { path: sp, outputs: outs })
+            match c.get() {
+                .Some(']') => { break }
+                .Some(',') => {}
+                _ => { fail .Format { message: "invalid inputDrvs list in derivation" } }
+            }
+        }
+    }
+
+    // 3. inputSrcs
+    c.expect_char(',')?
+    let input_srcs = Vec.new<nix_store.store_path.StorePath>()
+    c.expect_char('[')?
+    if c.peek() == .Some(']') {
+        let _ = c.get()
+    } else {
+        let prev_src: Option<str> = .None
+        while true {
+            let raw_src = parse_unquoted_str(mut c)?
+            let sp = parse_store_path_canon(store, raw_src)?
+            check_monotonic(prev_src, sp.base_name, "store path")?
+            prev_src = .Some(sp.base_name.clone())
+            input_srcs.push(sp)
+            match c.get() {
+                .Some(']') => { break }
+                .Some(',') => {}
+                _ => { fail .Format { message: "invalid inputSrcs list in derivation" } }
+            }
+        }
+    }
+
+    // 4. platform, builder
+    c.expect_char(',')?
+    let platform = parse_unquoted_str(mut c)?
+    c.expect_char(',')?
+    let builder = parse_quoted_str(mut c)?
+
+    // 5. args
+    c.expect_char(',')?
+    let args = Vec.new<str>()
+    c.expect_char('[')?
+    if c.peek() == .Some(']') {
+        let _ = c.get()
+    } else {
+        while true {
+            args.push(parse_quoted_str(mut c)?)
+            match c.get() {
+                .Some(']') => { break }
+                .Some(',') => {}
+                _ => { fail .Format { message: "invalid args list in derivation" } }
+            }
+        }
+    }
+
+    // 6. env
+    c.expect_char(',')?
+    let env = Vec.new<(str, str)>()
+    c.expect_char('[')?
+    if c.peek() == .Some(']') {
+        let _ = c.get()
+    } else {
+        let prev_env: Option<str> = .None
+        while true {
+            c.expect_char('(')?
+            let k = parse_quoted_str(mut c)?
+            c.expect_char(',')?
+            let v = parse_quoted_str(mut c)?
+            c.expect_char(')')?
+            check_monotonic(prev_env, k, "environment variable")?
+            prev_env = .Some(k.clone())
+            env.push((k, v))
+            match c.get() {
+                .Some(']') => { break }
+                .Some(',') => {}
+                _ => { fail .Format { message: "invalid env list in derivation" } }
+            }
+        }
+    }
+
+    c.expect_char(')')?
+    if c.pos != c.bytes.len() {
+        fail .Format { message: "unexpected trailing bytes in derivation" }
+    }
+
+    Derivation {
+        name: drv_name.clone(),
+        outputs: outputs,
+        input_drvs: input_drvs,
+        input_srcs: input_srcs,
+        platform: platform,
+        builder: builder,
+        args: args,
+        env: env,
+    }
+}
+
+priv fn push_quoted_str(mut out: std.bytes.Bytes, s: str) {
+    out.push_byte('"')
+    let bytes = std.bytes.of_str(s)
+    let bv = bytes.view_of()
+    for i in 0..bv.len() {
+        let b = bv[i]
+        if b == '"' {
+            out.push_str("\\\"")
+        } else if b == '\n' {
+            out.push_str("\\n")
+        } else if b == '\r' {
+            out.push_str("\\r")
+        } else if b == '\t' {
+            out.push_str("\\t")
+        } else if b == '\\' {
+            out.push_str("\\\\")
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.push_byte('"')
+}
+
+priv fn push_unquoted_str(mut out: std.bytes.Bytes, s: str) {
+    out.push_byte('"')
+    out.push_str(s)
+    out.push_byte('"')
+}
+
+/// Serializes a `Derivation` into canonical `Derive(...)` ATerm text
+/// (ports `derivation::unparse`).
+pub fn Derivation.unparse(
+    drv: Derivation,
+    store: nix_store.store_dir_config.StoreDirConfig,
+) -> str fails { DerivationError } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("Derive([")
+    for i in 0..drv.outputs.len() {
+        if i > 0u64 {
+            out.push_byte(',')
+        }
+        let no = drv.outputs[i]
+        out.push_byte('(')
+        push_unquoted_str(mut out, no.name)
+        out.push_byte(',')
+        match no.output {
+            .InputAddressed { path } => {
+                push_unquoted_str(mut out, store.print_store_path(path))
+                out.push_str(",\"\",\"\"")
+            }
+            .CAFixed { ca } => {
+                let sp = no.output.store_path(store, drv.name, no.name)?
+                let .Some(p) = sp else {
+                    fail .Format { message: "missing CAFixed output path" }
+                }
+                push_unquoted_str(mut out, store.print_store_path(p))
+                out.push_byte(',')
+                push_quoted_str(mut out, ca.print_method_algo())
+                out.push_byte(',')
+                push_quoted_str(mut out, ca.hash.to_str(.Base16, false))
+            }
+            .CAFloating { method, hash_algo } => {
+                out.push_str("\"\",")
+                push_quoted_str(mut out, "${method.render_prefix()}${nix_util.hash.print_hash_algo(hash_algo)}")
+                out.push_str(",\"\"")
+            }
+            .Deferred => {
+                out.push_str("\"\",\"\",\"\"")
+            }
+            .Impure { method, hash_algo } => {
+                out.push_str("\"\",")
+                push_quoted_str(mut out, "${method.render_prefix()}${nix_util.hash.print_hash_algo(hash_algo)}")
+                out.push_str(",\"impure\"")
+            }
+        }
+        out.push_byte(')')
+    }
+    out.push_str("],[")
+    for i in 0..drv.input_drvs.len() {
+        if i > 0u64 {
+            out.push_byte(',')
+        }
+        let id = drv.input_drvs[i]
+        out.push_byte('(')
+        push_unquoted_str(mut out, store.print_store_path(id.path))
+        out.push_str(",[")
+        for j in 0..id.outputs.len() {
+            if j > 0u64 {
+                out.push_byte(',')
+            }
+            push_unquoted_str(mut out, id.outputs[j])
+        }
+        out.push_str("])")
+    }
+    out.push_str("],[")
+    for i in 0..drv.input_srcs.len() {
+        if i > 0u64 {
+            out.push_byte(',')
+        }
+        push_unquoted_str(mut out, store.print_store_path(drv.input_srcs[i]))
+    }
+    out.push_str("],")
+    push_unquoted_str(mut out, drv.platform)
+    out.push_byte(',')
+    push_quoted_str(mut out, drv.builder)
+    out.push_str(",[")
+    for i in 0..drv.args.len() {
+        if i > 0u64 {
+            out.push_byte(',')
+        }
+        push_quoted_str(mut out, drv.args[i])
+    }
+    out.push_str("],[")
+    for i in 0..drv.env.len() {
+        if i > 0u64 {
+            out.push_byte(',')
+        }
+        let (k, v) = drv.env[i]
+        out.push_byte('(')
+        push_quoted_str(mut out, k)
+        out.push_byte(',')
+        push_quoted_str(mut out, v)
+        out.push_byte(')')
+    }
+    out.push_str("])")
+    out.into_str_lossy()
+}
+
+/// Computes the `.drv` store path from a parsed derivation (ports `computeStorePath`).
+pub fn compute_store_path(
+    store: nix_store.store_dir_config.StoreDirConfig,
+    drv: Derivation,
+) -> nix_store.store_path.StorePath fails { DerivationError } {
+    let refs = Vec.new<nix_store.store_path.StorePath>()
+    for i in 0..drv.input_drvs.len() {
+        refs.push(drv.input_drvs[i].path.clone())
+    }
+    for j in 0..drv.input_srcs.len() {
+        refs.push(drv.input_srcs[j].clone())
+    }
+    // Sort and deduplicate references to match std::set<StorePath>.
+    let sorted = std.BTreeMap.new<str, nix_store.store_path.StorePath>()
+    for k in 0..refs.len() {
+        let _ = sorted.insert(refs[k].base_name.clone(), refs[k].clone())
+    }
+    let entries = sorted.entries_cloned()
+    let unique_refs = Vec.with_capacity<nix_store.store_path.StorePath>(entries.len())
+    for m in 0..entries.len() {
+        unique_refs.push(entries[m].1.clone())
+    }
+    let text = drv.unparse(store)?
+    let h = nix_util.hash.hash_str(.SHA256, text)
+    let ca = nix_store.content_address.ContentAddressWithReferences.Text {
+        hash: h,
+        references: unique_refs,
+    }
+    store.make_fixed_output_path_from_ca("${drv.name}.drv", ca) catch {
+        err => { fail .StoreDir { err: err } }
+    }
+}

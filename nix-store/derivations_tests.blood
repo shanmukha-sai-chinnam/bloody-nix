@@ -1,0 +1,64 @@
+namespace nix_store.derivations
+
+// Tests for `nix_store.derivations` (verified byte-for-byte against `nix 2.35.6`).
+
+test "Derivation parses, unparses, and hashes real nix 2.35.6 .drv identically" {
+    let store = nix_store.store_dir_config.default_config()
+    let aterm = "Derive([(\"out\",\"/nix/store/hl92rk1zbw4h1rba0b3c3dlxl76n47na-bloody-test\",\"\",\"\")],[],[],\"x86_64-linux\",\"/bin/sh\",[\"-c\",\"echo hi > $$out\"],[(\"builder\",\"/bin/sh\"),(\"name\",\"bloody-test\"),(\"out\",\"/nix/store/hl92rk1zbw4h1rba0b3c3dlxl76n47na-bloody-test\"),(\"system\",\"x86_64-linux\")])"
+    let drv = parse(store, aterm, "bloody-test")?
+    assert drv.platform == "x86_64-linux"
+    assert drv.builder == "/bin/sh"
+    assert !drv.is_builtin()
+    assert drv.args.len() == 2u64
+    assert drv.env.len() == 4u64
+    assert drv.unparse(store)? == aterm
+
+    let drv_path = compute_store_path(store, drv)?
+    assert store.print_store_path(drv_path) == "/nix/store/4cc4b40kmlcb550hrw60ccwsq1n6fmgy-bloody-test.drv"
+}
+
+test "Derivation rejects trailing bytes, unsorted env, and invalid escapes" {
+    let store = nix_store.store_dir_config.default_config()
+    let good = "Derive([(\"out\",\"\",\"\",\"\")],[],[],\"x86_64-linux\",\"builtin:fetchurl\",[],[(\"a\",\"1\"),(\"b\",\"2\")])"
+    let drv = parse(store, good, "d")?
+    assert drv.is_builtin()
+    assert drv.unparse(store)? == good
+
+    // Trailing garbage rejected.
+    let trailing = try {
+        let _ = parse(store, "${good}junk", "d")?
+        false
+    } catch {
+        DerivationError.Format { .. } => true
+        DerivationError.StoreDir { .. } => false
+        DerivationError.ContentAddress { .. } => false
+        DerivationError.BadHash { .. } => false
+    }
+    assert trailing
+
+    // Unsorted env rejected.
+    let unsorted = "Derive([],[],[],\"x86_64-linux\",\"/bin/sh\",[],[(\"b\",\"2\"),(\"a\",\"1\")])"
+    let unsorted_err = try {
+        let _ = parse(store, unsorted, "d")?
+        false
+    } catch {
+        DerivationError.Format { .. } => true
+        DerivationError.StoreDir { .. } => false
+        DerivationError.ContentAddress { .. } => false
+        DerivationError.BadHash { .. } => false
+    }
+    assert unsorted_err
+
+    // Bad escape rejected.
+    let bad_esc = "Derive([],[],[],\"x86_64-linux\",\"/bin/\\q\",[],[])"
+    let esc_err = try {
+        let _ = parse(store, bad_esc, "d")?
+        false
+    } catch {
+        DerivationError.Format { .. } => true
+        DerivationError.StoreDir { .. } => false
+        DerivationError.ContentAddress { .. } => false
+        DerivationError.BadHash { .. } => false
+    }
+    assert esc_err
+}
