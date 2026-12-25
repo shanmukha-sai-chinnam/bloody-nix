@@ -35,6 +35,7 @@ bloody-nix/
 │   ├── content_address.blood
 │   ├── derivations.blood
 │   ├── nar_info.blood
+│   ├── outputs_spec.blood
 │   ├── path_info.blood
 │   ├── store_dir_config.blood
 │   ├── store_path.blood
@@ -225,6 +226,7 @@ bloody-nix/
 | `nix_store.path_info` | JSON V1-V3 codecs | Zero-FFI `ValidPathInfo`, `fingerprint`, Ed25519 `sign`/`check_signatures` (reusing `nix_util.crypto`), `is_content_addressed` |
 | `nix_store.nar_info` | JSON V1/V2 codecs | Full `.narinfo` parser/serializer with line-numbered errors, `bzip2` default, `unknown-deriver`, Ed25519 verification |
 | `nix_store.derivations` | `DrvWithVersion("xp-dyn-drv")`, masked inputs, JSON codecs | Traditional `Derive(...)` ATerm parser/serializer (all 5 output kinds, monotonic/escape/trailing checks, `.drv` store path hash); matches real `nix 2.35.6` `.drv` byte-for-byte |
+| `nix_store.outputs_spec` | nlohmann JSON serializers | `OutputsSpec` (`All`, sorted `Names`, `union_with`, `is_subset_of`) and `ExtendedOutputsSpec` (`^` caret parsing) |
 
 ## Toolchain Notes
 

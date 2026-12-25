@@ -1,0 +1,48 @@
+namespace nix_store.outputs_spec
+
+// Tests for `nix_store.outputs_spec`.
+
+test "OutputsSpec parse, union, subset, contains, and extended caret syntax" {
+    let all = parse("*")?
+    assert all.to_str() == "*"
+    assert all.contains("out")
+    assert all.contains("anything")
+
+    let a = parse("dev,out,dev")?
+    assert a.to_str() == "dev,out"
+    assert a.contains("dev")
+    assert a.contains("out")
+    assert !a.contains("lib")
+
+    let b = parse("out")?
+    assert b.is_subset_of(a)
+    assert !a.is_subset_of(b)
+    assert a.is_subset_of(all)
+    assert !all.is_subset_of(a)
+
+    let u = a.union_with(parse("lib,out")?)
+    assert u.to_str() == "dev,lib,out"
+    assert a.union_with(all) == .All
+
+    assert parse_opt("").is_none()
+    assert parse_opt("bad/name").is_none()
+
+    let (p1, e1) = parse_extended("/nix/store/foo")?
+    assert p1 == "/nix/store/foo" && e1 == .Default
+    assert e1.to_str() == ""
+
+    let (p2, e2) = parse_extended("/nix/store/foo^out,dev")?
+    assert p2 == "/nix/store/foo" && e2.to_str() == "^dev,out"
+
+    let (p3, e3) = parse_extended("foo^*")?
+    assert p3 == "foo" && e3.to_str() == "^*"
+
+    let bad_ext = try {
+        let _ = parse_extended("foo^")?
+        false
+    } catch {
+        OutputsSpecError.InvalidExtended { .. } => true
+        OutputsSpecError.BadName { .. } => false
+    }
+    assert bad_ext
+}

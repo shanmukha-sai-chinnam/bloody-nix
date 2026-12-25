@@ -1,0 +1,187 @@
+namespace nix_store.outputs_spec
+
+// Zero-FFI port of `src/libstore/outputs-spec.cc` (`182` lines) and
+// `src/libstore/include/nix/store/outputs-spec.hh`.
+//
+// Deferred: nlohmann JSON serializers.
+
+/// Errors raised when parsing output specifiers.
+@derive(Eq, Show)
+pub enum OutputsSpecError {
+    BadName { err: nix_store.store_path.StorePathError }
+    InvalidExtended { raw: str }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn OutputsSpecError.message(err: OutputsSpecError) -> str {
+    match err {
+        .BadName { err: e } => e.message()
+        .InvalidExtended { raw } => "invalid extended outputs specifier '${raw}'"
+    }
+}
+
+/// Specification of one or more derivation outputs (`"*"` or sorted unique names)
+/// (ports `nix::OutputsSpec`).
+@derive(Eq, Show)
+pub enum OutputsSpec {
+    All
+    Names { names: Vec<str> }
+}
+
+priv fn sort_dedup(items: Vec<str>) -> Vec<str> {
+    let m = std.BTreeMap.new<str, bool>()
+    for i in 0..items.len() {
+        let _ = m.insert(items[i].clone(), true)
+    }
+    let entries = m.entries_cloned()
+    let out = Vec.with_capacity<str>(entries.len())
+    for j in 0..entries.len() {
+        out.push(entries[j].0.clone())
+    }
+    out
+}
+
+/// Parses `"*"` or comma-separated valid output names (ports `OutputsSpec::parse`).
+pub fn parse(raw: str) -> OutputsSpec fails { OutputsSpecError } {
+    if raw == "*" {
+        return .All
+    }
+    let bytes = std.bytes.of_str(raw)
+    let bv = bytes.view_of()
+    let parts = Vec.new<str>()
+    let start: u64 = 0u64
+    for i in 0..=bv.len() {
+        if i == bv.len() || bv[i] == ',' {
+            let seg = raw[start..i].clone()
+            nix_store.store_path.check_name(seg) catch {
+                err => { fail .BadName { err: err } }
+            }
+            parts.push(seg)
+            start = i + 1u64
+        }
+    }
+    .Names { names: sort_dedup(parts) }
+}
+
+/// Parses an output specifier returning `.None` on invalid names (ports `parseOpt`).
+pub fn parse_opt(raw: str) -> Option<OutputsSpec> {
+    let res: Result<OutputsSpec, OutputsSpecError> = try {
+        .Ok(parse(raw)?)
+    } catch {
+        err => .Err(err)
+    }
+    match res {
+        .Ok(v) => .Some(v)
+        .Err(_) => .None
+    }
+}
+
+/// Returns `true` when `output_name` is included in `spec` (ports `contains`).
+pub fn OutputsSpec.contains(spec: OutputsSpec, output_name: str) -> bool {
+    match spec {
+        .All => true
+        .Names { names } => {
+            for i in 0..names.len() {
+                if names[i] == output_name {
+                    return true
+                }
+            }
+            false
+        }
+    }
+}
+
+/// Formats `spec` as `"*"` or comma-separated names (ports `to_string`).
+pub fn OutputsSpec.to_str(spec: OutputsSpec) -> str {
+    match spec {
+        .All => "*"
+        .Names { names } => {
+            let out = std.bytes.Bytes.new()
+            for i in 0..names.len() {
+                if i > 0u64 {
+                    out.push_byte(',')
+                }
+                out.push_str(names[i])
+            }
+            out.into_str_lossy()
+        }
+    }
+}
+
+/// Computes the union of two output specs (ports `union_`).
+pub fn OutputsSpec.union_with(a: OutputsSpec, b: OutputsSpec) -> OutputsSpec {
+    match a {
+        .All => .All
+        .Names { names: an } => {
+            match b {
+                .All => .All
+                .Names { names: bn } => {
+                    let combined = Vec.with_capacity<str>(an.len() + bn.len())
+                    for i in 0..an.len() {
+                        combined.push(an[i].clone())
+                    }
+                    for j in 0..bn.len() {
+                        combined.push(bn[j].clone())
+                    }
+                    .Names { names: sort_dedup(combined) }
+                }
+            }
+        }
+    }
+}
+
+/// Returns `true` when `a` is a subset of `b` (ports `isSubsetOf`).
+pub fn OutputsSpec.is_subset_of(a: OutputsSpec, b: OutputsSpec) -> bool {
+    match b {
+        .All => true
+        .Names { .. } => {
+            match a {
+                .All => false
+                .Names { names: an } => {
+                    for i in 0..an.len() {
+                        if !b.contains(an[i]) {
+                            return false
+                        }
+                    }
+                    true
+                }
+            }
+        }
+    }
+}
+
+/// Optional `^<outputs-spec>` suffix (ports `nix::ExtendedOutputsSpec`).
+@derive(Eq, Show)
+pub enum ExtendedOutputsSpec {
+    Default
+    Explicit { spec: OutputsSpec }
+}
+
+/// Formats `ext` as `""` or `"^<spec>"` (ports `ExtendedOutputsSpec::to_string`).
+pub fn ExtendedOutputsSpec.to_str(ext: ExtendedOutputsSpec) -> str {
+    match ext {
+        .Default => ""
+        .Explicit { spec } => "^${spec.to_str()}"
+    }
+}
+
+/// Splits a string on its rightmost `^` into `(prefix, ExtendedOutputsSpec)`
+/// (ports `ExtendedOutputsSpec::parse`).
+pub fn parse_extended(raw: str) -> (str, ExtendedOutputsSpec) fails { OutputsSpecError } {
+    let bytes = std.bytes.of_str(raw)
+    let bv = bytes.view_of()
+    let caret: Option<u64> = .None
+    for i in 0..bv.len() {
+        if bv[i] == '^' {
+            caret = .Some(i)
+        }
+    }
+    let .Some(pos) = caret else {
+        return (raw.clone(), .Default)
+    }
+    let spec_raw = raw[(pos + 1u64)..bv.len()].clone()
+    let .Some(spec) = parse_opt(spec_raw) else {
+        fail .InvalidExtended { raw: raw.clone() }
+    }
+    (raw[0..pos].clone(), .Explicit { spec: spec })
+}
