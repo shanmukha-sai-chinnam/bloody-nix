@@ -1,0 +1,62 @@
+namespace nix_store.build_result
+
+// Tests for `nix_store.build_result`.
+
+test "ExitStatusFlags computes exact Nix exit codes 1, 100, 101, 102, 104, and combined masks" {
+    let f0 = empty_exit_flags()
+    assert f0.failing_exit_status() == 1u32
+
+    let f_perm = empty_exit_flags()
+    f_perm.update_from_status(.PermanentFailure)
+    assert f_perm.failing_exit_status() == 100u32
+
+    let f_rej = empty_exit_flags()
+    f_rej.update_from_status(.InputRejected)
+    assert f_rej.failing_exit_status() == 100u32
+
+    let f_to = empty_exit_flags()
+    f_to.update_from_status(.TimedOut)
+    assert f_to.failing_exit_status() == 101u32
+
+    let f_hm = empty_exit_flags()
+    f_hm.update_from_status(.HashMismatch)
+    assert f_hm.failing_exit_status() == 102u32
+
+    let f_nd = empty_exit_flags()
+    f_nd.update_from_status(.NotDeterministic)
+    assert f_nd.failing_exit_status() == 104u32
+
+    // Combined: TimedOut + HashMismatch + NotDeterministic = 96 | 4 | 1 | 2 | 8 = 111
+    f_to.update_from_status(.HashMismatch)
+    f_to.update_from_status(.NotDeterministic)
+    assert f_to.failing_exit_status() == 111u32
+}
+
+test "SuccessStatus and FailureStatus round-trip and reject unknown values" {
+    assert parse_success_status(SuccessStatus.Built.to_str())? == .Built
+    assert parse_success_status(SuccessStatus.Substituted.to_str())? == .Substituted
+    assert parse_success_status(SuccessStatus.AlreadyValid.to_str())? == .AlreadyValid
+    assert parse_success_status(SuccessStatus.ResolvesToAlreadyValid.to_str())? == .ResolvesToAlreadyValid
+
+    let bad_s = try {
+        let _ = parse_success_status("Nope")?
+        false
+    } catch {
+        BuildResultError.UnknownSuccessStatus { raw } => raw == "Nope"
+        BuildResultError.UnknownFailureStatus { .. } => false
+    }
+    assert bad_s
+
+    assert parse_failure_status(FailureStatus.PermanentFailure.to_str())? == .PermanentFailure
+    assert parse_failure_status(FailureStatus.HashMismatch.to_str())? == .HashMismatch
+    assert parse_failure_status(FailureStatus.LogLimitExceeded.to_str())? == .LogLimitExceeded
+
+    let bad_f = try {
+        let _ = parse_failure_status("Bad")?
+        false
+    } catch {
+        BuildResultError.UnknownFailureStatus { raw } => raw == "Bad"
+        BuildResultError.UnknownSuccessStatus { .. } => false
+    }
+    assert bad_f
+}

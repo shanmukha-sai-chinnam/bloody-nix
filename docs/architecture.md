@@ -32,6 +32,7 @@ bloody-nix/
 │   └── main.blood
 ├── nix-store/
 │   ├── package.blood
+│   ├── build_result.blood
 │   ├── content_address.blood
 │   ├── derivations.blood
 │   ├── downstream_placeholder.blood
@@ -233,6 +234,7 @@ bloody-nix/
 | `nix_store.store_reference` | Unbracketed IPv6 ZoneID shim, JSON serializers | `Auto`/`Daemon`/`Local`/`Specified` URI + query parsing reusing `nix_util.url` |
 | `nix_store.downstream_placeholder` | `DrvRef` JSON serializers | `DownstreamPlaceholder` (`unknown_ca_output`, `unknown_derivation`, `render`) |
 | `nix_store.realisation` | JSON `fingerprint`/`sign`/`checkSignatures` | `DrvOutput` (`parse`, `render`, `to_str`), `Realisation`, `RealisedPath` |
+| `nix_store.build_result` | nlohmann JSON serializers | `SuccessStatus`, `FailureStatus`, `ExitStatusFlags` exact bitmask (`1`/`100`/`101`/`102`/`104`), `BuildResult` |
 
 ## Toolchain Notes
 

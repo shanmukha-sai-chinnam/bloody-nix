@@ -1,0 +1,189 @@
+namespace nix_store.build_result
+
+// Zero-FFI port of `src/libstore/build-result.cc` (`241` lines) and
+// `src/libstore/include/nix/store/build-result.hh`.
+//
+// Deferred: nlohmann JSON serializers.
+
+/// Errors raised when parsing build status strings.
+@derive(Eq, Show)
+pub enum BuildResultError {
+    UnknownSuccessStatus { raw: str }
+    UnknownFailureStatus { raw: str }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn BuildResultError.message(err: BuildResultError) -> str {
+    match err {
+        .UnknownSuccessStatus { raw } => "unknown build result success status '${raw}'"
+        .UnknownFailureStatus { raw } => "unknown build result failure status '${raw}'"
+    }
+}
+
+/// Status variants for a succeeded build (ports `BuildResult::Success::Status`).
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum SuccessStatus {
+    Built
+    Substituted
+    AlreadyValid
+    ResolvesToAlreadyValid
+}
+
+/// Formats a `SuccessStatus` to its canonical string name.
+pub fn SuccessStatus.to_str(s: SuccessStatus) -> str {
+    match s {
+        .Built => "Built"
+        .Substituted => "Substituted"
+        .AlreadyValid => "AlreadyValid"
+        .ResolvesToAlreadyValid => "ResolvesToAlreadyValid"
+    }
+}
+
+/// Parses a `SuccessStatus` string name.
+pub fn parse_success_status(raw: str) -> SuccessStatus fails { BuildResultError } {
+    if raw == "Built" { return .Built }
+    if raw == "Substituted" { return .Substituted }
+    if raw == "AlreadyValid" { return .AlreadyValid }
+    if raw == "ResolvesToAlreadyValid" { return .ResolvesToAlreadyValid }
+    fail .UnknownSuccessStatus { raw: raw.clone() }
+}
+
+/// Status variants for a failed build (ports `BuildResult::Failure::Status`).
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum FailureStatus {
+    PermanentFailure
+    InputRejected
+    OutputRejected
+    TransientFailure
+    CachedFailure
+    TimedOut
+    MiscFailure
+    DependencyFailed
+    LogLimitExceeded
+    NotDeterministic
+    NoSubstituters
+    HashMismatch
+}
+
+/// Formats a `FailureStatus` to its canonical string name.
+pub fn FailureStatus.to_str(s: FailureStatus) -> str {
+    match s {
+        .PermanentFailure => "PermanentFailure"
+        .InputRejected => "InputRejected"
+        .OutputRejected => "OutputRejected"
+        .TransientFailure => "TransientFailure"
+        .CachedFailure => "CachedFailure"
+        .TimedOut => "TimedOut"
+        .MiscFailure => "MiscFailure"
+        .DependencyFailed => "DependencyFailed"
+        .LogLimitExceeded => "LogLimitExceeded"
+        .NotDeterministic => "NotDeterministic"
+        .NoSubstituters => "NoSubstituters"
+        .HashMismatch => "HashMismatch"
+    }
+}
+
+/// Parses a `FailureStatus` string name.
+pub fn parse_failure_status(raw: str) -> FailureStatus fails { BuildResultError } {
+    if raw == "PermanentFailure" { return .PermanentFailure }
+    if raw == "InputRejected" { return .InputRejected }
+    if raw == "OutputRejected" { return .OutputRejected }
+    if raw == "TransientFailure" { return .TransientFailure }
+    if raw == "CachedFailure" { return .CachedFailure }
+    if raw == "TimedOut" { return .TimedOut }
+    if raw == "MiscFailure" { return .MiscFailure }
+    if raw == "DependencyFailed" { return .DependencyFailed }
+    if raw == "LogLimitExceeded" { return .LogLimitExceeded }
+    if raw == "NotDeterministic" { return .NotDeterministic }
+    if raw == "NoSubstituters" { return .NoSubstituters }
+    if raw == "HashMismatch" { return .HashMismatch }
+    fail .UnknownFailureStatus { raw: raw.clone() }
+}
+
+/// Accumulates build failure flags to compute Nix's special exit codes
+/// (100 = build failure, 101 = timeout, 102 = hash mismatch, 104 = non-deterministic)
+/// (ports `nix::ExitStatusFlags`).
+@derive(Copy, Eq, Show)
+pub struct ExitStatusFlags {
+    pub permanent_failure: bool
+    pub timed_out: bool
+    pub hash_mismatch: bool
+    pub check_mismatch: bool
+}
+
+/// Returns empty `ExitStatusFlags`.
+pub fn empty_exit_flags() -> ExitStatusFlags {
+    ExitStatusFlags {
+        permanent_failure: false,
+        timed_out: false,
+        hash_mismatch: false,
+        check_mismatch: false,
+    }
+}
+
+/// Updates `flags` from a failure status (ports `ExitStatusFlags::updateFromStatus`).
+pub fn ExitStatusFlags.update_from_status(mut flags: ExitStatusFlags, status: FailureStatus) {
+    match status {
+        .TimedOut => { flags.timed_out = true }
+        .HashMismatch => { flags.hash_mismatch = true }
+        .NotDeterministic => { flags.check_mismatch = true }
+        .PermanentFailure => { flags.permanent_failure = true }
+        .InputRejected => { flags.permanent_failure = true }
+        _ => {}
+    }
+}
+
+/// Computes Nix's failing exit code bitmask (`1` when no special flag is set)
+/// (ports `ExitStatusFlags::failingExitStatus`).
+pub fn ExitStatusFlags.failing_exit_status(flags: ExitStatusFlags) -> u32 {
+    let build_failure = flags.permanent_failure || flags.timed_out || flags.hash_mismatch
+    let special = flags.check_mismatch || build_failure
+    let mask: u32 = 0u32
+    if special {
+        mask = mask | 0b1100000u32
+        if build_failure {
+            mask = mask | 0b0100u32
+            if flags.timed_out {
+                mask = mask | 0b0001u32
+            }
+            if flags.hash_mismatch {
+                mask = mask | 0b0010u32
+            }
+        }
+        if flags.check_mismatch {
+            mask = mask | 0b1000u32
+        }
+    }
+    if mask != 0u32 { mask } else { 1u32 }
+}
+
+/// Timing metadata shared by successful and failed builds.
+@derive(Copy, Eq, Show)
+pub struct BuildTimings {
+    pub times_built: u64
+    pub start_time: u64
+    pub stop_time: u64
+    pub cpu_user_usec: Option<u64>
+    pub cpu_system_usec: Option<u64>
+}
+
+/// Variant payload for a `BuildResult`.
+@derive(Eq, Show)
+pub enum BuildOutcome {
+    Success {
+        status: SuccessStatus
+        built_outputs: Vec<(nix_store.realisation.DrvOutput, nix_store.realisation.Realisation)>
+    }
+    Failure {
+        status: FailureStatus
+        error_msg: str
+        is_non_deterministic: bool
+    }
+}
+
+/// Result of attempting to realise a derivation (ports `nix::BuildResult`).
+@derive(Eq, Show)
+pub struct BuildResult {
+    pub timings: BuildTimings
+    pub outcome: BuildOutcome
+}
