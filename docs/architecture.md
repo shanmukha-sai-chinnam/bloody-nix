@@ -33,6 +33,7 @@ bloody-nix/
 ├── nix-expr/
 │   ├── package.blood
 │   ├── search_path.blood
+│   ├── symbol_table.blood
 │   └── *_tests.blood
 ├── nix-store/
 │   ├── package.blood
@@ -244,6 +245,7 @@ bloody-nix/
 | `nix_store.path_references` | Streaming `TeeSink` OS overload | Zero-FFI `scan_bytes`, `scan_nar` (reusing `nix_util.nar.dump_node_archive`), `scan_deep` |
 | `nix_store.path_with_outputs` | `followLinksToStorePathWithOutputs` | Zero-FFI `StorePathWithOutputs` (`!` split, sorted dedup outputs, round-trip) |
 | `nix_expr.search_path` | — | Zero-FFI `LookupPath` / `Prefix` (`NIX_PATH` parsing + `/` boundary matching) |
+| `nix_expr.symbol_table` | `BumpMemoryResource` + `concurrent_flat_set` | Single-threaded interning `SymbolTable` with 1-based `Symbol` + `NO_SYMBOL` sentinel |
 
 ## Toolchain Notes
 

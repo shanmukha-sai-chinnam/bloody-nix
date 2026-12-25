@@ -1,0 +1,84 @@
+namespace nix_expr.symbol_table
+
+// Zero-FFI port of `src/libexpr/include/nix/expr/symbol-table.hh` (`375` lines).
+//
+// Adapts Nix's `BumpMemoryResource` + `ChunkedVector` + `concurrent_flat_set`
+// into a single-threaded interning table (`Symbol { id: u32 }`, 0 = empty sentinel).
+
+/// Interned string handle (`0` is the invalid/empty sentinel, matching `nix::Symbol`).
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Symbol {
+    pub id: u32
+}
+
+/// Sentinel invalid symbol.
+pub const NO_SYMBOL: Symbol = Symbol { id: 0u32 }
+
+/// Returns `true` when `s` refers to an interned symbol (`id > 0`).
+pub fn Symbol.is_valid(s: Symbol) -> bool {
+    s.id > 0u32
+}
+
+/// Errors raised by `SymbolTable`.
+@derive(Copy, Eq, Show)
+pub enum SymbolError {
+    TableFull
+    InvalidSymbol { id: u32 }
+}
+
+/// Single-threaded interning symbol table (ports `nix::SymbolTable`).
+pub struct SymbolTable {
+    pub strings: Vec<str>
+    pub index: Map<str, u32>
+    pub total_bytes: u64
+}
+
+/// Creates an empty `SymbolTable`.
+pub fn new() -> SymbolTable {
+    SymbolTable {
+        strings: Vec.new<str>(),
+        index: Map.new<str, u32>(),
+        total_bytes: 0u64,
+    }
+}
+
+/// Interns `s` and returns its unique 1-based `Symbol` (ports `SymbolTable::create`).
+pub fn SymbolTable.create(mut t: SymbolTable, s: str) -> Symbol fails { SymbolError } {
+    if t.index.get_cloned(s) is .Some(existing) {
+        return Symbol { id: existing }
+    }
+    if t.strings.len() >= u32.MAX.to_u64() {
+        fail .TableFull
+    }
+    let id = (t.strings.len() + 1u64).to_u32()
+    t.strings.push(s.clone())
+    let _ = t.index.insert(s.clone(), id)
+    t.total_bytes += s.len()
+    Symbol { id: id }
+}
+
+/// Looks up the string for `sym` (ports `SymbolTable::operator[]`).
+pub fn SymbolTable.get(t: SymbolTable, sym: Symbol) -> str fails { SymbolError } {
+    if sym.id == 0u32 {
+        fail .InvalidSymbol { id: 0u32 }
+    }
+    let idx = (sym.id - 1u32).to_u64()
+    if idx >= t.strings.len() {
+        fail .InvalidSymbol { id: sym.id }
+    }
+    t.strings[idx].clone()
+}
+
+/// Resolves a slice of symbols to their strings (ports `SymbolTable::resolve`).
+pub fn SymbolTable.resolve(t: SymbolTable, syms: Vec<Symbol>) -> Vec<str> fails { SymbolError } {
+    let out = Vec.with_capacity<str>(syms.len())
+    for i in 0..syms.len() {
+        out.push(t.get(syms[i])?)
+    }
+    out
+}
+
+/// Returns the number of interned symbols.
+pub fn SymbolTable.len(t: SymbolTable) -> u64 {
+    t.strings.len()
+}

@@ -1,0 +1,41 @@
+namespace nix_expr.symbol_table
+
+// Tests for `nix_expr.symbol_table`.
+
+test "SymbolTable interns unique strings, deduplicates, resolves, and rejects invalid IDs" {
+    let t = new()
+    assert t.len() == 0u64
+    assert !NO_SYMBOL.is_valid()
+
+    let a1 = t.create("nixpkgs")?
+    let b = t.create("lib")?
+    let a2 = t.create("nixpkgs")?
+    assert a1.is_valid()
+    assert a1 == a2
+    assert a1 != b
+    assert t.len() == 2u64
+    assert t.total_bytes == 10u64
+
+    let resolved = t.resolve([b, a1])?
+    assert resolved.len() == 2u64
+    assert resolved[0] == "lib"
+    assert resolved[1] == "nixpkgs"
+
+    let bad0 = try {
+        let _ = t.get(NO_SYMBOL)?
+        false
+    } catch {
+        SymbolError.InvalidSymbol { id } => id == 0u32
+        SymbolError.TableFull => false
+    }
+    assert bad0
+
+    let bad_oob = try {
+        let _ = t.get(Symbol { id: 99u32 })?
+        false
+    } catch {
+        SymbolError.InvalidSymbol { id } => id == 99u32
+        SymbolError.TableFull => false
+    }
+    assert bad_oob
+}
