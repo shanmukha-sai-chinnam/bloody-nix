@@ -14,10 +14,12 @@ Incremental port of [Nix](https://github.com/NixOS/nix) (C++) to [Blood](https:/
 Always run:
 
 ```sh
-./scripts/check.sh
+./scripts/check.sh          # full gate (check, lint, VM/native, CLIs, test_suite, scripts/docs/stats, audit)
+./scripts/check.sh --fast   # rapid dev loop (~2s warm): check, lint, VM release tests
+./scripts/check.sh --sanitizers  # also run --guard, --ubsan, --asan
 ```
 
-It runs `blood check`, `blood lint`, `BLOOD_TEST_VM=1 blood test --release` (VM lane for pure tests, native for host tests), `blood test --engine native --release`, CLI smoke tests, `./scripts/test_suite.sh` (golden, negative-span, and differential tests vs `nix 2.35.6`), and doc/asset validation.
+Keep doc counts synced automatically with `python3 ./scripts/sync_stats.py --write` (enforced by `--check` in CI).
 
 > On NixOS-WSL (`ld.bfd` binutils `2.46` + `clang 21`), bare `blood test` (`--engine native --dev`) fails linking with a `__blood_heap_allocs` TLS mismatch. Use `./scripts/check.sh` or `--release`. A `.agents/hooks.json` `PreToolUse` hook enforces this.
 
@@ -39,7 +41,8 @@ It runs `blood check`, `blood lint`, `BLOOD_TEST_VM=1 blood test --release` (VM 
 
 ## Scripts (`scripts/`)
 
-- `./scripts/check.sh [--sanitizers]` — full gate (check, lint, VM/native/sanitizers, CLI smoke, `test_suite.sh`, docs)
+- `./scripts/check.sh [--fast] [--sanitizers] [--skip-cli] [--filter PAT]` — timed gate (`--fast` ~2s warm; full runs check, lint, VM/native/sanitizers, CLI smoke, `test_suite.sh`, `bash -n`, `py_compile`, `sync_stats.py --check`, docs, audit)
+- `./scripts/sync_stats.py [--check | --write]` — validates or updates module/test counts across `README.md`, `SECURITY.md`, `docs/index.html`, `docs/roadmap.md`, and `tests/README.md`
 - `./scripts/test_suite.sh [--fuzz]` — golden, negative-span, store, `lib/*.nix`, `tests/integration/run.sh`, `scripts/diff_fuzz.py`, VM fuzz lane
 - `./scripts/coverage_audit.sh` — crate/module/test/fixture counts, upstream `.cc` inventory, untested modules, smell scan
 - `./scripts/upgrade_blood.sh [--check | --apply]` — checks/installs latest `anomalyco/blood` release with SHA-256 verification

@@ -66,16 +66,19 @@ def main():
     head = sh("git rev-parse --short HEAD", root) or "unknown"
     dirty = "dirty" if sh("git status --porcelain", root) else "clean"
     util_m = sh("find crates/nix-util -maxdepth 1 -type f -name '*.blood' ! -name '*_tests.blood' ! -name 'lib.blood' ! -name 'package.blood' 2>/dev/null | wc -l", root) or "?"
+    util_os_m = sh("find crates/nix-util-os -maxdepth 1 -type f -name '*.blood' ! -name '*_tests.blood' ! -name 'lib.blood' ! -name 'package.blood' 2>/dev/null | wc -l", root) or "?"
     store_m = sh("find crates/nix-store -maxdepth 1 -type f -name '*.blood' ! -name '*_tests.blood' ! -name 'lib.blood' ! -name 'package.blood' 2>/dev/null | wc -l", root) or "?"
+    store_os_m = sh("find crates/nix-store-os -maxdepth 1 -type f -name '*.blood' ! -name '*_tests.blood' ! -name 'lib.blood' ! -name 'package.blood' 2>/dev/null | wc -l", root) or "?"
     expr_m = sh("find crates/nix-expr -maxdepth 1 -type f -name '*.blood' ! -name '*_tests.blood' ! -name 'lib.blood' ! -name 'package.blood' 2>/dev/null | wc -l", root) or "?"
     tests = sh("grep -rn '^test \"' crates/*/*_tests.blood 2>/dev/null | wc -l", root) or "?"
     blood_ver = sh('PATH="$HOME/.blood/bin:$PATH" blood --version', root) or "blood not on PATH"
     update_note = check_latest_blood(blood_ver)
 
     msg = (
-        f"bloody-nix context: HEAD={head} ({dirty}), crates=(nix_util:{util_m}, nix_store:{store_m}, nix_expr:{expr_m}), "
+        f"bloody-nix context: HEAD={head} ({dirty}), "
+        f"crates=(nix_util:{util_m}, nix_util_os:{util_os_m}, nix_store:{store_m}, nix_store_os:{store_os_m}, nix_expr:{expr_m}), "
         f"{tests} tests, toolchain={blood_ver}.{update_note} "
-        "Verify with ./scripts/check.sh. Audit with ./scripts/coverage_audit.sh. "
+        "Fast loop: ./scripts/check.sh --fast. Full gate: ./scripts/check.sh --sanitizers. Sync docs: python3 ./scripts/sync_stats.py --write. "
         "Skills in .agents/skills/ (e2e-port-workflow, plan-and-search, port-nix-module, debug-blood, upgrade-blood, bloody-nix-audit, release-and-pages)."
     )
     sys.stdout.write(json.dumps({
