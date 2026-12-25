@@ -18,6 +18,8 @@ test "users resolves XDG defaults, NIX_* overrides, and tilde expansion" {
 
         assert expand_tilde("~")? == "/home/alice"
         assert expand_tilde("~/")? == "/home/alice"
+        assert expand_tilde("~//")? == "/home/alice"
+        assert expand_tilde("~//src/nix")? == "/home/alice/src/nix"
         assert expand_tilde("~/src/nix")? == "/home/alice/src/nix"
         assert expand_tilde("/abs/path")? == "/abs/path"
         assert expand_tilde("~bob/file")? == "~bob/file"

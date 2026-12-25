@@ -187,8 +187,8 @@ bloody-nix/
 | `library_versions` | Global singleton / static constructor registration | Explicit `LibraryVersionRegistry` backed by `std.BTreeMap<str, str>` (`emplace` first-registration-wins) |
 | `executable_path` | Windows `;`, `assert` on `/`, `lexically_normal()` | POSIX `:` only, fails `ContainsSlash`, predicate `is_executable`, returns `join_path(dir, exe)` |
 | `library_versions_init` | Registers C/C++ libs (`libblake3`, `libcrypto`, `libarchive`, `boost`, etc.) | Registers pure-Blood zero-FFI equivalents (`blood_blake3`, `blood_crypto`, `blood_gzip`, `blood_zstd`, `blood_tar`) |
-| `users` / `xdg-dirs` | `getpwuid_r` fallback, `getUserName`, `isRootUser`, `getEnvOs` empty-present | Zero-FFI `std.sys.Env` subset using `get_env_non_empty` (empty treated as unset); POSIX lookups deferred to `nix_util_os` |
-| `cgroup` | `getmntent` wrapper, `destroyCgroup` (`kill`/`rmdir`/sleep) | Pure parsers (`parse_cgroup2_mount`, `parse_cgroups`, `parse_cgroup_stats`, `parse_cpu_max`) + `get_cgroup_stats`; `destroyCgroup` deferred to `nix_util_os` |
+| `users` / `xdg-dirs` | `getpwuid_r` fallback, `getUserName`, `isRootUser`, `getEnvOs` empty-present, `path / "/foo"` escape | Zero-FFI `std.sys.Env` subset using `get_env_non_empty` (empty treated as unset); `expand_tilde` collapses extra `/` after `~/`; POSIX lookups deferred to `nix_util_os` |
+| `cgroup` | `getmntent` wrapper, `destroyCgroup` (`kill`/`rmdir`/sleep) | Pure parsers (`parse_cgroup2_mount`, `parse_cgroups`, `parse_cgroup_stats`, `parse_cpu_max`; strict `[0-9]+`, rejects leading `+`) + `get_cgroup_stats`; `destroyCgroup` deferred to `nix_util_os` |
 
 ## Toolchain Notes
 

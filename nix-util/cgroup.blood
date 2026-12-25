@@ -62,6 +62,13 @@ priv fn split_ascii_ws(s: str) -> Vec<str> {
     out
 }
 
+priv fn parse_ascii_digits(s: str) -> Option<u64> {
+    if s.is_empty() || s.starts_with("+") {
+        return .None
+    }
+    nix_util.util.string_to_u64(s)
+}
+
 /// Parses `/proc/self/cgroup` content (`<id>:<controllers>:<path>`), stripping
 /// leading `"name="` from controller keys (ports `nix::linux::getCgroups`).
 pub fn parse_cgroups(content: str, source: str) -> Map<str, str> fails { CgroupError } {
@@ -76,7 +83,7 @@ pub fn parse_cgroups(content: str, source: str) -> Map<str, str> fails { CgroupE
         let .Some((id_str, after_id)) = nix_util.split.split_prefix_to(line, ':') else {
             fail .InvalidLine { source: source.clone(), line: line.clone() }
         }
-        if nix_util.util.string_to_u64(id_str).is_none() {
+        if parse_ascii_digits(id_str).is_none() {
             fail .InvalidLine { source: source.clone(), line: line.clone() }
         }
         let .Some((raw_ctrl, path)) = nix_util.split.split_prefix_to(after_id, ':') else {
@@ -99,12 +106,12 @@ pub fn parse_cgroup_stats(content: str) -> CgroupStats {
         rest = next
         if nix_util.split.split_prefix(line, "user_usec ") is .Some(val) {
             let trimmed = nix_util.util.trim(val, " \t\r")
-            if nix_util.util.string_to_u64(trimmed) is .Some(n) {
+            if parse_ascii_digits(trimmed) is .Some(n) {
                 user = .Some(n)
             }
         } else if nix_util.split.split_prefix(line, "system_usec ") is .Some(val) {
             let trimmed = nix_util.util.trim(val, " \t\r")
-            if nix_util.util.string_to_u64(trimmed) is .Some(n) {
+            if parse_ascii_digits(trimmed) is .Some(n) {
                 system = .Some(n)
             }
         }
@@ -139,10 +146,10 @@ pub fn parse_cpu_max(content: str) -> Option<u64> {
     if fields.len() < 2 || fields[0] == "max" {
         return .None
     }
-    let .Some(quota) = nix_util.util.string_to_u64(fields[0]) else {
+    let .Some(quota) = parse_ascii_digits(fields[0]) else {
         return .None
     }
-    let .Some(period) = nix_util.util.string_to_u64(fields[1]) else {
+    let .Some(period) = parse_ascii_digits(fields[1]) else {
         return .None
     }
     if period == 0 || quota == 0 {

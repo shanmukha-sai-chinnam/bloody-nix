@@ -30,4 +30,19 @@ test "parse_cgroup2_mount, parse_cgroups, parse_cgroup_stats, and parse_cpu_max"
     assert parse_cpu_max("250000 100000\n") == .Some(3u64)
     assert parse_cpu_max("200000 100000\n") == .Some(2u64)
     assert parse_cpu_max("100 0\n").is_none()
+    assert parse_cpu_max("+200000 100000\n").is_none()
+
+    let plus_id = try {
+        let _ = parse_cgroups("+1:systemd:/user.slice\n", "test")?
+        false
+    } catch {
+        CgroupError.InvalidLine { .. } => true
+        CgroupError.Io { .. } => false
+        CgroupError.InvalidUtf8 => false
+    }
+    assert plus_id
+
+    let st_plus = parse_cgroup_stats("user_usec +10\nsystem_usec 20\n")
+    assert st_plus.cpu_user_usec.is_none()
+    assert st_plus.cpu_system_usec == .Some(20u64)
 }

@@ -9,6 +9,8 @@ namespace nix_util.users
 //
 // Differences:
 // - Uses `nix_util.environment_variables.get_env_non_empty` so empty `""` is treated as unset.
+// - `expand_tilde` collapses extra leading `/` after `~/` (`"~//foo"` -> `"$HOME/foo"`)
+//   instead of letting `std::filesystem::path::operator/` escape to `"/foo"`.
 
 /// Errors raised when resolving user or XDG directories.
 @derive(Eq, Show)
@@ -112,10 +114,17 @@ pub fn expand_tilde(path: str) -> str needs { std.sys.Env } fails { UsersError }
     }
     if path.starts_with("~/") {
         let rest = path[2..path.len()].clone()
-        if rest.is_empty() {
+        let start: u64 = 0
+        let rb = std.bytes.of_str(rest)
+        let rv = rb.view_of()
+        while start < rv.len() && rv[start] == '/' {
+            start += 1
+        }
+        let clean = rest[start..rest.len()].clone()
+        if clean.is_empty() {
             return get_home()?
         }
-        return nix_util.fs_nar.join_path(get_home()?, rest)
+        return nix_util.fs_nar.join_path(get_home()?, clean)
     }
     path.clone()
 }
