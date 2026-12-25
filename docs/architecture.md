@@ -66,6 +66,7 @@ bloody-nix/
     │   ├── build_result.blood
     │   ├── content_address.blood
     │   ├── derivations.blood
+    │   ├── derived_path_map.blood
     │   ├── downstream_placeholder.blood
     │   ├── names.blood
     │   ├── nar_info.blood

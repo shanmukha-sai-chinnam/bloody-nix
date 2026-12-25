@@ -1,0 +1,176 @@
+namespace nix_store.derived_path_map
+
+// Zero-FFI port of `src/libstore/derived-path-map.cc` (`137` lines) and
+// `src/libstore/include/nix/store/derived-path-map.hh`.
+//
+// Models `SingleDerivedPath` as a root `StorePath` plus an output chain
+// `[out_1, out_2, ...]` (empty chain = opaque path; non-empty = nested built
+// derivation outputs, requiring a `.drv` root matching `DerivationPath::require`).
+// Provides `DerivedPathMap` keyed by output-chain paths with `ensure_slot`,
+// `find_slot`, `remove_output`, and automatic empty-parent pruning.
+
+/// Errors raised when accessing a `DerivedPathMap`.
+@derive(Eq, Show)
+pub enum DerivedPathMapError {
+    NotDerivation { path: str }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn DerivedPathMapError.message(err: DerivedPathMapError) -> str {
+    match err {
+        .NotDerivation { path } => "store path '${path}' is not a valid derivation path"
+    }
+}
+
+/// Path addressing either a root `.drv` or a nested built output chain.
+@derive(Eq, Show)
+pub struct OutputChain {
+    pub root: nix_store.store_path.StorePath
+    pub outputs: Vec<str>
+}
+
+/// Returns a canonical string key for an `OutputChain` (`"<root>[!<out1>[!<out2>...]]"`).
+pub fn OutputChain.key(c: OutputChain) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str(c.root.to_str())
+    for i in 0..c.outputs.len() {
+        out.push_byte('!')
+        out.push_str(c.outputs[i])
+    }
+    out.into_str_lossy()
+}
+
+/// A slot storing a sorted unique set of output/tag strings (ports
+/// `DerivedPathMap<StringSet>::ChildNode` flattened cleanly via canonical keys).
+@derive(Eq, Show)
+pub struct StringSetSlot {
+    pub items: Vec<str>
+}
+
+/// Inserts `item` into `slot` keeping items sorted and unique.
+pub fn StringSetSlot.insert(mut slot: StringSetSlot, item: str) {
+    let seen = std.BTreeMap.new<str, bool>()
+    for i in 0..slot.items.len() {
+        let _ = seen.insert(slot.items[i].clone(), true)
+    }
+    let _ = seen.insert(item.clone(), true)
+    let entries = seen.entries_cloned()
+    let next = Vec.with_capacity<str>(entries.len())
+    for j in 0..entries.len() {
+        next.push(entries[j].0.clone())
+    }
+    slot.items = next
+}
+
+/// Removes `item` from `slot`. Returns `true` if `item` was present.
+pub fn StringSetSlot.remove(mut slot: StringSetSlot, item: str) -> bool {
+    let next = Vec.with_capacity<str>(slot.items.len())
+    let found = false
+    for i in 0..slot.items.len() {
+        if slot.items[i] == item {
+            found = true
+        } else {
+            next.push(slot.items[i].clone())
+        }
+    }
+    slot.items = next
+    found
+}
+
+/// Map from `OutputChain` to `StringSetSlot` (ports `DerivedPathMap<StringSet>`).
+pub struct DerivedPathMap {
+    pub slots: std.BTreeMap<str, StringSetSlot>
+}
+
+/// Creates an empty `DerivedPathMap`.
+pub fn new_map() -> DerivedPathMap {
+    DerivedPathMap { slots: std.BTreeMap.new<str, StringSetSlot>() }
+}
+
+priv fn require_drv(p: nix_store.store_path.StorePath) fails { DerivedPathMapError } {
+    if !p.is_derivation() {
+        fail .NotDerivation { path: p.to_str() }
+    }
+}
+
+/// Ensures every prefix slot along `chain` exists (ports `DerivedPathMap::ensureSlot`).
+pub fn DerivedPathMap.ensure_slot(mut m: DerivedPathMap, chain: OutputChain) fails { DerivedPathMapError } {
+    require_drv(chain.root)?
+    let cur = chain.root.to_str()
+    if !m.slots.contains(cur) {
+        let _ = m.slots.insert(cur.clone(), StringSetSlot { items: Vec.new<str>() })
+    }
+    for i in 0..chain.outputs.len() {
+        cur = "${cur}!${chain.outputs[i]}"
+        if !m.slots.contains(cur) {
+            let _ = m.slots.insert(cur.clone(), StringSetSlot { items: Vec.new<str>() })
+        }
+    }
+}
+
+/// Inserts `val` into the slot addressed by `chain`, creating missing prefix slots.
+pub fn DerivedPathMap.insert_value(mut m: DerivedPathMap, chain: OutputChain, val: str) fails { DerivedPathMapError } {
+    m.ensure_slot(chain)?
+    let k = chain.key()
+    let slot = match m.slots.get_cloned(k) {
+        .Some(s) => s
+        .None => StringSetSlot { items: Vec.new<str>() }
+    }
+    slot.insert(val)
+    let _ = m.slots.insert(k, slot)
+}
+
+/// Looks up the slot addressed by `chain` without mutating `m` (ports `findSlot`).
+pub fn DerivedPathMap.find_slot(m: DerivedPathMap, chain: OutputChain) -> Option<StringSetSlot> {
+    if !chain.root.is_derivation() {
+        return .None
+    }
+    m.slots.get_cloned(chain.key())
+}
+
+priv fn has_child_prefix(m: DerivedPathMap, key: str) -> bool {
+    let prefix = "${key}!"
+    let entries = m.slots.entries_cloned()
+    for i in 0..entries.len() {
+        if entries[i].0.starts_with(prefix) {
+            return true
+        }
+    }
+    false
+}
+
+/// Removes `val` from `chain`'s slot and prunes empty leaf and ancestor slots
+/// (ports `DerivedPathMap::removeSlot` + `childNodeNonEmpty`).
+pub fn DerivedPathMap.remove_value(mut m: DerivedPathMap, chain: OutputChain, val: str) {
+    if !chain.root.is_derivation() {
+        return
+    }
+    let k = chain.key()
+    if m.slots.get_cloned(k) is .Some(slot) {
+        let _ = slot.remove(val)
+        let _ = m.slots.insert(k, slot)
+    }
+    // Prune empty slots bottom-up while they hold no values and no children.
+    let len = chain.outputs.len()
+    let step: u64 = 0u64
+    while step <= len {
+        let depth = len - step
+        let cur = std.bytes.Bytes.new()
+        cur.push_str(chain.root.to_str())
+        for i in 0..depth {
+            cur.push_byte('!')
+            cur.push_str(chain.outputs[i])
+        }
+        let ck = cur.into_str_lossy()
+        let empty = match m.slots.get_cloned(ck) {
+            .Some(s) => s.items.len() == 0u64
+            .None => false
+        }
+        if empty && !has_child_prefix(m, ck) {
+            let _ = m.slots.remove(ck)
+        } else {
+            break
+        }
+        step += 1u64
+    }
+}

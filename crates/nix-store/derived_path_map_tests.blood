@@ -1,0 +1,50 @@
+namespace nix_store.derived_path_map
+
+// Tests for `nix_store.derived_path_map`.
+
+test "DerivedPathMap inserts, sorts, finds nested chains, and prunes empty ancestors" {
+    let drv = nix_store.store_path.parse("00000000000000000000000000000000-foo.drv")?
+    let outs = Vec.new<str>()
+    outs.push("out")
+    outs.push("dev")
+    let chain = OutputChain { root: drv.clone(), outputs: outs }
+
+    let m = new_map()
+    m.insert_value(chain, "z")?
+    m.insert_value(chain, "a")?
+    m.insert_value(chain, "z")?
+
+    let .Some(found) = m.find_slot(chain) else {
+        assert false
+        return
+    }
+    assert found.items.len() == 2u64
+    assert found.items[0] == "a"
+    assert found.items[1] == "z"
+
+    // Prefix slots exist while leaf is live.
+    let root_chain = OutputChain { root: drv, outputs: Vec.new<str>() }
+    assert m.find_slot(root_chain).is_some()
+
+    // Removing one value keeps slot; removing last prunes leaf and empty parents.
+    m.remove_value(chain, "a")
+    assert m.find_slot(chain).is_some()
+    m.remove_value(chain, "z")
+    assert m.slots.len() == 0u64
+    assert m.find_slot(root_chain).is_none()
+}
+
+test "DerivedPathMap rejects non-derivation roots with NotDerivation" {
+    let non_drv = nix_store.store_path.parse("00000000000000000000000000000000-plain")?
+    let chain = OutputChain { root: non_drv, outputs: Vec.new<str>() }
+    let m = new_map()
+
+    let rejected = try {
+        m.ensure_slot(chain)?
+        false
+    } catch {
+        DerivedPathMapError.NotDerivation { .. } => true
+    }
+    assert rejected
+    assert m.find_slot(chain).is_none()
+}
