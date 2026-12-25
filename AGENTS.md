@@ -23,13 +23,27 @@ It runs `blood check`, `blood lint`, `BLOOD_TEST_VM=1 blood test --release` (VM 
 
 ## Antigravity Workflow (`.agents/`)
 
+- Rules:
+  - `.agents/rules/autonomous-toolchain.md` — proactive Blood upgrades, verification, and test-gap closure without prompting for routine maintenance
 - Skills:
+  - `.agents/skills/e2e-port-workflow/SKILL.md` — end-to-end orchestration (upgrade check → plan → port → debug → audit → release)
+  - `.agents/skills/plan-and-search/SKILL.md` — upstream trio, `crates/*`, and `std.sig` discovery before coding
   - `.agents/skills/port-nix-module/SKILL.md` — porting a `src/libutil` module to `crates/nix-util`
+  - `.agents/skills/debug-blood/SKILL.md` — compiler, borrow, TLS linker, VM/native, and differential parity debugging
+  - `.agents/skills/upgrade-blood/SKILL.md` — SHA-256-verified Blood toolchain upgrade & rewrite workflow
   - `.agents/skills/bloody-nix-audit/SKILL.md` — x10 correctness, sanitizer, and CLI parity audit
   - `.agents/skills/release-and-pages/SKILL.md` — doc sync, SVG/JS checks, push, and CI/Pages verification
 - Hooks (`.agents/hooks.json`):
   - `safety_gate.py` (`PreToolUse`) — blocks broken `--engine native --dev` test runs and asks before destructive git/`upstream` commands
-  - `session_context.py` (`SessionStart`) — injects current `HEAD`, module count, test count, and Blood version
+  - `session_context.py` (`SessionStart`) — injects live `HEAD`, crate/module/test counts, Blood version, and cached 24h update check
+
+## Scripts (`scripts/`)
+
+- `./scripts/check.sh [--sanitizers]` — full gate (check, lint, VM/native/sanitizers, CLI smoke, `test_suite.sh`, docs)
+- `./scripts/test_suite.sh [--fuzz]` — golden, negative-span, store, `lib/*.nix`, `tests/integration/run.sh`, `scripts/diff_fuzz.py`, VM fuzz lane
+- `./scripts/coverage_audit.sh` — crate/module/test/fixture counts, upstream `.cc` inventory, untested modules, smell scan
+- `./scripts/upgrade_blood.sh [--check | --apply]` — checks/installs latest `anomalyco/blood` release with SHA-256 verification
+- `./scripts/bench.sh` — release build times, CLI throughput, and peak RSS
 
 ## Porting & Parity Checklist
 

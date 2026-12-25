@@ -1,15 +1,57 @@
 #!/usr/bin/env python3
-"""SessionStart hook for bloody-nix: injects a compact live repo snapshot."""
+"""SessionStart hook for bloody-nix: injects live repo snapshot and cached Blood release check."""
 import json
 import os
 import subprocess
 import sys
+import time
 
-def sh(cmd, cwd):
+CACHE_PATH = os.path.expanduser("~/.cache/blood/bnix_latest_release.json")
+CACHE_TTL_SEC = 86400
+
+
+def sh(cmd, cwd, timeout=4):
     try:
-        return subprocess.check_output(cmd, shell=True, cwd=cwd, text=True, stderr=subprocess.DEVNULL).strip()
+        return subprocess.check_output(
+            cmd, shell=True, cwd=cwd, text=True, stderr=subprocess.DEVNULL, timeout=timeout
+        ).strip()
     except Exception:
         return ""
+
+
+def check_latest_blood(installed_ver):
+    if not installed_ver or installed_ver == "blood not on PATH":
+        return ""
+    now = time.time()
+    latest = ""
+    try:
+        if os.path.exists(CACHE_PATH):
+            with open(CACHE_PATH) as f:
+                data = json.load(f)
+            if now - data.get("ts", 0) < CACHE_TTL_SEC:
+                latest = data.get("latest", "")
+    except Exception:
+        pass
+    if not latest:
+        raw = sh(
+            "curl -fsSL --max-time 2 https://api.github.com/repos/anomalyco/blood/releases/latest",
+            "/",
+            timeout=3,
+        )
+        if raw:
+            try:
+                latest = json.loads(raw).get("tag_name", "").lstrip("v")
+                os.makedirs(os.path.dirname(CACHE_PATH), exist_ok=True)
+                with open(CACHE_PATH, "w") as f:
+                    json.dump({"ts": now, "latest": latest}, f)
+            except Exception:
+                pass
+    parts = installed_ver.split()
+    cur = parts[1] if len(parts) > 1 else ""
+    if latest and cur and latest != cur:
+        return f" UPDATE_AVAILABLE={cur}->{latest} (run ./scripts/upgrade_blood.sh --apply)"
+    return ""
+
 
 def main():
     try:
@@ -23,21 +65,25 @@ def main():
 
     head = sh("git rev-parse --short HEAD", root) or "unknown"
     dirty = "dirty" if sh("git status --porcelain", root) else "clean"
-    mods = sh("ls -1 crates/nix-util/*.blood 2>/dev/null | grep -v '_tests\\.blood$' | grep -v '^crates/nix-util/lib\\.blood$' | grep -v '^crates/nix-util/package\\.blood$' | wc -l", root) or "?"
-    tests = sh("grep -rn 'test \"' crates/*/*_tests.blood 2>/dev/null | wc -l", root) or "?"
+    util_m = sh("find crates/nix-util -maxdepth 1 -type f -name '*.blood' ! -name '*_tests.blood' ! -name 'lib.blood' ! -name 'package.blood' 2>/dev/null | wc -l", root) or "?"
+    store_m = sh("find crates/nix-store -maxdepth 1 -type f -name '*.blood' ! -name '*_tests.blood' ! -name 'lib.blood' ! -name 'package.blood' 2>/dev/null | wc -l", root) or "?"
+    expr_m = sh("find crates/nix-expr -maxdepth 1 -type f -name '*.blood' ! -name '*_tests.blood' ! -name 'lib.blood' ! -name 'package.blood' 2>/dev/null | wc -l", root) or "?"
+    tests = sh("grep -rn '^test \"' crates/*/*_tests.blood 2>/dev/null | wc -l", root) or "?"
     blood_ver = sh('PATH="$HOME/.blood/bin:$PATH" blood --version', root) or "blood not on PATH"
+    update_note = check_latest_blood(blood_ver)
 
     msg = (
-        f"bloody-nix context: HEAD={head} ({dirty}), nix_util={mods} modules, "
-        f"{tests} tests, toolchain={blood_ver}. "
-        "Verify with ./scripts/check.sh. Skills available in .agents/skills/ "
-        "(port-nix-module, bloody-nix-audit, release-and-pages)."
+        f"bloody-nix context: HEAD={head} ({dirty}), crates=(nix_util:{util_m}, nix_store:{store_m}, nix_expr:{expr_m}), "
+        f"{tests} tests, toolchain={blood_ver}.{update_note} "
+        "Verify with ./scripts/check.sh. Audit with ./scripts/coverage_audit.sh. "
+        "Skills in .agents/skills/ (e2e-port-workflow, plan-and-search, port-nix-module, debug-blood, upgrade-blood, bloody-nix-audit, release-and-pages)."
     )
     sys.stdout.write(json.dumps({
         "injectSteps": [
             {"systemMessage": {"systemMessage": msg}}
         ]
     }))
+
 
 if __name__ == "__main__":
     main()
