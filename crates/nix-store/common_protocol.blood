@@ -1,0 +1,203 @@
+namespace nix_store.common_protocol
+
+// Zero-FFI port of `src/libstore/common-protocol.cc` (`153` lines) and
+// `src/libstore/include/nix/store/common-protocol.hh`.
+//
+// Wire codecs shared by `nix-daemon` RPC and `nix-store --export/--import`
+// built on `nix_util.serialise.{WireWriter, WireReader}`.
+
+/// Errors raised when decoding `CommonProto` values.
+@derive(Eq, Show)
+pub enum CommonProtoError {
+    Wire { err: nix_util.serialise.SerialiseError }
+    StoreDir { err: nix_store.store_dir_config.StoreDirError }
+    ContentAddress { err: nix_store.content_address.ContentAddressError }
+    InvalidBuildStatus { raw: u64 }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn CommonProtoError.message(err: CommonProtoError) -> str {
+    match err {
+        .Wire { err: w } => "wire error: ${w}"
+        .StoreDir { err: s } => s.message()
+        .ContentAddress { err: c } => c.message()
+        .InvalidBuildStatus { raw } => "Invalid BuildResult status ${raw} from remote"
+    }
+}
+
+/// Wire representation of `BuildResultStatus` (matching upstream `buildResultStatusTable`).
+@derive(Copy, Eq, Show)
+pub enum BuildResultStatus {
+    Success { status: nix_store.build_result.SuccessStatus }
+    Failure { status: nix_store.build_result.FailureStatus }
+}
+
+/// Writes a `str` (ports `CommonProto::Serialise<std::string>::write`).
+pub fn write_str(mut w: nix_util.serialise.WireWriter, s: str) {
+    w.write_str(s)
+}
+
+/// Reads a `str` (ports `CommonProto::Serialise<std::string>::read`).
+pub fn read_str(mut r: nix_util.serialise.WireReader) -> str fails { CommonProtoError } {
+    r.read_string() catch {
+        err => { fail .Wire { err: err } }
+    }
+}
+
+/// Writes a `StorePath` as its full canonical path (ports `Serialise<StorePath>::write`).
+pub fn write_store_path(
+    mut w: nix_util.serialise.WireWriter,
+    store: nix_store.store_dir_config.StoreDirConfig,
+    p: nix_store.store_path.StorePath,
+) {
+    w.write_str(store.print_store_path(p))
+}
+
+/// Reads a canonical `StorePath` (ports `Serialise<StorePath>::read`).
+pub fn read_store_path(
+    mut r: nix_util.serialise.WireReader,
+    store: nix_store.store_dir_config.StoreDirConfig,
+) -> nix_store.store_path.StorePath fails { CommonProtoError } {
+    let raw = r.read_string() catch {
+        err => { fail .Wire { err: err } }
+    }
+    store.parse_store_path(raw) catch {
+        err => { fail .StoreDir { err: err } }
+    }
+}
+
+/// Writes an optional `StorePath` (empty string encodes `None`).
+pub fn write_opt_store_path(
+    mut w: nix_util.serialise.WireWriter,
+    store: nix_store.store_dir_config.StoreDirConfig,
+    opt: Option<nix_store.store_path.StorePath>,
+) {
+    match opt {
+        .Some(p) => { w.write_str(store.print_store_path(p)) }
+        .None => { w.write_str("") }
+    }
+}
+
+/// Reads an optional `StorePath` (empty string decodes to `None`).
+pub fn read_opt_store_path(
+    mut r: nix_util.serialise.WireReader,
+    store: nix_store.store_dir_config.StoreDirConfig,
+) -> Option<nix_store.store_path.StorePath> fails { CommonProtoError } {
+    let raw = r.read_string() catch {
+        err => { fail .Wire { err: err } }
+    }
+    if raw.is_empty() {
+        return .None
+    }
+    let sp = store.parse_store_path(raw) catch {
+        err => { fail .StoreDir { err: err } }
+    }
+    .Some(sp)
+}
+
+/// Writes a `ContentAddress` string frame.
+pub fn write_content_address(
+    mut w: nix_util.serialise.WireWriter,
+    ca: nix_store.content_address.ContentAddress,
+) {
+    w.write_str(ca.render())
+}
+
+/// Reads a `ContentAddress` string frame.
+pub fn read_content_address(
+    mut r: nix_util.serialise.WireReader,
+) -> nix_store.content_address.ContentAddress fails { CommonProtoError } {
+    let raw = r.read_string() catch {
+        err => { fail .Wire { err: err } }
+    }
+    nix_store.content_address.parse(raw) catch {
+        err => { fail .ContentAddress { err: err } }
+    }
+}
+
+/// Writes an optional `ContentAddress` string frame (empty encodes `None`).
+pub fn write_opt_content_address(
+    mut w: nix_util.serialise.WireWriter,
+    opt: Option<nix_store.content_address.ContentAddress>,
+) {
+    match opt {
+        .Some(ca) => { w.write_str(ca.render()) }
+        .None => { w.write_str("") }
+    }
+}
+
+/// Reads an optional `ContentAddress` string frame.
+pub fn read_opt_content_address(
+    mut r: nix_util.serialise.WireReader,
+) -> Option<nix_store.content_address.ContentAddress> fails { CommonProtoError } {
+    let raw = r.read_string() catch {
+        err => { fail .Wire { err: err } }
+    }
+    if raw.is_empty() {
+        return .None
+    }
+    let ca = nix_store.content_address.parse(raw) catch {
+        err => { fail .ContentAddress { err: err } }
+    }
+    .Some(ca)
+}
+
+/// Maps `BuildResultStatus` to its exact wire ID (`0..=14`).
+/// Note: `HashMismatch` maps to `OutputRejected` (`5`), matching upstream Nix.
+pub fn build_status_to_wire(status: BuildResultStatus) -> u64 {
+    match status {
+        .Success { status: s } => match s {
+            .Built => 0u64
+            .Substituted => 1u64
+            .AlreadyValid => 2u64
+            .ResolvesToAlreadyValid => 13u64
+        }
+        .Failure { status: f } => match f {
+            .PermanentFailure => 3u64
+            .InputRejected => 4u64
+            .OutputRejected => 5u64
+            .HashMismatch => 5u64
+            .TransientFailure => 6u64
+            .CachedFailure => 7u64
+            .TimedOut => 8u64
+            .MiscFailure => 9u64
+            .DependencyFailed => 10u64
+            .LogLimitExceeded => 11u64
+            .NotDeterministic => 12u64
+            .NoSubstituters => 14u64
+        }
+    }
+}
+
+/// Decodes a wire ID (`0..=14`) into `BuildResultStatus`.
+pub fn build_status_from_wire(raw: u64) -> BuildResultStatus fails { CommonProtoError } {
+    if raw == 0u64 { return .Success { status: .Built } }
+    if raw == 1u64 { return .Success { status: .Substituted } }
+    if raw == 2u64 { return .Success { status: .AlreadyValid } }
+    if raw == 3u64 { return .Failure { status: .PermanentFailure } }
+    if raw == 4u64 { return .Failure { status: .InputRejected } }
+    if raw == 5u64 { return .Failure { status: .OutputRejected } }
+    if raw == 6u64 { return .Failure { status: .TransientFailure } }
+    if raw == 7u64 { return .Failure { status: .CachedFailure } }
+    if raw == 8u64 { return .Failure { status: .TimedOut } }
+    if raw == 9u64 { return .Failure { status: .MiscFailure } }
+    if raw == 10u64 { return .Failure { status: .DependencyFailed } }
+    if raw == 11u64 { return .Failure { status: .LogLimitExceeded } }
+    if raw == 12u64 { return .Failure { status: .NotDeterministic } }
+    if raw == 13u64 { return .Success { status: .ResolvesToAlreadyValid } }
+    if raw == 14u64 { return .Failure { status: .NoSubstituters } }
+    fail .InvalidBuildStatus { raw: raw }
+}
+
+/// Writes a `BuildResultStatus` as a `u64` LE wire frame.
+pub fn write_build_status(mut w: nix_util.serialise.WireWriter, status: BuildResultStatus) {
+    w.write_u64_le(build_status_to_wire(status))
+}
+
+/// Reads a `BuildResultStatus` from a `u64` LE wire frame.
+pub fn read_build_status(mut r: nix_util.serialise.WireReader) -> BuildResultStatus fails { CommonProtoError } {
+    let raw = r.read_u64_le() catch {
+        err => { fail .Wire { err: err } }
+    }
+    build_status_from_wire(raw)?
+}

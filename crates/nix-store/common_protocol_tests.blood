@@ -1,0 +1,46 @@
+namespace nix_store.common_protocol
+
+// Tests for `nix_store.common_protocol`.
+
+test "CommonProto round-trips strings, store paths, optional paths, and CA" {
+    let store = nix_store.store_dir_config.default_config()
+    let sp = nix_store.store_path.parse("00000000000000000000000000000000-hello")?
+    let ca = nix_store.content_address.parse("text:sha256:0000000000000000000000000000000000000000000000000000")?
+
+    let w = nix_util.serialise.writer()
+    write_str(mut w, "hi")
+    write_store_path(mut w, store, sp)
+    write_opt_store_path(mut w, store, .None)
+    write_opt_store_path(mut w, store, .Some(sp.clone()))
+    write_opt_content_address(mut w, .None)
+    write_content_address(mut w, ca)
+
+    let r = nix_util.serialise.reader(move w.into_vec())
+    assert read_str(mut r)? == "hi"
+    assert read_store_path(mut r, store)? == sp
+    assert read_opt_store_path(mut r, store)?.is_none()
+    assert read_opt_store_path(mut r, store)? == .Some(sp)
+    assert read_opt_content_address(mut r)?.is_none()
+    assert read_content_address(mut r)? == ca
+    assert r.remaining() == 0u64
+}
+
+test "CommonProto build_status wire table matches upstream Nix IDs and rejects 15+" {
+    for code in 0..15u64 {
+        let st = build_status_from_wire(code)?
+        assert build_status_to_wire(st) == code
+    }
+    // HashMismatch serializes as OutputRejected (5) per upstream common-protocol.cc.
+    assert build_status_to_wire(.Failure { status: .HashMismatch }) == 5u64
+
+    let bad = try {
+        let _ = build_status_from_wire(15u64)?
+        false
+    } catch {
+        CommonProtoError.InvalidBuildStatus { raw } => raw == 15u64
+        CommonProtoError.Wire { .. } => false
+        CommonProtoError.StoreDir { .. } => false
+        CommonProtoError.ContentAddress { .. } => false
+    }
+    assert bad
+}

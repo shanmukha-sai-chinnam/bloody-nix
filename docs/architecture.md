@@ -64,6 +64,7 @@ bloody-nix/
     ├── nix-store/
     │   ├── package.blood
     │   ├── build_result.blood
+    │   ├── common_protocol.blood
     │   ├── content_address.blood
     │   ├── derivations.blood
     │   ├── derived_path_map.blood
