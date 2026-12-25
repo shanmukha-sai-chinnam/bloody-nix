@@ -45,6 +45,7 @@ bloody-nix/
     ├── cgroup.blood
     ├── checked_arithmetic.blood
     ├── chunked_vector.blood
+    ├── closure.blood
     ├── compression.blood
     ├── compression_algo.blood
     ├── compression_settings.blood
@@ -199,6 +200,7 @@ bloody-nix/
 | `processes` | `Pid` (`killpg`/`killTimeout`), `startProcess` (`fork`/`clone`), `killUser`, `FdRedirection`, `uid`/`gid` | Zero-FFI `std.sys.Process` runner (`sh_program`, `status_ok`, `status_to_string`, `run_program`, `run_program_stdout`, typed `ExecError`); POSIX `Pid`/`fork` deferred to `nix_util_os` |
 | `unix_domain_socket` | `SCM_RIGHTS` FD passing, `/proc/self/fd`/fork+chdir long-path fallback | Zero-FFI `std.sys.Unix` (`create_listening_socket`, `connect`, `accept`, `pair`, `pair_nonblocking`, `peer_credentials`) with `MAX_SUN_PATH = 107` check |
 | `current_process` | `restoreProcessContext` (`restoreSignals`, `restoreMountNamespace`, `setrlimit`) | Zero-FFI `std.sys.Process` (`get_pid`, `get_self_exe`) and `get_max_cpu` reusing `nix_util.cgroup` parsers |
+| `closure` | Boost.Asio coroutines/strands (`maxConcurrent = 1024`) | Synchronous iterative BFS worklist + `std.BTreeMap<str, bool>` returning sorted reachable closure (`compute_closure<E>`, `compute_closure_map`) |
 
 ## Toolchain Notes
 

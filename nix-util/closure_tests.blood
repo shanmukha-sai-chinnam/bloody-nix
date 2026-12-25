@@ -1,0 +1,47 @@
+namespace nix_util.closure
+
+// Tests for `nix_util.closure`.
+
+@derive(Eq, Show)
+enum ClosureTestErr {
+    Boom { node: str }
+}
+
+test "compute_closure handles empty, DAG, diamond, cycles, duplicates, and errors" {
+    let graph = Map.new<str, Vec<str>>()
+    let _ = graph.insert("a", ["b", "c"])
+    let _ = graph.insert("b", ["d"])
+    let _ = graph.insert("c", ["d", "a"]) // diamond + cycle back to root
+    let _ = graph.insert("d", ["e"])
+    let _ = graph.insert("isolated", [])
+
+    let empty = compute_closure_map([], graph)
+    assert empty.len() == 0
+
+    let closed = compute_closure_map(["c", "a", "c"], graph)
+    assert closed.len() == 5
+    assert closed[0] == "a"
+    assert closed[1] == "b"
+    assert closed[2] == "c"
+    assert closed[3] == "d"
+    assert closed[4] == "e"
+
+    let iso = compute_closure_map(["isolated"], graph)
+    assert iso.len() == 1 && iso[0] == "isolated"
+
+    let missing = compute_closure_map(["unknown"], graph)
+    assert missing.len() == 1 && missing[0] == "unknown"
+
+    let failed = try {
+        let _ = compute_closure<ClosureTestErr>(["a"], |n| {
+            if n == "b" {
+                fail ClosureTestErr.Boom { node: n.clone() }
+            }
+            if n == "a" { ["b", "c"] } else { [] }
+        })?
+        false
+    } catch {
+        ClosureTestErr.Boom { node } => node == "b"
+    }
+    assert failed
+}

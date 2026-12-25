@@ -1,0 +1,88 @@
+namespace nix_util.closure
+
+// Synchronous zero-FFI port of `src/libutil/include/nix/util/closure.hh` (`184` lines).
+//
+// Differences:
+// - Uses an iterative worklist + `std.BTreeMap<str, bool>` visited set instead of
+//   Boost.Asio coroutines/strands (async coroutine scheduler deferred to Phase 6.3).
+// - Preserves exact reachability semantics: handles empty `start`, duplicates,
+//   cycles, and propagates the first error from `get_edges`.
+// - Returns the closed set sorted lexicographically, matching `std::set<T>`.
+
+/// Computes the transitive closure of `start` under `get_edges`, returning all
+/// reachable nodes sorted lexicographically (ports `nix::computeClosure`).
+pub fn compute_closure<E>(
+    start: Vec<str>,
+    get_edges: str -> Vec<str> fails E,
+) -> Vec<str> fails E {
+    let visited = std.BTreeMap.new<str, bool>()
+    let todo = Vec.new<str>()
+
+    for i in 0..start.len() {
+        let elt = start[i].clone()
+        if !visited.contains(elt) {
+            visited.insert(elt.clone(), true)
+            todo.push(elt)
+        }
+    }
+
+    let head: u64 = 0u64
+    while head < todo.len() {
+        let current = todo[head].clone()
+        head += 1u64
+        let edges = get_edges(current)?
+        for j in 0..edges.len() {
+            let next = edges[j].clone()
+            if !visited.contains(next) {
+                visited.insert(next.clone(), true)
+                todo.push(next)
+            }
+        }
+    }
+
+    let entries = visited.entries_cloned()
+    let out = Vec.with_capacity<str>(entries.len())
+    for k in 0..entries.len() {
+        out.push(entries[k].0.clone())
+    }
+    out
+}
+
+/// Computes the transitive closure over `start` using a pre-built adjacency map.
+pub fn compute_closure_map(
+    start: Vec<str>,
+    graph: Map<str, Vec<str>>,
+) -> Vec<str> {
+    let visited = std.BTreeMap.new<str, bool>()
+    let todo = Vec.new<str>()
+
+    for i in 0..start.len() {
+        let elt = start[i].clone()
+        if !visited.contains(elt) {
+            visited.insert(elt.clone(), true)
+            todo.push(elt)
+        }
+    }
+
+    let head: u64 = 0u64
+    while head < todo.len() {
+        let current = todo[head].clone()
+        head += 1u64
+        if graph.get_cloned(current) is .Some(edges) {
+            for j in 0..edges.len() {
+                let next = edges[j].clone()
+                if !visited.contains(next) {
+                    visited.insert(next.clone(), true)
+                    todo.push(next)
+                }
+            }
+        }
+    }
+
+    let entries = visited.entries_cloned()
+    let out = Vec.with_capacity<str>(entries.len())
+    for k in 0..entries.len() {
+        out.push(entries[k].0.clone())
+    }
+    out
+}
