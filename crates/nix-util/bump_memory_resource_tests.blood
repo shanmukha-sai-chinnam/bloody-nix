@@ -1,0 +1,41 @@
+namespace nix_util.bump_memory_resource
+
+// Tests for `nix_util.bump_memory_resource`.
+
+test "BumpMemoryResource allocates aligned slices, writes, resets, and guards overflow" {
+    let arena = with_capacity(64u64)
+    assert arena.used() == 0u64
+    assert arena.remaining() == 64u64
+
+    // First 3-byte allocation at offset 0.
+    let a1 = arena.allocate(3u64, 1u64)
+    assert a1 == .Some(0u64)
+    assert arena.used() == 3u64
+
+    // Next 8-byte aligned allocation skips padding to offset 8.
+    let a2 = arena.allocate(8u64, 8u64)
+    assert a2 == .Some(8u64)
+    assert arena.used() == 16u64
+    assert arena.remaining() == 48u64
+
+    // Non-power-of-two alignment fails cleanly with None.
+    assert arena.allocate(4u64, 3u64).is_none()
+
+    // Overflow and over-capacity allocations return None instead of wrapping.
+    assert arena.allocate(u64.MAX, 1u64).is_none()
+    assert arena.allocate(49u64, 1u64).is_none()
+
+    // Write within bounds succeeds; out-of-bounds write returns false.
+    let payload: [u8; 3] = [1u8, 2u8, 3u8]
+    assert arena.write_at(0u64, payload)
+    assert arena.buf[0] == 1u8 && arena.buf[2] == 3u8
+    assert !arena.write_at(63u64, payload)
+
+    // Deallocate is a no-op; reset reclaims capacity.
+    arena.deallocate(0u64, 3u64)
+    assert arena.used() == 16u64
+    arena.reset()
+    assert arena.used() == 0u64
+    assert arena.remaining() == 64u64
+    assert arena.allocate(64u64, 1u64) == .Some(0u64)
+}

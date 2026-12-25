@@ -1,0 +1,84 @@
+namespace nix_util.thread_pool
+
+// Zero-FFI port of `src/libutil/thread-pool.cc` (`167` lines) and
+// `src/libutil/include/nix/util/thread-pool.hh`.
+//
+// Design note: executes queued work items synchronously in FIFO order on the
+// calling thread during `process()`. Multi-threaded OS worker spawning
+// (`std::thread`, `condition_variable`, `std::exception_ptr`) is deferred to
+// the Tier C concurrency milestone so `nix_util` stays 100% zero C FFI.
+
+/// Error raised when attempting to enqueue work on a shut-down `ThreadPool`
+/// (ports `nix::ThreadPoolShutDown`).
+@derive(Eq, Show)
+pub struct ThreadPoolShutDown {
+    pub reason: str
+}
+
+/// Bounded FIFO work queue matching `nix::ThreadPool`'s lifecycle contract.
+pub struct ThreadPool {
+    pub max_threads: u64
+    pub pending: Vec<fn() -> bool>
+    pub quit: bool
+    pub draining: bool
+}
+
+/// Creates a new `ThreadPool` (`0` defaults to `1` thread in pure mode).
+pub fn new_pool(max_threads: u64) -> ThreadPool {
+    let eff = if max_threads == 0u64 { 1u64 } else { max_threads }
+    ThreadPool {
+        max_threads: eff,
+        pending: Vec.new<fn() -> bool>(),
+        quit: false,
+        draining: false,
+    }
+}
+
+/// Returns the number of queued, not-yet-run work items.
+pub fn ThreadPool.pending_len(p: ThreadPool) -> u64 {
+    p.pending.len()
+}
+
+/// Returns `true` after `shutdown()` or after `process()` finishes draining.
+pub fn ThreadPool.is_quit(p: ThreadPool) -> bool {
+    p.quit
+}
+
+/// Stops accepting new items and clears any unstarted work (ports `ThreadPool::shutdown`).
+pub fn ThreadPool.shutdown(mut p: ThreadPool) {
+    p.quit = true
+    p.pending = Vec.new<fn() -> bool>()
+}
+
+/// Enqueues a work item returning `true` on success or `false` to abort remaining work
+/// (ports `ThreadPool::enqueue`). Fails with `ThreadPoolShutDown` once shut down.
+pub fn ThreadPool.enqueue(mut p: ThreadPool, work: fn() -> bool) fails { ThreadPoolShutDown } {
+    if p.quit {
+        fail ThreadPoolShutDown { reason: "cannot enqueue a work item while the thread pool is shutting down" }
+    }
+    p.pending.push(work)
+}
+
+/// Drains queued items in FIFO order (ports `ThreadPool::process`).
+/// Stops early if a work item returns `false` (simulating first-exception cancellation).
+/// Returns `(completed, aborted)`.
+pub fn ThreadPool.process(mut p: ThreadPool) -> (u64, bool) {
+    p.draining = true
+    let completed: u64 = 0u64
+    let aborted = false
+    let idx: u64 = 0u64
+    while idx < p.pending.len() && !p.quit {
+        let item = p.pending[idx]
+        idx += 1u64
+        let ok = item()
+        if !ok {
+            aborted = true
+            p.quit = true
+            break
+        }
+        completed += 1u64
+    }
+    p.pending = Vec.new<fn() -> bool>()
+    p.quit = true
+    (completed, aborted)
+}

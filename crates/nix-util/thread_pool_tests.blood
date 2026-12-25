@@ -1,0 +1,49 @@
+namespace nix_util.thread_pool
+
+// Tests for `nix_util.thread_pool`.
+
+priv fn ok_job() -> bool { true }
+priv fn fail_job() -> bool { false }
+
+test "ThreadPool enqueues, drains FIFO, and rejects enqueue after process or shutdown" {
+    let pool = new_pool(0u64)
+    assert pool.max_threads == 1u64
+    assert pool.pending_len() == 0u64
+    assert !pool.is_quit()
+
+    pool.enqueue(ok_job)?
+    pool.enqueue(ok_job)?
+    assert pool.pending_len() == 2u64
+
+    let (done, aborted) = pool.process()
+    assert done == 2u64
+    assert !aborted
+    assert pool.is_quit()
+    assert pool.pending_len() == 0u64
+
+    let rejected = try {
+        pool.enqueue(ok_job)?
+        false
+    } catch {
+        ThreadPoolShutDown { .. } => true
+    }
+    assert rejected
+}
+
+test "ThreadPool aborts remaining work on failure and shutdown clears queue" {
+    let p1 = new_pool(4u64)
+    assert p1.max_threads == 4u64
+    p1.enqueue(ok_job)?
+    p1.enqueue(fail_job)?
+    p1.enqueue(ok_job)?
+    let (done, aborted) = p1.process()
+    assert done == 1u64
+    assert aborted
+    assert p1.is_quit()
+
+    let p2 = new_pool(2u64)
+    p2.enqueue(ok_job)?
+    p2.shutdown()
+    assert p2.is_quit()
+    assert p2.pending_len() == 0u64
+}

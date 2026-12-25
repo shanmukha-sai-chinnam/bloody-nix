@@ -1,0 +1,132 @@
+namespace nix_store.names
+
+// Zero-FFI port of `src/libstore/names.cc` (`116` lines) and
+// `src/libstore/include/nix/store/names.hh` (`34` lines).
+//
+// Deferred: extended regex compilation in `DrvName::matches` (`std::regex::extended`);
+// `matches()` supports `"*"` wildcard and exact name matching.
+
+/// Parsed derivation name split into `(name, version)` (ports `nix::DrvName`).
+@derive(Eq, Show)
+pub struct DrvName {
+    pub full_name: str
+    pub name: str
+    pub version: str
+    pub hits: u32
+}
+
+priv fn is_ascii_alpha(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+priv fn is_ascii_digit(c: u8) -> bool {
+    c >= '0' && c <= '9'
+}
+
+/// Parses a derivation name at the first `'-'` NOT followed by an ASCII letter
+/// (ports `DrvName::DrvName(std::string_view)` and `builtins.parseDrvName`).
+pub fn parse_drv_name(s: str) -> DrvName {
+    let bytes = std.bytes.of_str(s)
+    let bv = bytes.view_of()
+    let i: u64 = 0u64
+    while i < bv.len() {
+        if bv[i] == '-' && i + 1u64 < bv.len() && !is_ascii_alpha(bv[i + 1u64]) {
+            return DrvName {
+                full_name: s.clone(),
+                name: s[0..i].clone(),
+                version: s[(i + 1u64)..bv.len()].clone(),
+                hits: 0u32,
+            }
+        }
+        i += 1u64
+    }
+    DrvName {
+        full_name: s.clone(),
+        name: s.clone(),
+        version: "",
+        hits: 0u32,
+    }
+}
+
+/// Returns `true` when `pattern` matches `target` (`"*"` matches any name;
+/// empty `version` matches any version; ports `DrvName::matches` non-regex subset).
+pub fn DrvName.matches(pattern: DrvName, target: DrvName) -> bool {
+    if pattern.name != "*" && pattern.name != target.name {
+        return false
+    }
+    if !pattern.version.is_empty() && pattern.version != target.version {
+        return false
+    }
+    true
+}
+
+/// Extracts the next version component starting at byte offset `pos`
+/// (ports `nix::nextComponent`). Returns `(component, next_pos)`.
+pub fn next_component(s: str, pos: u64) -> (str, u64) {
+    let bytes = std.bytes.of_str(s)
+    let bv = bytes.view_of()
+    let p = pos
+    while p < bv.len() && (bv[p] == '.' || bv[p] == '-') {
+        p += 1u64
+    }
+    if p >= bv.len() {
+        return ("", bv.len())
+    }
+    let start = p
+    if is_ascii_digit(bv[p]) {
+        while p < bv.len() && is_ascii_digit(bv[p]) {
+            p += 1u64
+        }
+    } else {
+        while p < bv.len() && !is_ascii_digit(bv[p]) && bv[p] != '.' && bv[p] != '-' {
+            p += 1u64
+        }
+    }
+    (s[start..p].clone(), p)
+}
+
+priv fn components_lt(c1: str, c2: str) -> bool {
+    let n1 = nix_util.util.string_to_i64(c1)
+    let n2 = nix_util.util.string_to_i64(c2)
+    if n1 is .Some(a) && n2 is .Some(b) {
+        return a < b
+    }
+    if c1.is_empty() && n2.is_some() {
+        return true
+    }
+    if c1 == "pre" && c2 != "pre" {
+        return true
+    }
+    if c2 == "pre" {
+        return false
+    }
+    if n2.is_some() {
+        return true
+    }
+    if n1.is_some() {
+        return false
+    }
+    c1 < c2
+}
+
+/// Compares two Nix version strings, returning `-1`, `0`, or `1`
+/// (ports `nix::compareVersions` and `builtins.compareVersions`).
+pub fn compare_versions(v1: str, v2: str) -> i32 {
+    let p1: u64 = 0u64
+    let p2: u64 = 0u64
+    let len1 = v1.len()
+    let len2 = v2.len()
+    while p1 < len1 || p2 < len2 {
+        let (c1, np1) = next_component(v1, p1)
+        let (c2, np2) = next_component(v2, p2)
+        p1 = np1
+        p2 = np2
+        if components_lt(c1, c2) {
+            return -1i32
+        }
+        if components_lt(c2, c1) {
+            return 1i32
+        }
+    }
+    0i32
+}

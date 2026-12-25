@@ -1,0 +1,88 @@
+namespace nix_util.bump_memory_resource
+
+// Zero-FFI port of `src/libutil/bump-memory-resource.cc` (`130` lines) and
+// `src/libutil/include/nix/util/bump-memory-resource.hh`.
+//
+// Design note: uses a bounded `Vec<u8>` arena instead of `mmap(..., MAP_NORESERVE)`
+// + `madvise(MADV_DONTDUMP)` + `std::atomic` CAS loop so `nix_util` stays 100%
+// zero C FFI. Overflow and non-power-of-two alignments return typed errors or
+// `None` (caller fallback matching upstream's upstream-resource fallback).
+
+/// Default arena capacity matching upstream's small-chunk bump usage (64 KiB).
+pub const DEFAULT_CAPACITY: u64 = 65536u64
+
+/// Fixed-capacity byte arena supporting aligned bump allocations.
+pub struct BumpMemoryResource {
+    pub buf: Vec<u8>
+    pub capacity: u64
+    pub offset: u64
+    pub allocations: u64
+}
+
+/// Creates a zero-initialized bump arena with `capacity` bytes.
+pub fn with_capacity(capacity: u64) -> BumpMemoryResource {
+    let buf = Vec.with_capacity<u8>(capacity)
+    for _ in 0..capacity {
+        buf.push(0u8)
+    }
+    BumpMemoryResource {
+        buf: buf,
+        capacity: capacity,
+        offset: 0u64,
+        allocations: 0u64,
+    }
+}
+
+/// Returns how many bytes have been handed out so far.
+pub fn BumpMemoryResource.used(r: BumpMemoryResource) -> u64 {
+    r.offset
+}
+
+/// Returns remaining unallocated bytes (without alignment padding).
+pub fn BumpMemoryResource.remaining(r: BumpMemoryResource) -> u64 {
+    if r.offset >= r.capacity {
+        0u64
+    } else {
+        r.capacity - r.offset
+    }
+}
+
+/// Attempts to allocate `bytes` aligned to `alignment` (power of 2).
+/// Returns `.Some(start_offset)` or `.None` when out of space or alignment invalid
+/// (caller falls back to general allocator, matching upstream `do_allocate`).
+pub fn BumpMemoryResource.allocate(mut r: BumpMemoryResource, bytes: u64, alignment: u64) -> Option<u64> {
+    let aligned = nix_util.alignment.align_up_u64(r.offset, alignment) catch {
+        nix_util.alignment.AlignmentError.NotPowerOfTwo { .. } => { return .None }
+        nix_util.alignment.AlignmentError.Overflow { .. } => { return .None }
+    }
+    if aligned > r.capacity {
+        return .None
+    }
+    if bytes > r.capacity - aligned {
+        return .None
+    }
+    r.offset = aligned + bytes
+    r.allocations += 1u64
+    .Some(aligned)
+}
+
+/// Writes `data` at `[offset .. offset + data.len()]` if within capacity.
+/// Returns `true` on success.
+pub fn BumpMemoryResource.write_at(mut r: BumpMemoryResource, offset: u64, data: [u8]) -> bool {
+    if offset > r.capacity || data.len() > r.capacity - offset {
+        return false
+    }
+    for i in 0..data.len() {
+        r.buf[offset + i] = data[i]
+    }
+    true
+}
+
+/// No-op individual deallocation matching `BumpMemoryResource::do_deallocate`.
+pub fn BumpMemoryResource.deallocate(_r: BumpMemoryResource, _offset: u64, _bytes: u64) {}
+
+/// Resets the arena offset to `0` so all capacity can be reused.
+pub fn BumpMemoryResource.reset(mut r: BumpMemoryResource) {
+    r.offset = 0u64
+    r.allocations = 0u64
+}

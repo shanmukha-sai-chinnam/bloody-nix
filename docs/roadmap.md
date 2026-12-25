@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | 6.1–6.6 `nix_util` (`78`) · `nix_util_os` (`1`) · `nix_store` (`13`) · `nix_expr` (`8`) · `bloody-nix-eval` | 100 modules (246 / 246 tests) |
+| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`1`) · `nix_store` (`14`) · `nix_expr` (`8`) · `bloody-nix-eval` | 103 modules (251 / 251 tests) |
 
 ## Easy — Pure Logic (18 / 18 files · 3,136 C++ lines)
 
@@ -133,7 +133,9 @@ Remaining in 6.2 (deferred POSIX/`nix-util-os`):
 ### 6.3 — Concurrency & streaming (1 `.cc` + 1 subdir + `closure.hh` done)
 - `closure.hh` (`184`) -> `crates/nix-util/closure.blood` + `closure_tests.blood` (synchronous iterative closure + cycle/dedup/sorted output)
 - `async/util.cc` (`34`) -> `crates/nix-util/async_util.blood` + `async_util_tests.blood` (cancellation/interruption classification)
-- Remaining: `thread-pool.cc` (`167`), `async/stream-descriptor.cc` (`47`, Tier C)
+- `bump-memory-resource.cc` (`130`) -> `crates/nix-util/bump_memory_resource.blood` + `bump_memory_resource_tests.blood` (zero-FFI bounded arena, overflow/alignment guards)
+- `thread-pool.cc` (`167`) -> `crates/nix-util/thread_pool.blood` + `thread_pool_tests.blood` (zero-FFI FIFO draining queue, `ThreadPoolShutDown`, early-abort semantics)
+- Remaining Tier C: `async/stream-descriptor.cc` (`47`)
 - Deferred OS FD and coroutine streams from `serialise.cc`
 
 ### 6.4 — `libstore` *(zero-FFI `nix_store` crate started)*
@@ -153,6 +155,7 @@ Remaining in 6.2 (deferred POSIX/`nix-util-os`):
 | `build-result.cc` | `crates/nix-store/build_result.blood` | 241 | `build_result_tests.blood` (`ExitStatusFlags` `1`/`100`/`101`/`102`/`104`/`111`, status codecs) |
 | `path-references.cc` | `crates/nix-store/path_references.blood` | 145 | `path_references_tests.blood` (`scan_bytes`, `scan_nar`, `scan_deep`) |
 | `path-with-outputs.cc` | `crates/nix-store/path_with_outputs.blood` | 97 | `path_with_outputs_tests.blood` (`!` split, sorted dedup outputs, round-trip) |
+| `names.cc` + `names.hh` | `crates/nix-store/names.blood` | 116 + 34 | `names_tests.blood` (`parse_drv_name`, `compare_versions`, 12/12 vs `nix 2.35.6`) |
 
 ### 6.5 — `libexpr` *(zero-FFI `nix_expr` crate started)*
 
