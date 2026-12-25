@@ -1,0 +1,141 @@
+namespace nix_store.make_content_addressed
+
+// Zero-FFI port of `src/libstore/make-content-addressed.cc` (`84` lines) and
+// `src/libstore/include/nix/store/make-content-addressed.hh`.
+//
+// Operates over an in-memory closure of `ExportedPath` records in topological
+// order (dependencies before dependents), rewriting references, computing
+// masked NAR hashes for self-referencing paths via `nix_store.references`,
+// and deriving the content-addressed `StorePath` via `store_dir_config`.
+
+/// Errors raised while rewriting paths to content-addressed form.
+@derive(Eq, Show)
+pub enum MakeCAError {
+    StoreDir { err: nix_store.store_dir_config.StoreDirError }
+    RewriteLengthMismatch
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn MakeCAError.message(err: MakeCAError) -> str {
+    match err {
+        .StoreDir { err: s } => s.message()
+        .RewriteLengthMismatch => "internal error: rewrite source and destination lengths differ"
+    }
+}
+
+/// Output of rewriting a closure to content-addressed paths.
+pub struct RemapResult {
+    pub remappings: std.BTreeMap<str, nix_store.store_path.StorePath>
+    pub rewritten: Vec<nix_store.export_import.ExportedPath>
+}
+
+priv fn rewrite_all_pairs(
+    data: [u8],
+    pairs: [(str, str)],
+) -> Vec<u8> fails { MakeCAError } {
+    let cur = Vec.with_capacity<u8>(data.len())
+    for k in 0..data.len() {
+        cur.push(data[k])
+    }
+    for i in 0..pairs.len() {
+        let fb = std.bytes.of_str(pairs[i].0)
+        let tb = std.bytes.of_str(pairs[i].1)
+        let .Some(rw) = nix_store.references.rewrite_equal_bytes(cur.view_of(), fb.view_of(), tb.view_of()) else {
+            fail .RewriteLengthMismatch
+        }
+        cur = rw.output
+    }
+    cur
+}
+
+/// Rewrites `items` (supplied in dependency-first topological order) into
+/// content-addressed store paths (ports `makeContentAddressed`).
+pub fn make_content_addressed(
+    src_store: nix_store.store_dir_config.StoreDirConfig,
+    dst_store: nix_store.store_dir_config.StoreDirConfig,
+    items: [nix_store.export_import.ExportedPath],
+) -> RemapResult fails { MakeCAError } {
+    let remappings = std.BTreeMap.new<str, nix_store.store_path.StorePath>()
+    let rewritten = Vec.with_capacity<nix_store.export_import.ExportedPath>(items.len())
+
+    for i in 0..items.len() {
+        let old_info = items[i].info
+        let old_path = old_info.path
+        let old_key = old_path.to_str()
+        let old_hash_part = old_path.hash_part()
+
+        let pairs = Vec.new<(str, str)>()
+        let other_refs = Vec.new<nix_store.store_path.StorePath>()
+        let has_self = false
+
+        for r in 0..old_info.references.len() {
+            let ref_p = old_info.references[r]
+            if ref_p == old_path {
+                has_self = true
+            } else {
+                let replacement = match remappings.get_cloned(ref_p.to_str()) {
+                    .Some(mapped) => mapped
+                    .None => ref_p.clone()
+                }
+                if replacement != ref_p {
+                    let from_s = src_store.print_store_path(ref_p)
+                    let to_s = dst_store.print_store_path(replacement)
+                    pairs.push((from_s, to_s))
+                }
+                other_refs.push(replacement)
+            }
+        }
+
+        let updated_nar = rewrite_all_pairs(items[i].nar_bytes.view_of(), pairs.view_of())?
+        let (masked_h, _nbytes) = nix_store.references.masked_hash_bytes(.SHA256, updated_nar.view_of(), old_hash_part)
+
+        let ca_refs = nix_store.content_address.StoreReferences {
+            others: other_refs.clone(),
+            self_ref: has_self,
+        }
+        let ca = nix_store.content_address.ContentAddressWithReferences.FixedOutput {
+            method: .NixArchive,
+            hash: masked_h.clone(),
+            references: ca_refs,
+        }
+        let new_path = dst_store.make_fixed_output_path_from_ca(old_path.name(), ca) catch {
+            err => { fail .StoreDir { err: err } }
+        }
+
+        let self_pairs = Vec.new<(str, str)>()
+        if has_self {
+            self_pairs.push((old_hash_part.clone(), new_path.hash_part()))
+        }
+        let final_nar = if self_pairs.len() > 0u64 {
+            rewrite_all_pairs(updated_nar.view_of(), self_pairs.view_of())?
+        } else {
+            updated_nar
+        }
+
+        let final_refs = other_refs
+        if has_self {
+            final_refs.push(new_path.clone())
+        }
+        let new_info = nix_store.path_info.ValidPathInfo {
+            path: new_path.clone(),
+            deriver: .None,
+            nar_hash: nix_util.hash.hash_bytes(.SHA256, final_nar.view_of()),
+            references: final_refs,
+            registration_time: 0u64,
+            nar_size: final_nar.len(),
+            ultimate: false,
+            sigs: Vec.new<nix_store.path_info.NamedSignature>(),
+            ca: .Some(nix_store.content_address.ContentAddress {
+                method: .NixArchive,
+                hash: masked_h,
+            }),
+        }
+        let _ = remappings.insert(old_key, new_path)
+        rewritten.push(nix_store.export_import.ExportedPath {
+            info: new_info,
+            nar_bytes: final_nar,
+        })
+    }
+
+    RemapResult { remappings: remappings, rewritten: rewritten }
+}

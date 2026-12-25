@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`1`) · `nix_store` (`17`) · `nix_expr` (`8`) · `bloody-nix-eval` | 106 modules (258 / 258 tests) |
+| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`1`) · `nix_store` (`19`) · `nix_expr` (`8`) · `bloody-nix-eval` | 108 modules (262 / 262 tests) |
 | Phase A | Store engine, daemon RPC, SQLite DB & GC (`nix_store`, `nix_util_os`, `nix_store_os`) | Next |
 | Phase B | Full lazy evaluator (`${...}`, closures, thunks, contexts, `builtins.*`, `--file`) | Planned |
 | Phase C | Sandboxed Linux builder (`crates/nix-builder`, namespaces, FODs, build logs) | Planned |
@@ -164,6 +164,8 @@ Remaining in 6.2 (deferred POSIX/`nix-util-os`):
 | `references.cc` | `crates/nix-store/references.blood` | 132 | `references_tests.blood` (`RefScanSink` chunk-split, `rewrite_equal_bytes`, `masked_hash`) |
 | `derived-path-map.cc` | `crates/nix-store/derived_path_map.blood` | 137 | `derived_path_map_tests.blood` (`OutputChain`, `ensure_slot`, `find_slot`, bottom-up pruning) |
 | `common-protocol.cc` | `crates/nix-store/common_protocol.blood` | 153 | `common_protocol_tests.blood` (wire round-trips, `0..=14` status table, `HashMismatch`→`5`) |
+| `export-import.cc` | `crates/nix-store/export_import.blood` | 97 | `export_import_tests.blood` (multi-NAR export/import stream, `EXPORT_MAGIC`, hash-change & bad-tag guards) |
+| `make-content-addressed.cc` | `crates/nix-store/make_content_addressed.blood` | 84 | `make_content_addressed_tests.blood` (dependency remap, self-ref masking, deterministic CA hash) |
 
 ### 6.5 — `libexpr` *(zero-FFI `nix_expr` crate started)*
 
@@ -194,7 +196,7 @@ Goal: a NixOS-feature-complete OS whose control plane runs **100% in Blood** ins
 - Keep built images (`qcow2`, WSL tarballs, bootstrap caches) out of git (`dist/`).
 
 ### Phase A — Store Engine, OS Layer & Daemon Protocol *(Next)*
-- **A.1 Pure `libstore`:** `references.cc` (`132`, done), `derived-path-map.cc` (`137`, done), `common-protocol.cc` (`153`, done); next: `export-import.cc` (`97`), `make-content-addressed.cc` (`84`).
+- **A.1 Pure `libstore`:** **complete** (`references.cc`, `derived-path-map.cc`, `common-protocol.cc`, `export-import.cc`, `make-content-addressed.cc`).
 - **A.2 Tier C POSIX/Linux (`crates/nix-util-os`):** `async/stream-descriptor.cc` (`47`), `unix/environment-variables.cc` (`65`), `unix/users.cc` (`70`), `unix/current-process.cc` (`67`), `unix/signals.cc` (`117`), `unix/file-descriptor.cc` (`357`), `unix/file-system.cc` (`421`), `unix/processes.cc` (`441`), `linux/linux-namespaces.cc` (`203`), `linux/processes.cc` (`410`).
 - **A.3 Store DB & GC (`crates/nix-store-os`):** SQLite `/nix/var/nix/db/db.sqlite`, local registration, GC roots, `local-gc.cc` (`152`), `local-binary-cache-store.cc` (`162`), `indirect-root-store.cc` (`47`), `store-registration.cc` (`169`).
 - **A.4 Daemon RPC:** `uds-remote-store.cc` (`121`) + `serve-protocol-connection.cc` (`107`) to interoperate with `nix-daemon` during bootstrap.

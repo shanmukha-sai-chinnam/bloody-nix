@@ -1,0 +1,100 @@
+namespace nix_store.make_content_addressed
+
+// Tests for `nix_store.make_content_addressed`.
+
+test "make_content_addressed rewrites a dependency and its dependent deterministically" {
+    let store = nix_store.store_dir_config.default_config()
+    let dep_old = nix_store.store_path.parse("00000000000000000000000000000000-dep")?
+    let app_old = nix_store.store_path.parse("11111111111111111111111111111111-app")?
+
+    let dep_nar = nix_util.nar.dump_node_archive(.Regular {
+        executable: false,
+        contents: std.bytes.of_str("lib"),
+    })?
+    let app_nar = nix_util.nar.dump_node_archive(.Regular {
+        executable: false,
+        contents: std.bytes.of_str("uses ${store.print_store_path(dep_old)}"),
+    })?
+
+    let dep_item = nix_store.export_import.ExportedPath {
+        info: nix_store.path_info.ValidPathInfo {
+            path: dep_old.clone(),
+            deriver: .None,
+            nar_hash: nix_util.hash.hash_bytes(.SHA256, dep_nar.view_of()),
+            references: Vec.new<nix_store.store_path.StorePath>(),
+            registration_time: 0u64,
+            nar_size: dep_nar.len(),
+            ultimate: false,
+            sigs: Vec.new<nix_store.path_info.NamedSignature>(),
+            ca: .None,
+        },
+        nar_bytes: dep_nar,
+    }
+    let app_refs = Vec.new<nix_store.store_path.StorePath>()
+    app_refs.push(dep_old.clone())
+    let app_item = nix_store.export_import.ExportedPath {
+        info: nix_store.path_info.ValidPathInfo {
+            path: app_old.clone(),
+            deriver: .None,
+            nar_hash: nix_util.hash.hash_bytes(.SHA256, app_nar.view_of()),
+            references: app_refs,
+            registration_time: 0u64,
+            nar_size: app_nar.len(),
+            ultimate: false,
+            sigs: Vec.new<nix_store.path_info.NamedSignature>(),
+            ca: .None,
+        },
+        nar_bytes: app_nar,
+    }
+
+    let items = Vec.new<nix_store.export_import.ExportedPath>()
+    items.push(dep_item)
+    items.push(app_item)
+
+    let res = make_content_addressed(store, store, items.view_of())?
+    assert res.rewritten.len() == 2u64
+    let dep_new = res.rewritten[0].info.path
+    let app_new = res.rewritten[1].info.path
+    assert dep_new != dep_old
+    assert app_new != app_old
+    assert dep_new.name() == "dep"
+    assert app_new.name() == "app"
+    assert res.rewritten[0].info.ca.is_some()
+    assert res.rewritten[1].info.references.len() == 1u64
+    assert res.rewritten[1].info.references[0] == dep_new
+    assert res.remappings.get_cloned(dep_old.to_str()) == .Some(dep_new.clone())
+    assert res.remappings.get_cloned(app_old.to_str()) == .Some(app_new.clone())
+}
+
+test "make_content_addressed handles self-referencing paths" {
+    let store = nix_store.store_dir_config.default_config()
+    let old_p = nix_store.store_path.parse("22222222222222222222222222222222-self")?
+    let nar = nix_util.nar.dump_node_archive(.Regular {
+        executable: false,
+        contents: std.bytes.of_str("self=${store.print_store_path(old_p)}"),
+    })?
+    let refs = Vec.new<nix_store.store_path.StorePath>()
+    refs.push(old_p.clone())
+    let items = Vec.new<nix_store.export_import.ExportedPath>()
+    items.push(nix_store.export_import.ExportedPath {
+        info: nix_store.path_info.ValidPathInfo {
+            path: old_p.clone(),
+            deriver: .None,
+            nar_hash: nix_util.hash.hash_bytes(.SHA256, nar.view_of()),
+            references: refs,
+            registration_time: 0u64,
+            nar_size: nar.len(),
+            ultimate: false,
+            sigs: Vec.new<nix_store.path_info.NamedSignature>(),
+            ca: .None,
+        },
+        nar_bytes: nar,
+    })
+
+    let res = make_content_addressed(store, store, items.view_of())?
+    let new_p = res.rewritten[0].info.path
+    assert new_p != old_p
+    assert res.rewritten[0].info.references.len() == 1u64
+    assert res.rewritten[0].info.references[0] == new_p
+    assert res.rewritten[0].info.nar_hash == nix_util.hash.hash_bytes(.SHA256, res.rewritten[0].nar_bytes.view_of())
+}

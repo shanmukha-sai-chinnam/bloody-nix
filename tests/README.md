@@ -4,7 +4,7 @@ Full multi-layer testing strategy covering unit invariants, language evals, CLI 
 
 | Layer | Location | Runner | Current Coverage |
 |---|---|---|---|
-| Unit & invariant tests | `crates/*/*_tests.blood` | `blood test --release` | 258 / 258 across all 4 library crates (incl. `misc_unit_tests`, `invariants_tests`, `i64::MIN / -1`, shadowing) |
+| Unit & invariant tests | `crates/*/*_tests.blood` | `blood test --release` | 262 / 262 across all 4 library crates (incl. `misc_unit_tests`, `invariants_tests`, `i64::MIN / -1`, shadowing) |
 | Golden snapshots | `tests/eval/*.{nix,out,json}`, `tests/store/*.{drv,expected-path}` | `scripts/test_suite.sh` | 8 multi-feature `.nix` programs (precedence, scoping, escapes, assoc, `rec`, `//`, `++`, `or`, `?`) |
 | Negative / exact-span tests | `tests/parse/err_*.{nix,err}`, `tests/eval/err_*.{nix,err}` | `scripts/test_suite.sh` | 18 error fixtures (lex spans incl. `4:3`, `2:1`, `2:7`, `1:1`; overflow, div0, type errors, syntax errors) |
 | End-to-end CLI integration | `tests/integration/run.sh` | `scripts/test_suite.sh` | 83 checks (`bloody-nix-hash` 5 algos × 6 chunk sizes + binary + complex NAR tree + `convert` matrix + adversarial flags; `bloody-nix-eval` flag order, depth limit, adversarial args) |
@@ -16,7 +16,7 @@ Run locally:
 
 ```sh
 ./scripts/check.sh              # check, lint, VM + native tests, CLI smoke, 42 golden/store/lib + 83 integration + 80 diff fuzz + docs
-./scripts/check.sh --sanitizers # also run --guard, --ubsan, and --asan (all 258 tests)
+./scripts/check.sh --sanitizers # also run --guard, --ubsan, and --asan (all 262 tests)
 ./scripts/test_suite.sh --fuzz  # also run deterministic fuzz tests on the VM engine
 python3 ./scripts/diff_fuzz.py --eval-bin <path> --count 250 --seed 42
 ./scripts/bench.sh              # build time, CLI throughput, and peak RSS

@@ -1,0 +1,263 @@
+namespace nix_store.export_import
+
+// Zero-FFI port of `src/libstore/export-import.cc` (`97` lines) and
+// `src/libstore/include/nix/store/export-import.hh`.
+//
+// Encodes and decodes `nix-store --export` / `--import` byte streams:
+//   ( 1 <NAR bytes> <u64=0x4558494e> <store-path> <refs...> <deriver> <u64=0|1 [sig]> )* 0
+
+/// Export stream magic number (`"NIXE"` in little-endian).
+pub const EXPORT_MAGIC: u64 = 0x4558494eu64
+
+/// Errors raised when exporting or importing store path streams.
+@derive(Eq, Show)
+pub enum ExportImportError {
+    BadRecordTag { tag: u64 }
+    BadMagic { got: u64 }
+    HashChanged { path: str, expected: str, got: str }
+    BadArchive { err: nix_util.nar.BadArchive }
+    Wire { err: nix_util.serialise.SerialiseError }
+    CommonProto { err: nix_store.common_protocol.CommonProtoError }
+    StoreDir { err: nix_store.store_dir_config.StoreDirError }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn ExportImportError.message(err: ExportImportError) -> str {
+    match err {
+        .BadRecordTag { tag } => "input doesn't look like something created by 'nix-store --export' (got tag ${tag})"
+        .BadMagic { got } => "Nix archive cannot be imported; wrong format (got magic ${got})"
+        .HashChanged { path, expected, got } => "hash of path '${path}' has changed from '${expected}' to '${got}'!"
+        .BadArchive { err: a } => "bad NAR archive: ${a}"
+        .Wire { err: w } => "wire error: ${w}"
+        .CommonProto { err: c } => c.message()
+        .StoreDir { err: s } => s.message()
+    }
+}
+
+/// A single exported store path entry paired with its raw NAR bytes.
+@derive(Eq, Show)
+pub struct ExportedPath {
+    pub info: nix_store.path_info.ValidPathInfo
+    pub nar_bytes: Vec<u8>
+}
+
+/// Writes a single entry into an export stream (ports `exportPath`).
+/// Refuses to export when `info.nar_hash` is non-zero and does not match `nar_bytes`.
+pub fn write_exported_path(
+    mut w: nix_util.serialise.WireWriter,
+    store: nix_store.store_dir_config.StoreDirConfig,
+    info: nix_store.path_info.ValidPathInfo,
+    nar_bytes: [u8],
+) fails { ExportImportError } {
+    let actual = nix_util.hash.hash_bytes(.SHA256, nar_bytes)
+    let zero_h = nix_util.hash.zero(info.nar_hash.algo)
+    if info.nar_hash != zero_h && actual != info.nar_hash {
+        fail .HashChanged {
+            path: store.print_store_path(info.path),
+            expected: info.nar_hash.to_str(.Nix32, true),
+            got: actual.to_str(.Nix32, true),
+        }
+    }
+
+    w.write_bytes(nar_bytes)
+    w.write_u64_le(EXPORT_MAGIC)
+    nix_store.common_protocol.write_store_path(mut w, store, info.path)
+
+    let ref_strs = Vec.with_capacity<str>(info.references.len())
+    for i in 0..info.references.len() {
+        ref_strs.push(store.print_store_path(info.references[i]))
+    }
+    w.write_strings(ref_strs.view_of())
+
+    nix_store.common_protocol.write_opt_store_path(mut w, store, info.deriver)
+    w.write_u64_le(0u64)
+}
+
+/// Exports `items` in order as a complete `nix-store --export` byte stream
+/// (ports `exportPaths`; caller supplies topologically sorted items).
+pub fn export_paths_bytes(
+    store: nix_store.store_dir_config.StoreDirConfig,
+    items: [ExportedPath],
+) -> Vec<u8> fails { ExportImportError } {
+    let w = nix_util.serialise.writer()
+    for i in 0..items.len() {
+        w.write_u64_le(1u64)
+        write_exported_path(mut w, store, items[i].info, items[i].nar_bytes.view_of())?
+    }
+    w.write_u64_le(0u64)
+    w.into_vec()
+}
+
+// Advances `pos` past a single NAR node framed inside a larger byte slice.
+priv fn scan_nar_node(data: [u8], mut pos: u64, depth: u64) fails { ExportImportError } {
+    if depth > nix_util.nar.NAR_MAX_DEPTH {
+        fail .BadArchive { err: .MaxDepthExceeded }
+    }
+    nix_util.nar.expect_tag_at(data, mut pos, "(") catch {
+        err => { fail .BadArchive { err: err } }
+    }
+    nix_util.nar.expect_tag_at(data, mut pos, "type") catch {
+        err => { fail .BadArchive { err: err } }
+    }
+    let kind = nix_util.nar.read_str_at(data, mut pos, nix_util.nar.NAR_MAX_TAG) catch {
+        err => { fail .BadArchive { err: err } }
+    }
+    if kind == "regular" {
+        let tag = nix_util.nar.read_str_at(data, mut pos, nix_util.nar.NAR_MAX_TAG) catch {
+            err => { fail .BadArchive { err: err } }
+        }
+        if tag == "executable" {
+            let _ = nix_util.nar.read_str_at(data, mut pos, 0u64) catch {
+                err => { fail .BadArchive { err: err } }
+            }
+            nix_util.nar.expect_tag_at(data, mut pos, "contents") catch {
+                err => { fail .BadArchive { err: err } }
+            }
+        } else if tag != "contents" {
+            fail .BadArchive { err: .ExpectedTag { expected: "contents", got: tag } }
+        }
+        let len = nix_util.nar.read_u64_at(data, mut pos) catch {
+            err => { fail .BadArchive { err: err } }
+        }
+        if len > data.len() - pos {
+            fail .BadArchive { err: .Serialise { err: .UnexpectedEof } }
+        }
+        pos += len
+        nix_util.nar.read_pad_at(data, mut pos, len) catch {
+            err => { fail .BadArchive { err: err } }
+        }
+    } else if kind == "symlink" {
+        nix_util.nar.expect_tag_at(data, mut pos, "target") catch {
+            err => { fail .BadArchive { err: err } }
+        }
+        let target = nix_util.nar.read_str_at(data, mut pos, nix_util.nar.NAR_MAX_TARGET) catch {
+            err => { fail .BadArchive { err: err } }
+        }
+        nix_util.nar.validate_symlink_target(target) catch {
+            err => { fail .BadArchive { err: err } }
+        }
+    } else if kind == "directory" {
+        while true {
+            let tag = nix_util.nar.read_str_at(data, mut pos, nix_util.nar.NAR_MAX_TAG) catch {
+                err => { fail .BadArchive { err: err } }
+            }
+            if tag == ")" {
+                return
+            }
+            if tag != "entry" {
+                fail .BadArchive { err: .ExpectedTag { expected: "entry", got: tag } }
+            }
+            nix_util.nar.expect_tag_at(data, mut pos, "(") catch {
+                err => { fail .BadArchive { err: err } }
+            }
+            nix_util.nar.expect_tag_at(data, mut pos, "name") catch {
+                err => { fail .BadArchive { err: err } }
+            }
+            let _ = nix_util.nar.read_str_at(data, mut pos, nix_util.nar.NAR_MAX_NAME) catch {
+                err => { fail .BadArchive { err: err } }
+            }
+            nix_util.nar.expect_tag_at(data, mut pos, "node") catch {
+                err => { fail .BadArchive { err: err } }
+            }
+            scan_nar_node(data, mut pos, depth + 1u64)?
+            nix_util.nar.expect_tag_at(data, mut pos, ")") catch {
+                err => { fail .BadArchive { err: err } }
+            }
+        }
+    } else {
+        fail .BadArchive { err: .UnknownNodeType { got: kind } }
+    }
+    nix_util.nar.expect_tag_at(data, mut pos, ")") catch {
+        err => { fail .BadArchive { err: err } }
+    }
+}
+
+priv fn scan_embedded_nar(data: [u8], start: u64) -> u64 fails { ExportImportError } {
+    if start > data.len() {
+        fail .BadArchive { err: .Serialise { err: .UnexpectedEof } }
+    }
+    let slice = data[start..data.len()]
+    let pos: u64 = 0u64
+    let magic = nix_util.nar.read_str_at(slice, mut pos, nix_util.nar.NAR_VERSION_MAGIC_1.len()) catch {
+        _ => { fail .BadArchive { err: .InvalidMagic } }
+    }
+    if magic != nix_util.nar.NAR_VERSION_MAGIC_1 {
+        fail .BadArchive { err: .InvalidMagic }
+    }
+    scan_nar_node(slice, mut pos, 0u64)?
+    start + pos
+}
+
+/// Decodes a complete `nix-store --export` byte stream into `ExportedPath` entries
+/// (ports `importPaths`, validating embedded NAR structure and `EXPORT_MAGIC`).
+pub fn import_paths_bytes(
+    store: nix_store.store_dir_config.StoreDirConfig,
+    stream: [u8],
+) -> Vec<ExportedPath> fails { ExportImportError } {
+    let out = Vec.new<ExportedPath>()
+    let r = nix_util.serialise.reader_from_slice(stream)
+    while true {
+        let tag = r.read_u64_le() catch {
+            err => { fail .Wire { err: err } }
+        }
+        if tag == 0u64 {
+            break
+        }
+        if tag != 1u64 {
+            fail .BadRecordTag { tag: tag }
+        }
+        let nar_start = r.pos()
+        let nar_end = scan_embedded_nar(stream, nar_start)?
+        let nar_bytes = r.read_exact(nar_end - nar_start) catch {
+            err => { fail .Wire { err: err } }
+        }
+        let _ = nix_util.nar.parse_dump(nar_bytes.view_of()) catch {
+            err => { fail .BadArchive { err: err } }
+        }
+        let magic = r.read_u64_le() catch {
+            err => { fail .Wire { err: err } }
+        }
+        if magic != EXPORT_MAGIC {
+            fail .BadMagic { got: magic }
+        }
+        let sp = nix_store.common_protocol.read_store_path(mut r, store) catch {
+            err => { fail .CommonProto { err: err } }
+        }
+        let raw_refs = r.read_strings() catch {
+            err => { fail .Wire { err: err } }
+        }
+        let refs = Vec.with_capacity<nix_store.store_path.StorePath>(raw_refs.len())
+        for i in 0..raw_refs.len() {
+            let rp = store.parse_store_path(raw_refs[i]) catch {
+                err => { fail .StoreDir { err: err } }
+            }
+            refs.push(rp)
+        }
+        let deriver = nix_store.common_protocol.read_opt_store_path(mut r, store) catch {
+            err => { fail .CommonProto { err: err } }
+        }
+        let sig_flag = r.read_u64_le() catch {
+            err => { fail .Wire { err: err } }
+        }
+        if sig_flag == 1u64 {
+            // Skip legacy signature string per upstream importPaths.
+            let _ = r.read_string() catch {
+                err => { fail .Wire { err: err } }
+            }
+        }
+        let nar_h = nix_util.hash.hash_bytes(.SHA256, nar_bytes.view_of())
+        let info = nix_store.path_info.ValidPathInfo {
+            path: sp,
+            deriver: deriver,
+            nar_hash: nar_h,
+            references: refs,
+            registration_time: 0u64,
+            nar_size: nar_bytes.len(),
+            ultimate: false,
+            sigs: Vec.new<nix_store.path_info.NamedSignature>(),
+            ca: .None,
+        }
+        out.push(ExportedPath { info: info, nar_bytes: nar_bytes })
+    }
+    out
+}

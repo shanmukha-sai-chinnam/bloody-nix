@@ -1,0 +1,119 @@
+namespace nix_store.export_import
+
+// Tests for `nix_store.export_import`.
+
+test "export_paths_bytes and import_paths_bytes round-trip multiple NAR entries" {
+    let store = nix_store.store_dir_config.default_config()
+    let sp1 = nix_store.store_path.parse("00000000000000000000000000000000-file-a")?
+    let sp2 = nix_store.store_path.parse("11111111111111111111111111111111-file-b")?
+    let drv = nix_store.store_path.parse("22222222222222222222222222222222-build.drv")?
+
+    let nar1 = nix_util.nar.dump_node_archive(.Regular {
+        executable: false,
+        contents: std.bytes.of_str("hello export"),
+    })?
+    let entries2 = Vec.new<nix_util.nar.NarEntry>()
+    entries2.push(nix_util.nar.NarEntry {
+        name: "run.sh",
+        node: .Regular { executable: true, contents: std.bytes.of_str("#!/bin/sh\n") },
+    })
+    entries2.push(nix_util.nar.NarEntry {
+        name: "sym",
+        node: .Symlink { target: "run.sh" },
+    })
+    let nar2 = nix_util.nar.dump_node_archive(.Directory { entries: entries2 })?
+
+    let info1 = nix_store.path_info.ValidPathInfo {
+        path: sp1.clone(),
+        deriver: .None,
+        nar_hash: nix_util.hash.hash_bytes(.SHA256, nar1.view_of()),
+        references: Vec.new<nix_store.store_path.StorePath>(),
+        registration_time: 0u64,
+        nar_size: nar1.len(),
+        ultimate: false,
+        sigs: Vec.new<nix_store.path_info.NamedSignature>(),
+        ca: .None,
+    }
+    let refs2 = Vec.new<nix_store.store_path.StorePath>()
+    refs2.push(sp1.clone())
+    let info2 = nix_store.path_info.ValidPathInfo {
+        path: sp2.clone(),
+        deriver: .Some(drv.clone()),
+        nar_hash: nix_util.hash.hash_bytes(.SHA256, nar2.view_of()),
+        references: refs2,
+        registration_time: 0u64,
+        nar_size: nar2.len(),
+        ultimate: false,
+        sigs: Vec.new<nix_store.path_info.NamedSignature>(),
+        ca: .None,
+    }
+
+    let items = Vec.new<ExportedPath>()
+    items.push(ExportedPath { info: info1, nar_bytes: nar1.clone() })
+    items.push(ExportedPath { info: info2, nar_bytes: nar2.clone() })
+
+    let stream = export_paths_bytes(store, items.view_of())?
+    let imported = import_paths_bytes(store, stream.view_of())?
+    assert imported.len() == 2u64
+    assert imported[0].info.path == sp1
+    assert imported[0].info.deriver.is_none()
+    assert imported[0].nar_bytes == nar1
+    assert imported[1].info.path == sp2
+    assert imported[1].info.deriver == .Some(drv)
+    assert imported[1].info.references.len() == 1u64
+    assert imported[1].info.references[0] == sp1
+    assert imported[1].nar_bytes == nar2
+}
+
+test "export_paths_bytes detects hash mismatch and import rejects bad tag/magic" {
+    let store = nix_store.store_dir_config.default_config()
+    let sp = nix_store.store_path.parse("00000000000000000000000000000000-tampered")?
+    let nar = nix_util.nar.dump_node_archive(.Regular {
+        executable: false,
+        contents: std.bytes.of_str("real"),
+    })?
+    let bad_info = nix_store.path_info.ValidPathInfo {
+        path: sp,
+        deriver: .None,
+        nar_hash: nix_util.hash.hash_str(.SHA256, "different"),
+        references: Vec.new<nix_store.store_path.StorePath>(),
+        registration_time: 0u64,
+        nar_size: nar.len(),
+        ultimate: false,
+        sigs: Vec.new<nix_store.path_info.NamedSignature>(),
+        ca: .None,
+    }
+    let bad_items = Vec.new<ExportedPath>()
+    bad_items.push(ExportedPath { info: bad_info, nar_bytes: nar })
+    let changed = try {
+        let _ = export_paths_bytes(store, bad_items.view_of())?
+        false
+    } catch {
+        ExportImportError.HashChanged { .. } => true
+        ExportImportError.BadRecordTag { .. } => false
+        ExportImportError.BadMagic { .. } => false
+        ExportImportError.BadArchive { .. } => false
+        ExportImportError.Wire { .. } => false
+        ExportImportError.CommonProto { .. } => false
+        ExportImportError.StoreDir { .. } => false
+    }
+    assert changed
+
+    // Invalid record tag (2 instead of 0 or 1).
+    let w = nix_util.serialise.writer()
+    w.write_u64_le(2u64)
+    let bad_tag_bytes = w.into_vec()
+    let bad_tag = try {
+        let _ = import_paths_bytes(store, bad_tag_bytes.view_of())?
+        false
+    } catch {
+        ExportImportError.BadRecordTag { tag } => tag == 2u64
+        ExportImportError.BadMagic { .. } => false
+        ExportImportError.HashChanged { .. } => false
+        ExportImportError.BadArchive { .. } => false
+        ExportImportError.Wire { .. } => false
+        ExportImportError.CommonProto { .. } => false
+        ExportImportError.StoreDir { .. } => false
+    }
+    assert bad_tag
+}

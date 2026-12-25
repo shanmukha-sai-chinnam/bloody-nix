@@ -142,20 +142,16 @@ pub fn rewrite_equal_bytes(input: [u8], from: [u8], to: [u8]) -> Option<RewriteR
     .Some(RewriteResult { output: out, matches: matches })
 }
 
-/// Computes the self-reference-masked hash of `data` using `algo` and `modulus`
-/// (ports `nix::MaskedHashSink`): replaces every occurrence of `modulus` with
-/// NUL bytes, hashes the rewritten bytes, then appends `"|<offset>"` for each
-/// match offset in ascending order.
-pub fn masked_hash(algo: nix_util.hash.HashAlgorithm, data: str, modulus: str) -> (nix_util.hash.Hash, u64) {
-    let db = std.bytes.of_str(data)
+/// Computes the self-reference-masked hash over raw bytes (binary-safe).
+pub fn masked_hash_bytes(algo: nix_util.hash.HashAlgorithm, data: [u8], modulus: str) -> (nix_util.hash.Hash, u64) {
     let mb = std.bytes.of_str(modulus)
     let zeros = Vec.with_capacity<u8>(mb.len())
     for _ in 0..mb.len() {
         zeros.push(0u8)
     }
-    let rw = rewrite_equal_bytes(db.view_of(), mb.view_of(), zeros.view_of())
+    let rw = rewrite_equal_bytes(data, mb.view_of(), zeros.view_of())
     let .Some(res) = rw else {
-        return (nix_util.hash.hash_bytes(algo, db.view_of()), db.len())
+        return (nix_util.hash.hash_bytes(algo, data), data.len())
     }
     let hasher_buf = std.bytes.Bytes.with_capacity(res.output.len() + res.matches.len() * 12u64)
     hasher_buf.push_bytes(res.output.view_of())
@@ -163,5 +159,14 @@ pub fn masked_hash(algo: nix_util.hash.HashAlgorithm, data: str, modulus: str) -
         hasher_buf.push_str("|${res.matches[i]}")
     }
     let h = nix_util.hash.hash_bytes(algo, hasher_buf.view_of())
-    (h, db.len())
+    (h, data.len())
+}
+
+/// Computes the self-reference-masked hash of `data` using `algo` and `modulus`
+/// (ports `nix::MaskedHashSink`): replaces every occurrence of `modulus` with
+/// NUL bytes, hashes the rewritten bytes, then appends `"|<offset>"` for each
+/// match offset in ascending order.
+pub fn masked_hash(algo: nix_util.hash.HashAlgorithm, data: str, modulus: str) -> (nix_util.hash.Hash, u64) {
+    let db = std.bytes.of_str(data)
+    masked_hash_bytes(algo, db.view_of(), modulus)
 }
