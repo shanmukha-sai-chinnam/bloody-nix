@@ -33,6 +33,7 @@ bloody-nix/
 ├── nix-store/
 │   ├── package.blood
 │   ├── content_address.blood
+│   ├── nar_info.blood
 │   ├── path_info.blood
 │   ├── store_dir_config.blood
 │   ├── store_path.blood
@@ -221,6 +222,7 @@ bloody-nix/
 | `nix_store.content_address` | `Xp::GitHashing` gate | Zero-FFI `ContentAddressMethod`, `ContentAddress`, `StoreReferences`, `ContentAddressWithReferences` |
 | `nix_store.store_dir_config` | `computeStorePath` FS overload | Zero-FFI store path hashing (`make_store_path`, `make_output_path`, `make_fixed_output_path_from_ca`); matches `nix 2.35.6` `builtins.toFile` |
 | `nix_store.path_info` | JSON V1-V3 codecs | Zero-FFI `ValidPathInfo`, `fingerprint`, Ed25519 `sign`/`check_signatures` (reusing `nix_util.crypto`), `is_content_addressed` |
+| `nix_store.nar_info` | JSON V1/V2 codecs | Full `.narinfo` parser/serializer with line-numbered errors, `bzip2` default, `unknown-deriver`, Ed25519 verification |
 
 ## Toolchain Notes
 

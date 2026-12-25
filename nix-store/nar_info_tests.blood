@@ -1,0 +1,72 @@
+namespace nix_store.nar_info
+
+// Tests for `nix_store.nar_info`.
+
+test "NarInfo parses, round-trips, verifies Ed25519 signature, and rejects corrupt files" {
+    let store = nix_store.store_dir_config.default_config()
+    let nh = nix_util.hash.hash_str(.SHA256, "example-nar")
+    let nh_str = nh.to_str(.Nix32, true)
+    let fh = nix_util.hash.hash_str(.SHA256, "example-zst")
+    let fh_str = fh.to_str(.Nix32, true)
+
+    let sp = nix_store.store_path.parse("00000000000000000000000000000000-hello")?
+    let drv = nix_store.store_path.parse("11111111111111111111111111111111-hello.drv")?
+    let info = nix_store.path_info.ValidPathInfo {
+        path: sp,
+        deriver: .Some(drv),
+        nar_hash: nh,
+        references: [],
+        registration_time: 0u64,
+        nar_size: 1024u64,
+        ultimate: false,
+        sigs: [],
+        ca: .None,
+    }
+
+    let seed: [u8; 32] = [
+        0x9du8, 0x61u8, 0xb1u8, 0x9du8, 0xefu8, 0xfdu8, 0x5au8, 0x60u8,
+        0xbau8, 0x84u8, 0x4au8, 0xf4u8, 0x92u8, 0xecu8, 0x2cu8, 0xc4u8,
+        0x44u8, 0x49u8, 0xc5u8, 0x69u8, 0x7bu8, 0x32u8, 0x69u8, 0x19u8,
+        0x70u8, 0x3bu8, 0xacu8, 0x03u8, 0x1cu8, 0xaeu8, 0x7fu8, 0x60u8,
+    ]
+    let sk = nix_util.crypto.secret_key_from_seed(seed)
+    let pk = sk.public_key()
+    info.sign(store, "cache.nixos.org-1", sk)?
+    let sig_line = info.sigs[0].format()
+
+    let text = "StorePath: /nix/store/00000000000000000000000000000000-hello\nURL: nar/abc.nar.zst\nCompression: zstd\nFileHash: ${fh_str}\nFileSize: 512\nNarHash: ${nh_str}\nNarSize: 1024\nReferences: \nDeriver: 11111111111111111111111111111111-hello.drv\nSig: ${sig_line}\n"
+
+    let parsed = parse(store, text, "abc.narinfo")?
+    assert parsed.url == "nar/abc.nar.zst"
+    assert parsed.compression == .Zstd
+    assert parsed.file_size == 512u64
+    assert parsed.info.nar_size == 1024u64
+    assert parsed.to_str(store) == text
+
+    let trusted = Map.new<str, nix_util.crypto.PublicKey>()
+    let _ = trusted.insert("cache.nixos.org-1", pk)
+    assert parsed.info.check_signatures(store, trusted)? == 1u64
+
+    // Missing NarSize fails with Corrupt.
+    let bad = "StorePath: /nix/store/00000000000000000000000000000000-hello\nURL: x\nNarHash: ${nh_str}\n"
+    let missing_size = try {
+        let _ = parse(store, bad, "bad.narinfo")?
+        false
+    } catch {
+        NarInfoError.Corrupt { .. } => true
+        NarInfoError.StoreDir { .. } => false
+        NarInfoError.StorePath { .. } => false
+        NarInfoError.PathInfo { .. } => false
+        NarInfoError.ContentAddress { .. } => false
+    }
+    assert missing_size
+}
+
+test "NarInfo defaults empty compression to bzip2 and accepts unknown-deriver" {
+    let store = nix_store.store_dir_config.default_config()
+    let nh_str = nix_util.hash.hash_str(.SHA256, "x").to_str(.Nix32, true)
+    let text = "StorePath: /nix/store/00000000000000000000000000000000-x\nURL: nar/x\nCompression: \nNarHash: ${nh_str}\nNarSize: 1\nDeriver: unknown-deriver\n"
+    let ni = parse(store, text, "x.narinfo")?
+    assert ni.compression == .Bzip2
+    assert ni.info.deriver.is_none()
+}
