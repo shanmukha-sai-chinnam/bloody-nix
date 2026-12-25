@@ -32,6 +32,7 @@ bloody-nix/
 │   └── main.blood
 ├── nix-expr/
 │   ├── package.blood
+│   ├── print_literal.blood
 │   ├── search_path.blood
 │   ├── symbol_table.blood
 │   └── *_tests.blood
@@ -246,6 +247,7 @@ bloody-nix/
 | `nix_store.path_with_outputs` | `followLinksToStorePathWithOutputs` | Zero-FFI `StorePathWithOutputs` (`!` split, sorted dedup outputs, round-trip) |
 | `nix_expr.search_path` | — | Zero-FFI `LookupPath` / `Prefix` (`NIX_PATH` parsing + `/` boundary matching) |
 | `nix_expr.symbol_table` | `BumpMemoryResource` + `concurrent_flat_set` | Single-threaded interning `SymbolTable` with 1-based `Symbol` + `NO_SYMBOL` sentinel |
+| `nix_expr.print_literal` | `*(i + 1)` without end check | Guards `i + 1 < bv.len()` on `\${` escaping; exact `is_reserved_keyword`/`is_var_name`/`print_identifier` |
 
 ## Toolchain Notes
 

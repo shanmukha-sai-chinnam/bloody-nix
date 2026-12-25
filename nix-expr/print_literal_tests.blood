@@ -1,0 +1,33 @@
+namespace nix_expr.print_literal
+
+// Tests for `nix_expr.print_literal`.
+
+test "print_literal_string escapes quotes, controls, and interpolation safely" {
+    assert print_literal_string("hello", u64.MAX, false) == "\"hello\""
+    assert print_literal_string("a\"b\\c\n\r\t", u64.MAX, false) == "\"a\\\"b\\\\c\\n\\r\\t\""
+    assert print_literal_string("$${x}", u64.MAX, false) == "\"\\$${x}\""
+    // Trailing '$' must not trigger out-of-bounds read or escaping.
+    assert print_literal_string("cost$", u64.MAX, false) == "\"cost$$\""
+    assert print_literal_string("abcdef", 3u64, false) == "\"abc\" «3 bytes elided»"
+    assert print_literal_string("abcd", 3u64, false) == "\"abc\" «1 byte elided»"
+    assert print_literal_bool(true) == "true"
+    assert print_literal_bool(false) == "false"
+}
+
+test "is_reserved_keyword, is_var_name, and print_identifier" {
+    assert is_reserved_keyword("let")
+    assert is_reserved_keyword("inherit")
+    assert !is_reserved_keyword("or")
+
+    assert is_var_name("foo-bar_1'")
+    assert !is_var_name("1abc")
+    assert !is_var_name("let")
+    assert !is_var_name("")
+
+    assert print_identifier("") == "\"\""
+    assert print_identifier("let") == "\"let\""
+    assert print_identifier("or") == "or"
+    assert print_identifier("foo-bar") == "foo-bar"
+    assert print_identifier("a.b") == "\"a.b\""
+    assert print_identifier("1x") == "\"1x\""
+}

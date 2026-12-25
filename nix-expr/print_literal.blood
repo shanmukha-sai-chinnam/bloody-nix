@@ -1,0 +1,115 @@
+namespace nix_expr.print_literal
+
+// Zero-FFI port of literal and identifier printing from `src/libexpr/print.cc` (`687` lines).
+//
+// Safety improvement over C++: guards `i + 1 < bv.len()` before checking `${`
+// (upstream `print.cc:56` reads `*(i + 1)` without an explicit end check).
+
+/// Returns `true` when `s` is a Nix keyword that must be quoted as an attribute name
+/// (ports `nix::isReservedKeyword`).
+pub fn is_reserved_keyword(s: str) -> bool {
+    s == "if"
+        || s == "then"
+        || s == "else"
+        || s == "assert"
+        || s == "with"
+        || s == "let"
+        || s == "in"
+        || s == "rec"
+        || s == "inherit"
+}
+
+priv fn is_ident_start(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+}
+
+priv fn is_ident_char(c: u8) -> bool {
+    is_ident_start(c) || (c >= '0' && c <= '9') || c == '\'' || c == '-'
+}
+
+/// Returns `true` if `s` is a valid Nix variable name (ports `isVarName`).
+pub fn is_var_name(s: str) -> bool {
+    if s.is_empty() || is_reserved_keyword(s) {
+        return false
+    }
+    let bytes = std.bytes.of_str(s)
+    let bv = bytes.view_of()
+    if !is_ident_start(bv[0]) {
+        return false
+    }
+    for i in 1..bv.len() {
+        if !is_ident_char(bv[i]) {
+            return false
+        }
+    }
+    true
+}
+
+/// Formats a Nix boolean literal (`"true"` or `"false"`) (ports `printLiteralBool`).
+pub fn print_literal_bool(b: bool) -> str {
+    if b { "true" } else { "false" }
+}
+
+/// Formats an elision marker matching Nix's `printElided`.
+pub fn print_elided(count: u64, single: str, plural: str, ansi: bool) -> str {
+    let unit = if count == 1u64 { single } else { plural }
+    let body = "«${count} ${unit} elided»"
+    if ansi {
+        "${nix_util.ansicolor.FAINT}${body}${nix_util.ansicolor.NORMAL}"
+    } else {
+        body
+    }
+}
+
+/// Formats a Nix double-quoted string literal with `\${` escaping and optional
+/// byte elision (ports `printLiteralString`).
+pub fn print_literal_string(s: str, max_len: u64, ansi: bool) -> str {
+    let bytes = std.bytes.of_str(s)
+    let bv = bytes.view_of()
+    let out = std.bytes.Bytes.new()
+    if ansi {
+        out.push_str(nix_util.ansicolor.MAGENTA)
+    }
+    out.push_byte('"')
+    let i: u64 = 0u64
+    while i < bv.len() {
+        if i >= max_len {
+            out.push_str("\" ")
+            out.push_str(print_elided(bv.len() - i, "byte", "bytes", ansi))
+            return out.into_str_lossy()
+        }
+        let b = bv[i]
+        if b == '"' || b == '\\' {
+            out.push_byte('\\')
+            out.push_byte(b)
+        } else if b == '\n' {
+            out.push_str("\\n")
+        } else if b == '\r' {
+            out.push_str("\\r")
+        } else if b == '\t' {
+            out.push_str("\\t")
+        } else if b == '$' && i + 1u64 < bv.len() && bv[i + 1u64] == '{' {
+            out.push_str("\\$")
+        } else {
+            out.push_byte(b)
+        }
+        i += 1u64
+    }
+    out.push_byte('"')
+    if ansi {
+        out.push_str(nix_util.ansicolor.NORMAL)
+    }
+    out.into_str_lossy()
+}
+
+/// Formats an attribute name, quoting empty strings, reserved keywords, and
+/// non-identifier strings (ports `printIdentifier`).
+pub fn print_identifier(s: str) -> str {
+    if s.is_empty() {
+        return "\"\""
+    }
+    if is_var_name(s) {
+        return s.clone()
+    }
+    print_literal_string(s, u64.MAX, false)
+}
