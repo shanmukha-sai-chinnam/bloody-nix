@@ -148,6 +148,12 @@ priv fn write_value(
                 err => { fail .Xml { err: err } }
             }
         }
+        .PrimOp { .. } => {
+            let empty = Vec.new<nix_util.xml_writer.XmlAttr>()
+            doc.write_empty_element("unevaluated", empty.view_of()) catch {
+                err => { fail .Xml { err: err } }
+            }
+        }
     }
 }
 

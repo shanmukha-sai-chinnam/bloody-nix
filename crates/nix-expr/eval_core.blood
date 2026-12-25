@@ -480,7 +480,7 @@ priv fn capture_default_src(mut p: Parser) -> str fails { EvalError } {
         else if k == .RParen && dp > 0u64 { dp -= 1u64 }
         else if k == .LBracket { db += 1u64 }
         else if k == .RBracket && db > 0u64 { db -= 1u64 }
-        else if k == .LBrace { dc += 1u64 }
+        else if k == .LBrace || k == .DollarLBrace { dc += 1u64 }
         else if k == .RBrace && dc > 0u64 { dc -= 1u64 }
         let _ = p.bump()
     }
@@ -548,6 +548,284 @@ priv fn parse_attrset_lambda_param(mut p: Parser) -> nix_expr.value.LambdaParam 
     .AttrSet { formals: formals, ellipsis: ellipsis, at_name: at_name }
 }
 
+priv fn primop_entry(name: str, arity: u64) -> (str, nix_expr.value.Value) {
+    (name.clone(), .PrimOp { name: name.clone(), arity: arity, args: Vec.new<nix_expr.value.Value>() })
+}
+
+priv fn make_builtins() -> nix_expr.value.Value {
+    let entries = Vec.new<(str, nix_expr.value.Value)>()
+    entries.push(primop_entry("typeOf", 1u64))
+    entries.push(primop_entry("isNull", 1u64))
+    entries.push(primop_entry("isBool", 1u64))
+    entries.push(primop_entry("isInt", 1u64))
+    entries.push(primop_entry("isFloat", 1u64))
+    entries.push(primop_entry("isString", 1u64))
+    entries.push(primop_entry("isPath", 1u64))
+    entries.push(primop_entry("isList", 1u64))
+    entries.push(primop_entry("isAttrs", 1u64))
+    entries.push(primop_entry("isFunction", 1u64))
+    entries.push(primop_entry("length", 1u64))
+    entries.push(primop_entry("head", 1u64))
+    entries.push(primop_entry("tail", 1u64))
+    entries.push(primop_entry("elem", 2u64))
+    entries.push(primop_entry("elemAt", 2u64))
+    entries.push(primop_entry("concatLists", 1u64))
+    entries.push(primop_entry("concatMap", 2u64))
+    entries.push(primop_entry("genList", 2u64))
+    entries.push(primop_entry("foldl'", 3u64))
+    entries.push(primop_entry("attrNames", 1u64))
+    entries.push(primop_entry("hasAttr", 2u64))
+    entries.push(primop_entry("getAttr", 2u64))
+    entries.push(primop_entry("listToAttrs", 1u64))
+    entries.push(primop_entry("toJSON", 1u64))
+    entries.push(primop_entry("fromJSON", 1u64))
+    entries.push(primop_entry("toXML", 1u64))
+    entries.push(primop_entry("toString", 1u64))
+    entries.push(primop_entry("stringLength", 1u64))
+    entries.push(primop_entry("compareVersions", 2u64))
+    entries.push(primop_entry("parseDrvName", 1u64))
+    entries.push(primop_entry("throw", 1u64))
+    entries.push(primop_entry("abort", 1u64))
+    .Attrs { entries: entries }
+}
+
+priv fn expect_str_val(v: nix_expr.value.Value) -> str fails { EvalError } {
+    match v {
+        .Str { value } => value.clone()
+        other => { fail .TypeError { expected: "string", got: other.type_name() } }
+    }
+}
+
+priv fn expect_list_val(v: nix_expr.value.Value) -> Vec<nix_expr.value.Value> fails { EvalError } {
+    match v {
+        .List { items } => items.clone()
+        other => { fail .TypeError { expected: "list", got: other.type_name() } }
+    }
+}
+
+priv fn value_to_nix_string(v: nix_expr.value.Value) -> str fails { EvalError } {
+    match v {
+        .Null => ""
+        .Bool { value } => if value { "1" } else { "" }
+        .Int { value } => "${value}"
+        .Float { raw } => raw.clone()
+        .Str { value } => value.clone()
+        .Path { value } => value.clone()
+        .List { items } => {
+            let out = std.bytes.Bytes.new()
+            for i in 0..items.len() {
+                if i > 0u64 {
+                    out.push_byte(' ')
+                }
+                out.push_str(value_to_nix_string(items[i])?)
+            }
+            out.into_str_lossy()
+        }
+        other => { fail .TypeError { expected: "string", got: other.type_name() } }
+    }
+}
+
+priv fn eval_primop(
+    name: str,
+    args: Vec<nix_expr.value.Value>,
+    depth: u64,
+) -> nix_expr.value.Value fails { EvalError } {
+    if depth >= MAX_DEPTH {
+        fail .DepthExceeded
+    }
+    if name == "typeOf" { return .Str { value: args[0].type_name() } }
+    if name == "isNull" { return .Bool { value: args[0] == .Null } }
+    if name == "isBool" { return .Bool { value: args[0].type_name() == "bool" } }
+    if name == "isInt" { return .Bool { value: args[0].type_name() == "int" } }
+    if name == "isFloat" { return .Bool { value: args[0].type_name() == "float" } }
+    if name == "isString" { return .Bool { value: args[0].type_name() == "string" } }
+    if name == "isPath" { return .Bool { value: args[0].type_name() == "path" } }
+    if name == "isList" { return .Bool { value: args[0].type_name() == "list" } }
+    if name == "isAttrs" { return .Bool { value: args[0].type_name() == "set" } }
+    if name == "isFunction" { return .Bool { value: args[0].type_name() == "lambda" } }
+    if name == "length" {
+        let items = expect_list_val(args[0])?
+        return .Int { value: items.len().to_i64() }
+    }
+    if name == "stringLength" {
+        let s = expect_str_val(args[0])?
+        return .Int { value: s.len().to_i64() }
+    }
+    if name == "head" {
+        let items = expect_list_val(args[0])?
+        if items.len() == 0u64 {
+            fail .Parse { message: "'head' called on an empty list" }
+        }
+        return items[0].clone()
+    }
+    if name == "tail" {
+        let items = expect_list_val(args[0])?
+        if items.len() == 0u64 {
+            fail .Parse { message: "'tail' called on an empty list" }
+        }
+        let out = Vec.with_capacity<nix_expr.value.Value>(items.len() - 1u64)
+        for i in 1..items.len() {
+            out.push(items[i].clone())
+        }
+        return .List { items: out }
+    }
+    if name == "elem" {
+        let needle = args[0]
+        let items = expect_list_val(args[1])?
+        let found = for i in 0..items.len() {
+            if items[i] == needle {
+                break true
+            }
+        } else {
+            false
+        }
+        return .Bool { value: found }
+    }
+    if name == "elemAt" {
+        let items = expect_list_val(args[0])?
+        let idx = expect_int(args[1])?
+        if idx < 0i64 || idx.to_u64() >= items.len() {
+            fail .Parse { message: "list index ${idx} out of bounds" }
+        }
+        return items[idx.to_u64()].clone()
+    }
+    if name == "concatLists" {
+        let lists = expect_list_val(args[0])?
+        let out = Vec.new<nix_expr.value.Value>()
+        for i in 0..lists.len() {
+            let sub = expect_list_val(lists[i])?
+            for j in 0..sub.len() {
+                out.push(sub[j].clone())
+            }
+        }
+        return .List { items: out }
+    }
+    if name == "concatMap" {
+        let f = args[0]
+        let items = expect_list_val(args[1])?
+        let out = Vec.new<nix_expr.value.Value>()
+        for i in 0..items.len() {
+            let mapped = expect_list_val(apply_lambda(f, items[i], depth + 1u64)?)?
+            for j in 0..mapped.len() {
+                out.push(mapped[j].clone())
+            }
+        }
+        return .List { items: out }
+    }
+    if name == "genList" {
+        let f = args[0]
+        let count = expect_int(args[1])?
+        if count < 0i64 {
+            fail .Parse { message: "cannot create list with size ${count}" }
+        }
+        let n = count.to_u64()
+        let out = Vec.with_capacity<nix_expr.value.Value>(n)
+        for i in 0..n {
+            out.push(apply_lambda(f, .Int { value: i.to_i64() }, depth + 1u64)?)
+        }
+        return .List { items: out }
+    }
+    if name == "foldl'" {
+        let op = args[0]
+        let acc = args[1].clone()
+        let items = expect_list_val(args[2])?
+        for i in 0..items.len() {
+            let step = apply_lambda(op, acc, depth + 1u64)?
+            acc = apply_lambda(step, items[i], depth + 1u64)?
+        }
+        return acc
+    }
+    if name == "attrNames" {
+        let .Attrs { entries } = args[0] else {
+            fail .TypeError { expected: "set", got: args[0].type_name() }
+        }
+        let sorted = std.BTreeMap.new<str, bool>()
+        for i in 0..entries.len() {
+            let _ = sorted.insert(entries[i].0.clone(), true)
+        }
+        let ordered = sorted.entries_cloned()
+        let out = Vec.with_capacity<nix_expr.value.Value>(ordered.len())
+        for j in 0..ordered.len() {
+            out.push(.Str { value: ordered[j].0.clone() })
+        }
+        return .List { items: out }
+    }
+    if name == "hasAttr" {
+        let k = expect_str_val(args[0])?
+        let .Attrs { .. } = args[1] else {
+            fail .TypeError { expected: "set", got: args[1].type_name() }
+        }
+        return .Bool { value: args[1].attr_get(k).is_some() }
+    }
+    if name == "getAttr" {
+        let k = expect_str_val(args[0])?
+        let .Attrs { .. } = args[1] else {
+            fail .TypeError { expected: "set", got: args[1].type_name() }
+        }
+        match args[1].attr_get(k) {
+            .Some(v) => { return v }
+            .None => { fail .AttrMissing { name: k } }
+        }
+    }
+    if name == "listToAttrs" {
+        let items = expect_list_val(args[0])?
+        let entries = Vec.new<(str, nix_expr.value.Value)>()
+        let seen = std.BTreeMap.new<str, bool>()
+        for i in 0..items.len() {
+            let .Some(nv) = items[i].attr_get("name") else {
+                fail .AttrMissing { name: "name" }
+            }
+            let .Some(vv) = items[i].attr_get("value") else {
+                fail .AttrMissing { name: "value" }
+            }
+            let k = expect_str_val(nv)?
+            // First occurrence wins per Nix `builtins.listToAttrs` semantics.
+            if !seen.contains(k) {
+                let _ = seen.insert(k.clone(), true)
+                entries.push((k, vv))
+            }
+        }
+        return .Attrs { entries: entries }
+    }
+    if name == "toJSON" {
+        return .Str { value: nix_expr.json_value.to_json_str(args[0]) }
+    }
+    if name == "fromJSON" {
+        let raw = expect_str_val(args[0])?
+        let v = nix_expr.json_value.from_json_str(raw) catch {
+            err => { fail .Parse { message: err.message() } }
+        }
+        return v
+    }
+    if name == "toXML" {
+        let x = nix_expr.value_to_xml.to_xml(args[0]) catch {
+            _ => { fail .DepthExceeded }
+        }
+        return .Str { value: x }
+    }
+    if name == "toString" {
+        return .Str { value: value_to_nix_string(args[0])? }
+    }
+    if name == "compareVersions" {
+        let v1 = expect_str_val(args[0])?
+        let v2 = expect_str_val(args[1])?
+        return .Int { value: nix_store.names.compare_versions(v1, v2).to_i64() }
+    }
+    if name == "parseDrvName" {
+        let raw = expect_str_val(args[0])?
+        let d = nix_store.names.parse_drv_name(raw)
+        let entries = Vec.new<(str, nix_expr.value.Value)>()
+        entries.push(("name", .Str { value: d.name }))
+        entries.push(("version", .Str { value: d.version }))
+        return .Attrs { entries: entries }
+    }
+    if name == "throw" || name == "abort" {
+        let msg = expect_str_val(args[0])?
+        fail .Parse { message: msg }
+    }
+    fail .UndefinedVar { name: "builtins.${name}" }
+}
+
 priv fn apply_lambda(
     fn_val: nix_expr.value.Value,
     arg_val: nix_expr.value.Value,
@@ -555,6 +833,14 @@ priv fn apply_lambda(
 ) -> nix_expr.value.Value fails { EvalError } {
     if depth >= MAX_DEPTH {
         fail .DepthExceeded
+    }
+    if fn_val is .PrimOp { name, arity, args } {
+        let next_args = args.clone()
+        next_args.push(arg_val.clone())
+        if next_args.len() < arity {
+            return .PrimOp { name: name.clone(), arity: arity, args: next_args }
+        }
+        return eval_primop(name, next_args, depth + 1u64)?
     }
     let .Lambda { param, body_src, captured_env, captured_with, self_name } = fn_val else {
         fail .TypeError { expected: "function", got: fn_val.type_name() }
@@ -726,32 +1012,42 @@ priv fn parse_expr(mut p: Parser, env: Vec<(str, nix_expr.value.Value)>) -> nix_
     res
 }
 
-// Skips an untaken `if` branch syntactically (keeps short-circuit semantics).
+// Skips an untaken `if` branch or lambda body syntactically (tracks nested `if`/`let`/`with`/`assert`).
 priv fn skip_expr(mut p: Parser) {
     let depth_paren: u64 = 0u64
     let depth_brack: u64 = 0u64
     let depth_brace: u64 = 0u64
     let depth_if: u64 = 0u64
+    let depth_let: u64 = 0u64
+    let depth_stmt: u64 = 0u64
     while true {
         let k = p.peek()
         if k == .Eof {
             break
         }
         if depth_paren == 0u64 && depth_brack == 0u64 && depth_brace == 0u64 {
-            if depth_if == 0u64 && (k == .Then || k == .Else || k == .Semicolon || k == .RParen || k == .RBracket || k == .RBrace || k == .In) {
-                break
-            }
             if k == .If {
                 depth_if += 1u64
             } else if k == .Else && depth_if > 0u64 {
                 depth_if -= 1u64
+            } else if k == .Let {
+                depth_let += 1u64
+            } else if k == .In && depth_let > 0u64 {
+                depth_let -= 1u64
+            } else if k == .With || k == .Assert {
+                depth_stmt += 1u64
+            } else if k == .Semicolon && depth_let == 0u64 && depth_stmt > 0u64 {
+                depth_stmt -= 1u64
+            } else if depth_if == 0u64 && depth_let == 0u64 && depth_stmt == 0u64
+                && (k == .Then || k == .Else || k == .Semicolon || k == .RParen || k == .RBracket || k == .RBrace || k == .In) {
+                break
             }
         }
         if k == .LParen { depth_paren += 1u64 }
         else if k == .RParen && depth_paren > 0u64 { depth_paren -= 1u64 }
         else if k == .LBracket { depth_brack += 1u64 }
         else if k == .RBracket && depth_brack > 0u64 { depth_brack -= 1u64 }
-        else if k == .LBrace { depth_brace += 1u64 }
+        else if k == .LBrace || k == .DollarLBrace { depth_brace += 1u64 }
         else if k == .RBrace && depth_brace > 0u64 { depth_brace -= 1u64 }
         let _ = p.bump()
     }
@@ -764,6 +1060,16 @@ priv fn parse_attr_name(mut p: Parser) -> str fails { EvalError } {
         .OrKw => "or"
         _ => { fail .Parse { message: "expected attribute name" } }
     }
+}
+
+priv fn parse_attr_name_dyn(mut p: Parser, env: Vec<(str, nix_expr.value.Value)>) -> str fails { EvalError } {
+    if p.peek() == .DollarLBrace {
+        let _ = p.bump()
+        let val = parse_expr(mut p, env)?
+        p.expect(.RBrace, "'}'")?
+        return expect_str_val(val)?
+    }
+    parse_attr_name(mut p)?
 }
 
 priv fn parse_impl(mut p: Parser, env: Vec<(str, nix_expr.value.Value)>) -> nix_expr.value.Value fails { EvalError } {
@@ -813,7 +1119,7 @@ priv fn skip_or_rhs(mut p: Parser) {
         else if k == .RParen && dp > 0u64 { dp -= 1u64 }
         else if k == .LBracket { db += 1u64 }
         else if k == .RBracket && db > 0u64 { db -= 1u64 }
-        else if k == .LBrace { dc += 1u64 }
+        else if k == .LBrace || k == .DollarLBrace { dc += 1u64 }
         else if k == .RBrace && dc > 0u64 { dc -= 1u64 }
         let _ = p.bump()
     }
@@ -850,7 +1156,7 @@ priv fn skip_and_rhs(mut p: Parser) {
         else if k == .RParen && dp > 0u64 { dp -= 1u64 }
         else if k == .LBracket { db += 1u64 }
         else if k == .RBracket && db > 0u64 { db -= 1u64 }
-        else if k == .LBrace { dc += 1u64 }
+        else if k == .LBrace || k == .DollarLBrace { dc += 1u64 }
         else if k == .RBrace && dc > 0u64 { dc -= 1u64 }
         let _ = p.bump()
     }
@@ -1042,7 +1348,7 @@ priv fn parse_select(mut p: Parser, env: Vec<(str, nix_expr.value.Value)>) -> ni
     let missing_name = ""
     while p.peek() == .Dot {
         let _ = p.bump()
-        let attr = parse_attr_name(mut p)?
+        let attr = parse_attr_name_dyn(mut p, env)?
         if cur is .Some(v) {
             match v.attr_get(attr) {
                 .Some(next) => { cur = .Some(next) }
@@ -1174,6 +1480,7 @@ pub fn eval_str(src: str) -> nix_expr.value.Value fails { EvalError } {
         with_env: Vec.new<(str, nix_expr.value.Value)>(),
     }
     let env = Vec.new<(str, nix_expr.value.Value)>()
+    env.push(("builtins", make_builtins()))
     let val = parse_expr(mut p, env)?
     if p.peek() != .Eof {
         fail .TrailingTokens

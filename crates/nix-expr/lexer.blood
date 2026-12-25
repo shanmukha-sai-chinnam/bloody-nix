@@ -64,6 +64,7 @@ pub enum TokenKind {
     At
     Bang
     Question
+    DollarLBrace
     Plus
     Minus
     Star
@@ -530,6 +531,12 @@ pub fn tokenize(input: str) -> Vec<Token> fails { LexError } {
             let _ = s.bump()
             let _ = s.bump()
             out.push(Token { kind: .Concat, span: Span { start: start, len: 2u64, line: line, col: col } })
+            continue
+        }
+        if b == '$' && s.peek(1u64) == .Some('{') {
+            let _ = s.bump()
+            let _ = s.bump()
+            out.push(Token { kind: .DollarLBrace, span: Span { start: start, len: 2u64, line: line, col: col } })
             continue
         }
         if b == '.' && s.peek(1u64) == .Some('.') && s.peek(2u64) == .Some('.') {

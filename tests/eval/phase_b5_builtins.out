@@ -1,0 +1,1 @@
+{ cmp = -1; drv = { name = "apache-httpd"; version = "2.0.48"; }; dyn = 99; got = 42; has = true; json_rt = { x = 1; y = [ true "hi" ]; }; lta = { a = 1; b = 3; }; names = [ "a" "z" ]; rev = [ 4 3 2 1 ]; rng = [ 2 3 4 5 6 ]; str_len = 10; sum = 55; to_s = "1 a 1 "; types = [ true true true true true "lambda" ]; uniq = [ 1 2 3 ]; }

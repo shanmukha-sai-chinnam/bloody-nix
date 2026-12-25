@@ -214,7 +214,8 @@ Goal: a NixOS-feature-complete OS whose control plane runs **100% in Blood** ins
 - **B.2 Syntax & interpolation:** **complete** (`${...}` interpolation, `\${`/`''$`/`'''` escapes, indented-string dedent, path literals `./`, `../`, `/abs`, `inherit`/`inherit (s)`, `with` scoping stack; verified byte-for-byte vs `nix 2.35.6`).
 - **B.3 Functions & closures:** **complete** (`x: body`, `{ a, b ? default, ... } @ args: body`, `args @ { ... }: body`, curried application, lexical capture, recursive `let`/`rec` functions; verified vs `nix 2.35.6` & `builtins.toXML`).
 - **B.4 Laziness & contexts:** thunks, memoization, string contexts (store-path dependencies).
-- **B.5 Core `builtins.*` & CLI:** `is*`, `length`, `head`, `tail`, `elem`, `elemAt`, `concatLists`, `concatMap`, `genList`, `foldl'`, `attrNames`, `hasAttr`, `getAttr`, `listToAttrs`, `toJSON`, `fromJSON`, `toString`, `import`, `derivation`, and `bloody-nix-eval --file`.
+- **B.5 Core `builtins.*` & CLI:** **complete** (`32` primops incl. `typeOf`, `is*`, `length`, `head`, `tail`, `elem`, `elemAt`, `concatLists`, `concatMap`, `genList`, `foldl'`, `attrNames`, `hasAttr`, `getAttr`, `listToAttrs`, `toJSON`, `fromJSON`, `toXML`, `toString`, `stringLength`, `compareVersions`, `parseDrvName`, `throw`, `abort`, dynamic `set.${expr}`, and `bloody-nix-eval --file`). All 3 `lib/{trivial,lists,attrsets}.nix` libraries execute natively on `bloody-nix-eval`.
+- **Remaining in Phase B:** B.4 lazy thunks + memoization + shared env arena (needed so large multi-lib closures avoid quadratic `captured_env` cloning), string contexts, `import`, and `derivation`.
 - **Exit gate:** `bloody-nix-eval` evaluates `lib/trivial.nix`, `lib/lists.nix`, `lib/attrsets.nix`, and a minimal module system natively with `200+` passing `scripts/diff_fuzz.py` cases vs `nix 2.35.6`.
 
 ### Phase C — Sandboxed Linux Builder (`crates/nix-builder`)

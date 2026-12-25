@@ -32,6 +32,11 @@ pub enum Value {
         captured_with: Vec<(str, Value)>
         self_name: Option<str>
     }
+    PrimOp {
+        name: str
+        arity: u64
+        args: Vec<Value>
+    }
 }
 
 /// Returns Nix's `builtins.typeOf` string name for `v`.
@@ -46,6 +51,7 @@ pub fn Value.type_name(v: Value) -> str {
         .List { .. } => "list"
         .Attrs { .. } => "set"
         .Lambda { .. } => "lambda"
+        .PrimOp { .. } => "lambda"
     }
 }
 
@@ -77,6 +83,7 @@ pub fn Value.print(v: Value) -> str {
         .Str { value } => nix_expr.print_literal.print_literal_string(value, u64.MAX, false)
         .Path { value } => value.clone()
         .Lambda { .. } => "«lambda»"
+        .PrimOp { name, .. } => "«primop ${name}»"
         .List { items } => {
             let out = std.bytes.Bytes.new()
             out.push_str("[ ")

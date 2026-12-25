@@ -1,21 +1,23 @@
 namespace bloody_nix_eval
 
-// Minimal zero-FFI `nix eval` CLI built on `nix_expr.eval_core` and `nix_expr.json_value`.
+// Zero-FFI `nix eval` CLI built on `nix_expr.eval_core` and `nix_expr.json_value`.
 // Usage:
 //   bloody-nix-eval --expr '<nix-expr>'
-//   bloody-nix-eval --json --expr '<nix-expr>'
+//   bloody-nix-eval --file <path>
+//   bloody-nix-eval [--json] (--expr <expr> | --file <path>)
 //   bloody-nix-eval --version
 
 pub const VERSION: str = "bloody-nix-eval 0.1.0 (Blood 0.0.23, zero C FFI)"
 
 priv fn usage() -> str {
-    "usage: bloody-nix-eval [--json] --expr <expr> | --version"
+    "usage: bloody-nix-eval [--json] (--expr <expr> | --file <path>) | --version"
 }
 
-fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
     let args = std.os.args()
     let as_json = false
     let expr_opt: Option<str> = .None
+    let file_opt: Option<str> = .None
     let i: u64 = 0u64
 
     while i < args.len() {
@@ -42,16 +44,42 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
             i += 2u64
             continue
         }
+        if arg == "--file" {
+            if i + 1u64 >= args.len() {
+                std.sys.Stdio.eprintln("error: --file requires an argument")
+                return 1u8
+            }
+            file_opt = .Some(args[i + 1u64].clone())
+            i += 2u64
+            continue
+        }
         std.sys.Stdio.eprintln("error: unknown argument '${arg}'\n${usage()}")
         return 1u8
     }
 
-    let .Some(expr) = expr_opt else {
-        std.sys.Stdio.eprintln(usage())
-        return 1u8
+    let source = match expr_opt {
+        .Some(e) => e
+        .None => match file_opt {
+            .Some(path) => {
+                std.sys.Fs.read_text(path) catch {
+                    std.sys.IoError { .. } => {
+                        std.sys.Stdio.eprintln("error: cannot read '${path}'")
+                        return 1u8
+                    }
+                    std.Malformed { .. } => {
+                        std.sys.Stdio.eprintln("error: invalid UTF-8 in '${path}'")
+                        return 1u8
+                    }
+                }
+            }
+            .None => {
+                std.sys.Stdio.eprintln(usage())
+                return 1u8
+            }
+        }
     }
 
-    let val = nix_expr.eval_core.eval_str(expr) catch {
+    let val = nix_expr.eval_core.eval_str(source) catch {
         err => {
             std.sys.Stdio.eprintln("error: ${err.message()}")
             return 1u8
