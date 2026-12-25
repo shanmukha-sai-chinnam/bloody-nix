@@ -1,0 +1,122 @@
+namespace nix_store.machines
+
+// Tests for `nix_store.machines`.
+
+test "parse_config_pure handles comments, semicolons, defaults, schemeless ssh, and complete_store_reference" {
+    let defaults: [str; 1] = ["x86_64-linux"]
+    let host_key = nix_util.base64.encode(std.bytes.of_str("ssh-ed25519-key").view_of())
+    let cfg = "# builder pool\nbuilder.example - /etc/ssh/key 4 2.5 kvm,nixos-test big-parallel ${host_key}; ssh-ng://arm.example aarch64-linux - 2 0 - -\n"
+    let machines = parse_config_pure(defaults, cfg)?
+    assert machines.len() == 2u64
+
+    let m0 = machines[0]
+    assert m0.store_uri.kind == .Specified { scheme: "ssh", authority: "builder.example" }
+    assert m0.system_supported("builtin")
+    assert m0.system_supported("x86_64-linux")
+    assert !m0.system_supported("aarch64-linux")
+    assert m0.max_jobs == 4u32
+    assert m0.speed_factor == 2.5
+    assert m0.ssh_key == .Some("/etc/ssh/key")
+    let req: [str; 1] = ["kvm"]
+    assert m0.all_supported(req)
+    assert !m0.mandatory_met(req)
+    let has_mand: [str; 1] = ["big-parallel"]
+    assert m0.all_supported(has_mand)
+    assert m0.mandatory_met(has_mand)
+    let completed = m0.complete_store_reference()
+    assert completed.params.get_str("max-connections")? == "1"
+    assert completed.params.get_str("log-fd")? == "4"
+    assert completed.params.get_str("ssh-key")? == "/etc/ssh/key"
+    assert completed.params.get_str("base64-ssh-public-host-key")? == host_key
+    assert completed.params.get_str("system-features")? == "kvm nixos-test big-parallel"
+
+    // speed_factor == 0 defaults to 1.0
+    let m1 = machines[1]
+    assert m1.store_uri.kind == .Specified { scheme: "ssh-ng", authority: "arm.example" }
+    assert m1.system_supported("aarch64-linux")
+    assert m1.max_jobs == 2u32
+    assert m1.speed_factor == 1.0
+    assert m1.ssh_key.is_none()
+}
+
+test "parse_builder_line rejects missing uri, bad int, negative speed factor, and bad base64 host key" {
+    let defaults: [str; 1] = ["x86_64-linux"]
+
+    let no_uri = try {
+        let _ = parse_builder_line(defaults, "- x86_64-linux")?
+        false
+    } catch {
+        MachineError.MissingStoreUri { .. } => true
+        MachineError.BadStoreRef { .. } => false
+        MachineError.BadUnsignedInt { .. } => false
+        MachineError.BadSpeedFactor { .. } => false
+        MachineError.NegativeSpeedFactor { .. } => false
+        MachineError.BadBase64Key { .. } => false
+        MachineError.IncludeDepthExceeded { .. } => false
+        MachineError.Io { .. } => false
+        MachineError.InvalidUtf8 { .. } => false
+    }
+    assert no_uri
+
+    let bad_int = try {
+        let _ = parse_builder_line(defaults, "host - - notanint")?
+        false
+    } catch {
+        MachineError.BadUnsignedInt { col, .. } => col == 3u64
+        MachineError.MissingStoreUri { .. } => false
+        MachineError.BadStoreRef { .. } => false
+        MachineError.BadSpeedFactor { .. } => false
+        MachineError.NegativeSpeedFactor { .. } => false
+        MachineError.BadBase64Key { .. } => false
+        MachineError.IncludeDepthExceeded { .. } => false
+        MachineError.Io { .. } => false
+        MachineError.InvalidUtf8 { .. } => false
+    }
+    assert bad_int
+
+    let neg_sf = try {
+        let _ = parse_builder_line(defaults, "host - - 1 -2.0")?
+        false
+    } catch {
+        MachineError.NegativeSpeedFactor { .. } => true
+        MachineError.MissingStoreUri { .. } => false
+        MachineError.BadStoreRef { .. } => false
+        MachineError.BadUnsignedInt { .. } => false
+        MachineError.BadSpeedFactor { .. } => false
+        MachineError.BadBase64Key { .. } => false
+        MachineError.IncludeDepthExceeded { .. } => false
+        MachineError.Io { .. } => false
+        MachineError.InvalidUtf8 { .. } => false
+    }
+    assert neg_sf
+
+    let bad_b64 = try {
+        let _ = parse_builder_line(defaults, "host - - 1 1 - - !!!")?
+        false
+    } catch {
+        MachineError.BadBase64Key { col, .. } => col == 7u64
+        MachineError.MissingStoreUri { .. } => false
+        MachineError.BadStoreRef { .. } => false
+        MachineError.BadUnsignedInt { .. } => false
+        MachineError.BadSpeedFactor { .. } => false
+        MachineError.NegativeSpeedFactor { .. } => false
+        MachineError.IncludeDepthExceeded { .. } => false
+        MachineError.Io { .. } => false
+        MachineError.InvalidUtf8 { .. } => false
+    }
+    assert bad_b64
+}
+
+test "parse_config expands @file includes and silently ignores missing include files" {
+    provide { std.sys.SystemFs } {
+        let tmp = "/tmp/bloody_nix_machines_test_${nix_util.hash.hash_str(.SHA256, "machines").to_str(.Base16, false)[0..12]}"
+        let payload = std.bytes.of_str("inc.example aarch64-linux - 3 1.5\n")
+        nix_util.file_system.write_file_str(tmp, std.text.from_utf8_slice(payload.view_of())?, 0o644u32, false)?
+        let defaults: [str; 1] = ["x86_64-linux"]
+        let ms = parse_config(defaults, "@/tmp/does-not-exist-bloody-machines\n@${tmp}")?
+        nix_util.file_system.delete_path(tmp)?
+        assert ms.len() == 1u64
+        assert ms[0].max_jobs == 3u32
+        assert ms[0].speed_factor == 1.5
+    }
+}

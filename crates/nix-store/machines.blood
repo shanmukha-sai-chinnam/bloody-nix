@@ -1,0 +1,428 @@
+namespace nix_store.machines
+
+// Zero-FFI port of `src/libstore/machines.cc` (`211` lines) and
+// `src/libstore/include/nix/store/machines.hh`.
+//
+// Parses remote builder specifications (`builders` / `/etc/nix/machines`),
+// validates base64 SSH public host keys, handles `@path` includes with a
+// recursion-depth guard, and completes SSH `StoreReference` query parameters.
+//
+// Deferred: `Machine::openStore` (requires full dynamic store registry).
+
+/// Maximum `@include` nesting depth when expanding builder configuration files.
+pub const MAX_INCLUDE_DEPTH: u64 = 16u64
+
+/// Errors raised when parsing or validating remote builder machine definitions.
+@derive(Eq, Show)
+pub enum MachineError {
+    MissingStoreUri { line: str }
+    BadStoreRef { err: nix_store.store_reference.StoreRefError }
+    BadUnsignedInt { col: u64, line: str }
+    BadSpeedFactor { col: u64, line: str }
+    NegativeSpeedFactor { value: str }
+    BadBase64Key { col: u64, line: str, reason: str }
+    IncludeDepthExceeded { path: str }
+    Io { path: str, err: std.sys.IoError }
+    InvalidUtf8 { path: str }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn MachineError.message(err: MachineError) -> str {
+    match err {
+        .MissingStoreUri { line } => "bad machine specification: store URL was not found at column #0 in row '${line}'"
+        .BadStoreRef { err: r } => r.message()
+        .BadUnsignedInt { col, line } => "bad machine specification: failed to convert column #${col} in row '${line}' to unsigned int"
+        .BadSpeedFactor { col, line } => "bad machine specification: failed to convert column #${col} in row '${line}' to float"
+        .NegativeSpeedFactor { value } => "speed factor must be >= 0 (got '${value}')"
+        .BadBase64Key { col, line, reason } => "bad base64 ssh host key at column #${col} in row '${line}': ${reason}"
+        .IncludeDepthExceeded { path } => "machines file include depth exceeded at '${path}'"
+        .Io { path, err: io } => "reading machines file '${path}' (${nix_util.error.io_kind_label(io.kind)})"
+        .InvalidUtf8 { path } => "machines file '${path}' is not valid UTF-8"
+    }
+}
+
+/// Parsed remote builder entry (ports `nix::Machine`).
+@derive(Eq, Show)
+pub struct Machine {
+    pub store_uri: nix_store.store_reference.StoreReference
+    pub system_types: Vec<str>
+    pub ssh_key: Option<str>
+    pub max_jobs: u32
+    pub speed_factor: f64
+    pub supported_features: Vec<str>
+    pub mandatory_features: Vec<str>
+    pub ssh_public_host_key: str
+}
+
+priv fn trim_ascii(s: str) -> str {
+    let bytes = std.bytes.of_str(s)
+    let bv = bytes.view_of()
+    let lo: u64 = 0u64
+    let hi = bv.len()
+    while lo < hi && (bv[lo] == ' ' || bv[lo] == '\t' || bv[lo] == '\r' || bv[lo] == '\n') {
+        lo += 1u64
+    }
+    while hi > lo && (bv[hi - 1u64] == ' ' || bv[hi - 1u64] == '\t' || bv[hi - 1u64] == '\r' || bv[hi - 1u64] == '\n') {
+        hi -= 1u64
+    }
+    s[lo..hi].clone()
+}
+
+priv fn strip_comment(line: str) -> str {
+    let bytes = std.bytes.of_str(line)
+    let bv = bytes.view_of()
+    for i in 0..bv.len() {
+        if bv[i] == '#' {
+            return line[0..i].clone()
+        }
+    }
+    line.clone()
+}
+
+priv fn vec_contains_str(xs: [str], needle: str) -> bool {
+    for i in 0..xs.len() {
+        if xs[i] == needle {
+            return true
+        }
+    }
+    false
+}
+
+priv fn insert_unique_sorted(xs: [str]) -> Vec<str> {
+    let m = std.BTreeMap.new<str, bool>()
+    for i in 0..xs.len() {
+        let _ = m.insert(xs[i].clone(), true)
+    }
+    let ents = m.entries_cloned()
+    let out = Vec.with_capacity<str>(ents.len())
+    for j in 0..ents.len() {
+        out.push(ents[j].0.clone())
+    }
+    out
+}
+
+priv fn normalize_store_uri(raw: str) -> str {
+    if raw.contains("://")
+        || raw.contains("/")
+        || raw == "auto"
+        || raw == "daemon"
+        || raw == "local"
+        || raw.starts_with("auto?")
+        || raw.starts_with("daemon?")
+        || raw.starts_with("local?")
+        || raw.starts_with("?")
+    {
+        raw.clone()
+    } else {
+        "ssh://${raw}"
+    }
+}
+
+/// Constructs a `Machine`, normalizing schemeless URIs to `ssh://` and defaulting
+/// `speed_factor == 0.0` to `1.0`.
+pub fn new_machine(
+    store_uri_raw: str,
+    system_types: [str],
+    ssh_key: Option<str>,
+    max_jobs: u32,
+    speed_factor: f64,
+    supported_features: [str],
+    mandatory_features: [str],
+    ssh_public_host_key: str,
+) -> Machine fails { MachineError } {
+    if speed_factor < 0.0 {
+        fail .NegativeSpeedFactor { value: "${speed_factor}" }
+    }
+    let eff_speed = if speed_factor == 0.0 { 1.0 } else { speed_factor }
+    let norm = normalize_store_uri(store_uri_raw)
+    let empty_extra = std.Map.new<str, str>()
+    let parsed_ref = nix_store.store_reference.parse(norm, empty_extra) catch {
+        err => { fail .BadStoreRef { err: err } }
+    }
+    Machine {
+        store_uri: parsed_ref,
+        system_types: insert_unique_sorted(system_types),
+        ssh_key: ssh_key.clone(),
+        max_jobs: max_jobs,
+        speed_factor: eff_speed,
+        supported_features: insert_unique_sorted(supported_features),
+        mandatory_features: insert_unique_sorted(mandatory_features),
+        ssh_public_host_key: ssh_public_host_key.clone(),
+    }
+}
+
+/// Returns `true` if `system` is `"builtin"` or in `m.system_types`.
+pub fn Machine.system_supported(m: Machine, system: str) -> bool {
+    system == "builtin" || vec_contains_str(m.system_types.view_of(), system)
+}
+
+/// Returns `true` if every feature in `features` is supported or mandatory.
+pub fn Machine.all_supported(m: Machine, features: [str]) -> bool {
+    for i in 0..features.len() {
+        let f = features[i]
+        if !vec_contains_str(m.supported_features.view_of(), f)
+            && !vec_contains_str(m.mandatory_features.view_of(), f)
+        {
+            return false
+        }
+    }
+    true
+}
+
+/// Returns `true` if every mandatory feature of `m` is present in `features`.
+pub fn Machine.mandatory_met(m: Machine, features: [str]) -> bool {
+    for i in 0..m.mandatory_features.len() {
+        if !vec_contains_str(features, m.mandatory_features[i]) {
+            return false
+        }
+    }
+    true
+}
+
+/// Returns a copy of `m.store_uri` populated with SSH options and `system-features`
+/// (ports `Machine::completeStoreReference`).
+pub fn Machine.complete_store_reference(m: Machine) -> nix_store.store_reference.StoreReference {
+    let params = m.store_uri.params.clone()
+    let is_ssh = false
+    let is_ssh_any = false
+    if m.store_uri.kind is .Specified { scheme, .. } {
+        if scheme == "ssh" {
+            is_ssh = true
+            is_ssh_any = true
+        } else if scheme == "ssh-ng" {
+            is_ssh_any = true
+        }
+    }
+    if is_ssh {
+        let _ = params.insert("max-connections", "1")
+        let _ = params.insert("log-fd", "4")
+    }
+    if is_ssh_any {
+        if m.ssh_key is .Some(key_path) {
+            let _ = params.insert("ssh-key", key_path.clone())
+        }
+        if !m.ssh_public_host_key.is_empty() {
+            let _ = params.insert("base64-ssh-public-host-key", m.ssh_public_host_key.clone())
+        }
+    }
+    let fs_parts = Vec.new<str>()
+    if params.lookup_str("system-features") is .Some(existing) {
+        if !existing.is_empty() {
+            fs_parts.push(existing.clone())
+        }
+    }
+    for i in 0..m.supported_features.len() {
+        fs_parts.push(m.supported_features[i].clone())
+    }
+    for j in 0..m.mandatory_features.len() {
+        fs_parts.push(m.mandatory_features[j].clone())
+    }
+    let combined = nix_util.strings.concat_sep(" ", fs_parts.view_of())
+    let _ = params.insert("system-features", combined)
+    nix_store.store_reference.StoreReference {
+        kind: m.store_uri.kind.clone(),
+        params: params,
+    }
+}
+
+priv fn parse_u32_strict(s: str) -> Option<u32> {
+    if s.is_empty() { return .None }
+    let bytes = std.bytes.of_str(s)
+    let bv = bytes.view_of()
+    let acc: u64 = 0u64
+    for i in 0..bv.len() {
+        let b = bv[i]
+        if b < '0' || b > '9' { return .None }
+        let d = (b - '0').to_u64()
+        if acc > 429496729u64 || (acc == 429496729u64 && d > 5u64) {
+            return .None
+        }
+        acc = acc * 10u64 + d
+    }
+    .Some(acc.to_u32())
+}
+
+priv fn parse_f64_decimal(s: str) -> Option<f64> {
+    if s.is_empty() { return .None }
+    let bytes = std.bytes.of_str(s)
+    let bv = bytes.view_of()
+    let idx: u64 = 0u64
+    let neg = false
+    if bv[0] == '-' {
+        neg = true
+        idx = 1u64
+    } else if bv[0] == '+' {
+        idx = 1u64
+    }
+    if idx >= bv.len() { return .None }
+    let whole: f64 = 0.0
+    let digits: u64 = 0u64
+    while idx < bv.len() && bv[idx] >= '0' && bv[idx] <= '9' {
+        whole = whole * 10.0 + (bv[idx] - '0').to_f64()
+        digits += 1u64
+        idx += 1u64
+    }
+    let frac: f64 = 0.0
+    let scale: f64 = 1.0
+    if idx < bv.len() && bv[idx] == '.' {
+        idx += 1u64
+        while idx < bv.len() && bv[idx] >= '0' && bv[idx] <= '9' {
+            frac = frac * 10.0 + (bv[idx] - '0').to_f64()
+            scale = scale * 10.0
+            digits += 1u64
+            idx += 1u64
+        }
+    }
+    if digits == 0u64 || idx != bv.len() {
+        return .None
+    }
+    let val = whole + (frac / scale)
+    if neg { .Some(0.0 - val) } else { .Some(val) }
+}
+
+priv fn is_field_set(tokens: [str], idx: u64) -> bool {
+    idx < tokens.len() && !tokens[idx].is_empty() && tokens[idx] != "-"
+}
+
+/// Parses a single builder specification line (ports `parseBuilderLine`).
+pub fn parse_builder_line(default_systems: [str], line: str) -> Machine fails { MachineError } {
+    let tokens = nix_util.strings.tokenize_ws(line)
+    let tv = tokens.view_of()
+    if !is_field_set(tv, 0u64) {
+        fail .MissingStoreUri { line: line.clone() }
+    }
+    let systems = if is_field_set(tv, 1u64) {
+        nix_util.strings.tokenize(tv[1], ",")
+    } else {
+        let copy = Vec.with_capacity<str>(default_systems.len())
+        for i in 0..default_systems.len() {
+            copy.push(default_systems[i].clone())
+        }
+        copy
+    }
+    let ssh_key: Option<str> = if is_field_set(tv, 2u64) {
+        .Some(tv[2].clone())
+    } else {
+        .None
+    }
+    let max_jobs: u32 = if is_field_set(tv, 3u64) {
+        match parse_u32_strict(tv[3]) {
+            .Some(v) => v
+            .None => { fail .BadUnsignedInt { col: 3u64, line: line.clone() } }
+        }
+    } else {
+        1u32
+    }
+    let speed_factor: f64 = if is_field_set(tv, 4u64) {
+        match parse_f64_decimal(tv[4]) {
+            .Some(v) => v
+            .None => { fail .BadSpeedFactor { col: 4u64, line: line.clone() } }
+        }
+    } else {
+        1.0
+    }
+    let supported = if is_field_set(tv, 5u64) {
+        nix_util.strings.tokenize(tv[5], ",")
+    } else {
+        Vec.new<str>()
+    }
+    let mandatory = if is_field_set(tv, 6u64) {
+        nix_util.strings.tokenize(tv[6], ",")
+    } else {
+        Vec.new<str>()
+    }
+    let host_key = if is_field_set(tv, 7u64) {
+        let _decoded = nix_util.base64.decode(tv[7]) catch {
+            e => { fail .BadBase64Key { col: 7u64, line: line.clone(), reason: "${e}" } }
+        }
+        tv[7].clone()
+    } else {
+        ""
+    }
+    new_machine(
+        tv[0],
+        systems.view_of(),
+        ssh_key,
+        max_jobs,
+        speed_factor,
+        supported.view_of(),
+        mandatory.view_of(),
+        host_key,
+    )?
+}
+
+/// Expands builder configuration text into individual lines without reading `@path` includes.
+pub fn expand_builder_lines_pure(builders: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let lines = nix_util.strings.tokenize(builders, "\n")
+    for i in 0..lines.len() {
+        let cleaned = strip_comment(lines[i])
+        let entries = nix_util.strings.tokenize(cleaned, ";")
+        for j in 0..entries.len() {
+            let e = trim_ascii(entries[j])
+            if !e.is_empty() {
+                out.push(e)
+            }
+        }
+    }
+    out
+}
+
+priv fn expand_builder_lines_fs(
+    builders: str,
+    depth: u64,
+    mut out: Vec<str>,
+) needs { std.sys.Fs } fails { MachineError } {
+    let raw_entries = expand_builder_lines_pure(builders)
+    for i in 0..raw_entries.len() {
+        let e = raw_entries[i]
+        if e.starts_with("@") {
+            let path = trim_ascii(e[1..e.len()].clone())
+            if depth >= MAX_INCLUDE_DEPTH {
+                fail .IncludeDepthExceeded { path: path }
+            }
+            let bytes_opt: Option<Vec<u8>> = try {
+                .Some(std.sys.Fs.read(path)?)
+            } catch {
+                err => {
+                    if err.kind == .NotFound {
+                        .None
+                    } else {
+                        fail .Io { path: path.clone(), err: err }
+                    }
+                }
+            }
+            if bytes_opt is .Some(bytes) {
+                let text = std.text.from_utf8_slice(bytes.view_of()) catch {
+                    _ => { fail .InvalidUtf8 { path: path.clone() } }
+                }
+                expand_builder_lines_fs(text, depth + 1u64, mut out)?
+            }
+        } else {
+            out.push(e.clone())
+        }
+    }
+}
+
+/// Parses builder configuration text without touching the filesystem (skips `@path` lines).
+pub fn parse_config_pure(default_systems: [str], config: str) -> Vec<Machine> fails { MachineError } {
+    let lines = expand_builder_lines_pure(config)
+    let out = Vec.new<Machine>()
+    for i in 0..lines.len() {
+        if !lines[i].starts_with("@") {
+            out.push(parse_builder_line(default_systems, lines[i])?)
+        }
+    }
+    out
+}
+
+/// Parses builder configuration text, expanding `@path` include files (ports `Machine::parseConfig`).
+pub fn parse_config(default_systems: [str], config: str) -> Vec<Machine> needs { std.sys.Fs } fails { MachineError } {
+    let lines = Vec.new<str>()
+    expand_builder_lines_fs(config, 0u64, mut lines)?
+    let out = Vec.with_capacity<Machine>(lines.len())
+    for i in 0..lines.len() {
+        out.push(parse_builder_line(default_systems, lines[i])?)
+    }
+    out
+}
