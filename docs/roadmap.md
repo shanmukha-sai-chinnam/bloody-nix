@@ -12,6 +12,13 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
 | Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`1`) · `nix_store` (`14`) · `nix_expr` (`8`) · `bloody-nix-eval` | 103 modules (251 / 251 tests) |
+| Phase A | Store engine, daemon RPC, SQLite DB & GC (`nix_store`, `nix_util_os`, `nix_store_os`) | Next |
+| Phase B | Full lazy evaluator (`${...}`, closures, thunks, contexts, `builtins.*`, `--file`) | Planned |
+| Phase C | Sandboxed Linux builder (`crates/nix-builder`, namespaces, FODs, build logs) | Planned |
+| Phase D | Fetchers, lockfiles & signed binary cache client (`crates/nix-fetchers`) | Planned |
+| Phase E | Declarative OS modules & atomic generations (`crates/bloody-switch`, `os/`) | Planned |
+| Phase F | Minimal bootable OS (QEMU + WSL tarball, ~20–30 packages, `bloody-init`) | Planned |
+| Phase G | Double-bootstrap self-hosting & chaos/sandbox test matrix | Planned |
 
 ## Easy — Pure Logic (18 / 18 files · 3,136 C++ lines)
 
@@ -173,3 +180,62 @@ Remaining in 6.2 (deferred POSIX/`nix-util-os`):
 ### 6.6 — `libcmd` / `nix` CLI *(started)*
 - `bloody-nix-hash` (`file`, `path`, `convert`; `376 KB`, zero C FFI)
 - `bloody-nix-eval` (`--expr`, `--json`, `--version`; `273 KB`, zero C FFI, verified vs `nix eval`)
+
+---
+
+## BloodyOS Roadmap (Phases A–G)
+
+Goal: a NixOS-feature-complete OS whose control plane runs **100% in Blood** inside this monorepo (`bloody-nix`), shipping only the minimal ~20–30 packages needed to boot and operate (QEMU first, then WSL2 rootfs tarball). Dev playground ready via `shell.nix` (`sqlite`, `qemu_kvm`, `gdb`, `socat`, `bzip2`, `e2fsprogs`, `squashfsTools`, `libseccomp`, `util-linux`, `strace`, `clang`, `lld`).
+
+**Conventions:**
+- Keep `nix_util`, `nix_store`, and `nix_expr` **100% zero C FFI**; isolate syscalls/SQLite/TLS in `nix_util_os`, `nix_store_os`, and `nix_builder`.
+- Create new crate/OS directories (`nix-store-os/`, `nix-builder/`, `nix-fetchers/`, `bloody-init/`, `bloody-switch/`, `os/`) only when shipping real code + tests — no empty stubs.
+- Keep built images (`qcow2`, WSL tarballs, bootstrap caches) out of git (`dist/`).
+
+### Phase A — Store Engine, OS Layer & Daemon Protocol *(Next)*
+- **A.1 Pure `libstore`:** `derived-path-map.cc` (`137`), `references.cc` (`132`), `common-protocol.cc` (`153`), `export-import.cc` (`97`), `make-content-addressed.cc` (`84`).
+- **A.2 Tier C POSIX/Linux (`crates/nix-util-os`):** `async/stream-descriptor.cc` (`47`), `unix/environment-variables.cc` (`65`), `unix/users.cc` (`70`), `unix/current-process.cc` (`67`), `unix/signals.cc` (`117`), `unix/file-descriptor.cc` (`357`), `unix/file-system.cc` (`421`), `unix/processes.cc` (`441`), `linux/linux-namespaces.cc` (`203`), `linux/processes.cc` (`410`).
+- **A.3 Store DB & GC (`crates/nix-store-os`):** SQLite `/nix/var/nix/db/db.sqlite`, local registration, GC roots, `local-gc.cc` (`152`), `local-binary-cache-store.cc` (`162`), `indirect-root-store.cc` (`47`), `store-registration.cc` (`169`).
+- **A.4 Daemon RPC:** `uds-remote-store.cc` (`121`) + `serve-protocol-connection.cc` (`107`) to interoperate with `nix-daemon` during bootstrap.
+- **Exit gate:** `bloody-nix-store` verifies, exports/imports, signs, and garbage-collects real `/nix/store` paths identically to `nix 2.35.6`.
+
+### Phase B — Full Lazy Evaluator (`crates/nix-expr` + `bloody-nix-eval`)
+- **B.1 Foundations:** `function-trace.cc` (`22`), `eval-settings.cc` (`136`), `eval-profiler-settings.cc` (`48`), `diagnose.cc` (`55`), `eval-error.cc` (`154`), `paths.cc` (`117`), `value-to-xml.cc` (`293`).
+- **B.2 Syntax & interpolation:** `${...}` string interpolation, indented-string dedent, path literals (`./foo`, `/abs`), `inherit`, `with`.
+- **B.3 Functions & closures:** `x: body`, `{ a, b ? default, ... } @ args: body`, curried calls, recursive `let`/`rec`.
+- **B.4 Laziness & contexts:** thunks, memoization, string contexts (store-path dependencies).
+- **B.5 Core `builtins.*` & CLI:** `is*`, `length`, `head`, `tail`, `elem`, `elemAt`, `concatLists`, `concatMap`, `genList`, `foldl'`, `attrNames`, `hasAttr`, `getAttr`, `listToAttrs`, `toJSON`, `fromJSON`, `toString`, `import`, `derivation`, and `bloody-nix-eval --file`.
+- **Exit gate:** `bloody-nix-eval` evaluates `lib/trivial.nix`, `lib/lists.nix`, `lib/attrsets.nix`, and a minimal module system natively with `200+` passing `scripts/diff_fuzz.py` cases vs `nix 2.35.6`.
+
+### Phase C — Sandboxed Linux Builder (`crates/nix-builder`)
+- User/mount/PID/UTS/IPC/net namespaces (`clone`/`unshare`/`pivot_root`), read-only `/nix/store` binds, writable build dir, minimal `/proc` & `/dev`.
+- Offline non-FOD builds with deterministic env (`TZ`, `HOME`, `SOURCE_DATE_EPOCH`), `rlimits`/`cgroups`, `libseccomp`, output reference scanning (`path_references`), atomic promotion into `/nix/store`.
+- Fixed-output derivations (hash-verified network allowed only for FODs).
+- **Exit gate:** Hermetically builds a real multi-step derivation from source with bit-for-bit reproducible store path hash.
+
+### Phase D — Fetchers, Lockfiles & Binary Cache (`crates/nix-fetchers`)
+- Content-addressed lockfile (`bloody.lock` + `flake.lock` reader).
+- HTTP/TLS cache client (`.narinfo` fetch, Ed25519 verify, `zstd`/`xz`/`bzip2` unpack into `/nix/store`).
+- Git / tarball source fetchers for minimal OS recipes.
+- **Exit gate:** Empty store pulls, verifies, and unpacks bootstrap package closure with zero C++ `nix`.
+
+### Phase E — Declarative OS Modules & Atomic Generations (`crates/bloody-switch` + `os/`)
+- Profiles & generations (`/nix/var/nix/profiles/system-N-link`, `/run/current-system`).
+- Commands: `build`, `test`, `switch`, `boot`, `rollback`, `list-generations`, `gc`.
+- Modules under `os/modules/`: users/groups, hostname, `/etc` symlink farm, mounts, networking, SSH, WSL (`/etc/wsl.conf` + interop), services/timers, firewall.
+- **Exit gate:** Config change → `switch` → verify live state → `rollback` → verify exact revert → reboot into chosen generation.
+
+### Phase F — Minimal Bootable OS (`os/pkgs/`, `os/targets/`, `crates/bloody-init`)
+- **Minimal package set (~20–30 packages):** Linux kernel (`bzImage`), initramfs, `musl`/`glibc`, `busybox`/`toybox`, `tzdata`, `ca-certificates`, `iana-etc`, `iproute2`, `dhcpcd`, `dropbear`/`openssh`, `doas`/`sudo`, `blood`, `clang`/`lld`, `bloody-nix-{eval,store,builder,switch}`.
+- **PID 1:** start with tiny Blood supervisor `crates/bloody-init` (mounts, signals, restart, logs) for fast QEMU/WSL bring-up; keep minimal `systemd` optional later.
+- **Targets:** `os/targets/qemu-x86_64/` (`qcow2` boot test first), then `os/targets/wsl-x86_64/` (rootfs tarball importable via `wsl --import BloodyOS`).
+- **Bootstrap:** F1 pulls signed bootstrap binaries into Blood's store; F2 rebuilds all ~20–30 packages from source inside `bloody-nix-builder`.
+
+### Phase G — Self-Hosting & Hardening
+- Double-bootstrap reproducibility check (Stage 1 OS rebuilds Stage 2; compare closure hashes).
+- `tests/os/`: QEMU boot smoke test, `switch`/`rollback`/`gc` chaos tests, offline rebuild, sandbox escape negative tests, full sanitizer lanes.
+- Reproducible release artifacts (`qcow2`, WSL2 tarball, signed cache snapshot).
+
+### Deferred
+- Non-Linux platform backends (`darwin/` `140`, `freebsd/` `125`, `windows/` `1,805`).
+- Full `nixpkgs` (`100k+` packages) and non-core `libexpr/primops.cc` (`5,412` lines) tail.
