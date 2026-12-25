@@ -141,3 +141,42 @@ test "eval_str guards i64 overflow edge cases (MAX+1, MIN/-1) and deep nesting" 
     let shadow = eval_str("let x = 1; y = let x = 2; in x; in x * 10 + y")?
     assert shadow == .Int { value: 12i64 }
 }
+
+test "eval_str supports Phase B.2: inherit, with, dedent, path literals, and interpolation" {
+    let p1 = eval_str("./foo/bar.nix")?
+    assert p1 == .Path { value: "./foo/bar.nix" }
+    let p2 = eval_str("../up/x")?
+    assert p2 == .Path { value: "../up/x" }
+    let p3 = eval_str("/nix/store/abc")?
+    assert p3 == .Path { value: "/nix/store/abc" }
+
+    // Path interpolation coerces path literal to string.
+    let pi = eval_str("let p = /tmp/demo; in \"dir=$${p}\"")?
+    assert pi == .Str { value: "dir=/tmp/demo" }
+
+    // Lexical scope shadows `with`; `with` restores after leaving body.
+    let w1 = eval_str("let x = 1; in (with { x = 9; y = 2; }; x + y)")?
+    assert w1 == .Int { value: 3i64 }
+
+    // inherit inside let & attrset.
+    let inh = eval_str("let a = 5; s = { b = 6; }; in let inherit a; inherit (s) b; in a + b")?
+    assert inh == .Int { value: 11i64 }
+
+    // Non-string/path interpolation raises TypeError.
+    let bad_interp = try {
+        let _ = eval_str("\"$${42}\"")?
+        false
+    } catch {
+        EvalError.TypeError { expected, got } => expected == "string" && got == "int"
+        EvalError.Lex { .. } => false
+        EvalError.Parse { .. } => false
+        EvalError.UndefinedVar { .. } => false
+        EvalError.AttrMissing { .. } => false
+        EvalError.AssertionFailed => false
+        EvalError.IntOverflow => false
+        EvalError.DivisionByZero => false
+        EvalError.DepthExceeded => false
+        EvalError.TrailingTokens => false
+    }
+    assert bad_interp
+}

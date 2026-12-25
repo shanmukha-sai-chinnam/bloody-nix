@@ -34,6 +34,7 @@ pub enum TokenKind {
     FloatLit { raw: str }
     StrLit { value: str }
     IndStrLit { value: str }
+    PathLit { value: str }
     SPath { value: str }
 
     // Multi-character operators
@@ -113,6 +114,17 @@ priv fn is_ident_cont(b: u8) -> bool {
     is_ident_start(b) || is_digit(b) || b == '\'' || b == '-'
 }
 
+priv fn is_path_char(b: u8) -> bool {
+    (b >= 'a' && b <= 'z')
+        || (b >= 'A' && b <= 'Z')
+        || is_digit(b)
+        || b == '.'
+        || b == '_'
+        || b == '-'
+        || b == '+'
+        || b == '/'
+}
+
 priv fn is_ws(b: u8) -> bool {
     b == ' ' || b == '\t' || b == '\n' || b == '\r'
 }
@@ -168,12 +180,33 @@ priv fn Scanner.bump(mut s: Scanner) -> Option<u8> {
 
 priv fn scan_string(mut s: Scanner, start_line: u64, start_col: u64) -> str fails { LexError } {
     let out = std.bytes.Bytes.new()
+    let interp_depth: u64 = 0u64
     while true {
         let .Some(b) = s.bump() else {
             fail .UnterminatedString { line: start_line, col: start_col }
         }
+        if interp_depth > 0u64 {
+            out.push_byte(b)
+            if b == '{' {
+                interp_depth += 1u64
+            } else if b == '}' {
+                interp_depth -= 1u64
+            } else if b == '"' {
+                // Skip nested double-quoted string inside ${...}
+                let nested = scan_string(mut s, start_line, start_col)?
+                out.push_str(nested)
+                out.push_byte('"')
+            }
+            continue
+        }
         if b == '"' {
             return out.into_str_lossy()
+        }
+        if b == '$' && s.peek(0u64) == .Some('{') {
+            let _ = s.bump()
+            out.push_str("$${")
+            interp_depth = 1u64
+            continue
         }
         if b == '\\' {
             let .Some(esc) = s.bump() else {
@@ -197,9 +230,29 @@ priv fn scan_string(mut s: Scanner, start_line: u64, start_col: u64) -> str fail
 
 priv fn scan_indented_string(mut s: Scanner, start_line: u64, start_col: u64) -> str fails { LexError } {
     let out = std.bytes.Bytes.new()
+    let interp_depth: u64 = 0u64
     while true {
         let .Some(b) = s.bump() else {
             fail .UnterminatedString { line: start_line, col: start_col }
+        }
+        if interp_depth > 0u64 {
+            out.push_byte(b)
+            if b == '{' {
+                interp_depth += 1u64
+            } else if b == '}' {
+                interp_depth -= 1u64
+            } else if b == '"' {
+                let nested = scan_string(mut s, start_line, start_col)?
+                out.push_str(nested)
+                out.push_byte('"')
+            }
+            continue
+        }
+        if b == '$' && s.peek(0u64) == .Some('{') {
+            let _ = s.bump()
+            out.push_str("$${")
+            interp_depth = 1u64
+            continue
         }
         if b == '\'' && s.peek(0u64) == .Some('\'') {
             let _ = s.bump()
@@ -456,6 +509,21 @@ pub fn tokenize(input: str) -> Vec<Token> fails { LexError } {
             let _ = s.bump()
             let _ = s.bump()
             out.push(Token { kind: .Update, span: Span { start: start, len: 2u64, line: line, col: col } })
+            continue
+        }
+        // Filesystem path literals: ./foo, ../foo, /abs/path (never // or /* or standalone '/')
+        if (b == '.' && s.peek(1u64) == .Some('/') && s.peek(2u64) is .Some(p2) && is_path_char(p2))
+            || (b == '.' && s.peek(1u64) == .Some('.') && s.peek(2u64) == .Some('/') && s.peek(3u64) is .Some(p3) && is_path_char(p3))
+            || (b == '/' && s.peek(1u64) is .Some(p1) && p1 != '/' && p1 != '*' && is_path_char(p1)) {
+            let _ = s.bump()
+            while s.peek(0u64) is .Some(cb) && is_path_char(cb) {
+                let _ = s.bump()
+            }
+            let raw_path = s.text[start..s.pos].clone()
+            out.push(Token {
+                kind: .PathLit { value: raw_path },
+                span: Span { start: start, len: s.pos - start, line: line, col: col },
+            })
             continue
         }
         if b == '+' && s.peek(1u64) == .Some('+') {

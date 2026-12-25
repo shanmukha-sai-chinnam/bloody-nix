@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`1`) · `nix_store` (`19`) · `nix_expr` (`15`) · `bloody-nix-eval` | 115 modules (273 / 273 tests) |
+| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`1`) · `nix_store` (`19`) · `nix_expr` (`15`) · `bloody-nix-eval` | 115 modules (274 / 274 tests) |
 | Phase A | Store engine, daemon RPC, SQLite DB & GC (`nix_store`, `nix_util_os`, `nix_store_os`) | Next |
 | Phase B | Full lazy evaluator (`${...}`, closures, thunks, contexts, `builtins.*`, `--file`) | Planned |
 | Phase C | Sandboxed Linux builder (`crates/nix-builder`, namespaces, FODs, build logs) | Planned |
@@ -211,7 +211,7 @@ Goal: a NixOS-feature-complete OS whose control plane runs **100% in Blood** ins
 
 ### Phase B — Full Lazy Evaluator (`crates/nix-expr` + `bloody-nix-eval`)
 - **B.1 Foundations:** **complete** (`function-trace.cc`, `diagnose.cc`, `eval-profiler-settings.cc`, `eval-settings.cc` pure, `value-to-xml.cc`, `eval-error.cc`, `paths.cc` pure).
-- **B.2 Syntax & interpolation:** `${...}` string interpolation, indented-string dedent, path literals (`./foo`, `/abs`), `inherit`, `with`.
+- **B.2 Syntax & interpolation:** **complete** (`${...}` interpolation, `\${`/`''$`/`'''` escapes, indented-string dedent, path literals `./`, `../`, `/abs`, `inherit`/`inherit (s)`, `with` scoping stack; verified byte-for-byte vs `nix 2.35.6`).
 - **B.3 Functions & closures:** `x: body`, `{ a, b ? default, ... } @ args: body`, curried calls, recursive `let`/`rec`.
 - **B.4 Laziness & contexts:** thunks, memoization, string contexts (store-path dependencies).
 - **B.5 Core `builtins.*` & CLI:** `is*`, `length`, `head`, `tail`, `elem`, `elemAt`, `concatLists`, `concatMap`, `genList`, `foldl'`, `attrNames`, `hasAttr`, `getAttr`, `listToAttrs`, `toJSON`, `fromJSON`, `toString`, `import`, `derivation`, and `bloody-nix-eval --file`.

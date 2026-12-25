@@ -48,9 +48,19 @@ pub fn EvalError.message(err: EvalError) -> str {
 pub const MAX_DEPTH: u64 = 128u64
 
 priv struct Parser {
+    pub src: str
     pub tokens: Vec<nix_expr.lexer.Token>
     pub pos: u64
     pub depth: u64
+    pub with_env: Vec<(str, nix_expr.value.Value)>
+}
+
+priv fn Parser.peek_span(p: Parser) -> nix_expr.lexer.Span {
+    if p.pos >= p.tokens.len() {
+        nix_expr.lexer.Span { start: 0u64, len: 0u64, line: 1u64, col: 1u64 }
+    } else {
+        p.tokens[p.pos].span
+    }
 }
 
 priv fn Parser.peek(p: Parser) -> nix_expr.lexer.TokenKind {
@@ -86,6 +96,254 @@ priv fn env_lookup(env: Vec<(str, nix_expr.value.Value)>, name: str) -> Option<n
         }
     }
     .None
+}
+
+// Lexical scope always shadows `with` bindings; inner `with` shadows outer `with`.
+priv fn lookup_var(p: Parser, env: Vec<(str, nix_expr.value.Value)>, name: str) -> Option<nix_expr.value.Value> {
+    if env_lookup(env, name) is .Some(v) {
+        return .Some(v)
+    }
+    env_lookup(p.with_env, name)
+}
+
+// Strips common leading spaces from an indented `''...''` string (matches `nix 2.35.6`).
+priv fn dedent_indented(s: str) -> str {
+    let bytes = std.bytes.of_str(s)
+    let bv = bytes.view_of()
+    let n = bv.len()
+    // Single-line indented strings without '\n' are returned unchanged.
+    let has_nl = for k in 0..n {
+        if bv[k] == '\n' {
+            break true
+        }
+    } else {
+        false
+    }
+    if !has_nl {
+        return s.clone()
+    }
+    // Skip leading whitespace-only first line (including its '\n').
+    let start: u64 = 0u64
+    let first_eol: u64 = 0u64
+    let only_ws = true
+    while first_eol < n && bv[first_eol] != '\n' {
+        if bv[first_eol] != ' ' && bv[first_eol] != '\t' {
+            only_ws = false
+        }
+        first_eol += 1u64
+    }
+    if only_ws && first_eol < n {
+        start = first_eol + 1u64
+    }
+    // Compute minimum leading spaces across non-empty lines.
+    let min_indent: u64 = 100000u64
+    let i = start
+    while i < n {
+        let line_ws: u64 = 0u64
+        let j = i
+        while j < n && bv[j] == ' ' {
+            line_ws += 1u64
+            j += 1u64
+        }
+        if j < n && bv[j] != '\n' {
+            if line_ws < min_indent {
+                min_indent = line_ws
+            }
+        }
+        while j < n && bv[j] != '\n' {
+            j += 1u64
+        }
+        if j < n {
+            j += 1u64
+        }
+        i = j
+    }
+    if min_indent == 100000u64 {
+        min_indent = 0u64
+    }
+    let out = std.bytes.Bytes.with_capacity(n)
+    let p_idx = start
+    while p_idx < n {
+        let eol = p_idx
+        while eol < n && bv[eol] != '\n' {
+            eol += 1u64
+        }
+        let strip = min_indent
+        let line_pos = p_idx
+        while strip > 0u64 && line_pos < eol && bv[line_pos] == ' ' {
+            strip -= 1u64
+            line_pos += 1u64
+        }
+        if eol > line_pos {
+            out.push_bytes(bv[line_pos..eol])
+        }
+        if eol < n && bv[eol] == '\n' {
+            out.push_byte('\n')
+            p_idx = eol + 1u64
+        } else {
+            p_idx = eol
+        }
+    }
+    out.into_str_lossy()
+}
+
+priv fn eval_sub_expr(
+    expr_src: str,
+    env: Vec<(str, nix_expr.value.Value)>,
+    with_env: Vec<(str, nix_expr.value.Value)>,
+    depth: u64,
+) -> nix_expr.value.Value fails { EvalError } {
+    if depth >= MAX_DEPTH {
+        fail .DepthExceeded
+    }
+    let tokens = nix_expr.lexer.tokenize(expr_src) catch {
+        err => { fail .Lex { err: err } }
+    }
+    let sub_p = Parser {
+        src: expr_src.clone(),
+        tokens: tokens,
+        pos: 0u64,
+        depth: depth + 1u64,
+        with_env: with_env.clone(),
+    }
+    let val = parse_expr(mut sub_p, env)?
+    if sub_p.peek() != .Eof {
+        fail .TrailingTokens
+    }
+    val
+}
+
+priv fn coerce_to_interp_str(v: nix_expr.value.Value) -> str fails { EvalError } {
+    match v {
+        .Str { value } => value.clone()
+        .Path { value } => value.clone()
+        other => { fail .TypeError { expected: "string", got: other.type_name() } }
+    }
+}
+
+priv fn eval_string_raw(
+    raw: str,
+    is_indented: bool,
+    env: Vec<(str, nix_expr.value.Value)>,
+    with_env: Vec<(str, nix_expr.value.Value)>,
+    depth: u64,
+) -> str fails { EvalError } {
+    let bytes = std.bytes.of_str(raw)
+    let bv = bytes.view_of()
+    let n = bv.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0u64
+
+    while i < n {
+        let b = bv[i]
+        // Handle escapes first so \${ and ''$ stay literal.
+        if !is_indented && b == '\\' && i + 1u64 < n {
+            let esc = bv[i + 1u64]
+            if esc == 'n' { out.push_byte('\n') }
+            else if esc == 'r' { out.push_byte('\r') }
+            else if esc == 't' { out.push_byte('\t') }
+            else { out.push_byte(esc) }
+            i += 2u64
+            continue
+        }
+        if is_indented && b == '\'' && i + 2u64 < n && bv[i + 1u64] == '\'' {
+            let esc = bv[i + 2u64]
+            if esc == '$' {
+                out.push_byte('$')
+                i += 3u64
+                continue
+            }
+            if esc == '\'' {
+                out.push_str("''")
+                i += 3u64
+                continue
+            }
+            if esc == '\\' && i + 3u64 < n {
+                let c = bv[i + 3u64]
+                if c == 'n' { out.push_byte('\n') }
+                else if c == 'r' { out.push_byte('\r') }
+                else if c == 't' { out.push_byte('\t') }
+                else { out.push_byte(c) }
+                i += 4u64
+                continue
+            }
+        }
+        // String interpolation `${expr}`.
+        if b == '$' && i + 1u64 < n && bv[i + 1u64] == '{' {
+            let expr_start = i + 2u64
+            let j = expr_start
+            let brace_depth: u64 = 1u64
+            while j < n && brace_depth > 0u64 {
+                if bv[j] == '{' {
+                    brace_depth += 1u64
+                } else if bv[j] == '}' {
+                    brace_depth -= 1u64
+                } else if bv[j] == '"' {
+                    j += 1u64
+                    while j < n && bv[j] != '"' {
+                        if bv[j] == '\\' && j + 1u64 < n {
+                            j += 2u64
+                        } else {
+                            j += 1u64
+                        }
+                    }
+                }
+                if brace_depth > 0u64 {
+                    j += 1u64
+                }
+            }
+            if brace_depth != 0u64 {
+                fail .Parse { message: "unterminated string interpolation" }
+            }
+            let expr_src = raw[expr_start..j].clone()
+            let val = eval_sub_expr(expr_src, env, with_env, depth)?
+            out.push_str(coerce_to_interp_str(val)?)
+            i = j + 1u64
+            continue
+        }
+        out.push_byte(b)
+        i += 1u64
+    }
+    let rendered = out.into_str_lossy()
+    if is_indented {
+        dedent_indented(rendered)
+    } else {
+        rendered
+    }
+}
+
+priv fn parse_inherit(
+    mut p: Parser,
+    outer_env: Vec<(str, nix_expr.value.Value)>,
+) -> Vec<(str, nix_expr.value.Value)> fails { EvalError } {
+    let out = Vec.new<(str, nix_expr.value.Value)>()
+    let from_set: Option<nix_expr.value.Value> = if p.peek() == .LParen {
+        let _ = p.bump()
+        let src_val = parse_expr(mut p, outer_env)?
+        p.expect(.RParen, "')'")?
+        let .Attrs { .. } = src_val else {
+            fail .TypeError { expected: "set", got: src_val.type_name() }
+        }
+        .Some(src_val)
+    } else {
+        .None
+    }
+    while p.peek() != .Semicolon {
+        let name = parse_attr_name(mut p)?
+        let val = match from_set {
+            .Some(sv) => match sv.attr_get(name) {
+                .Some(v) => v
+                .None => { fail .AttrMissing { name: name } }
+            }
+            .None => match lookup_var(p, outer_env, name) {
+                .Some(v) => v
+                .None => { fail .UndefinedVar { name: name } }
+            }
+        }
+        out.push((name, val))
+    }
+    p.expect(.Semicolon, "';'")?
+    out
 }
 
 priv fn expect_int(v: nix_expr.value.Value) -> i64 fails { EvalError } {
@@ -146,10 +404,40 @@ priv fn parse_expr(mut p: Parser, env: Vec<(str, nix_expr.value.Value)>) -> nix_
             }
             parse_expr(mut p, env)?
         }
+        .With => {
+            let _ = p.bump()
+            let ns = parse_expr(mut p, env)?
+            p.expect(.Semicolon, "';'")?
+            let .Attrs { entries } = ns else {
+                fail .TypeError { expected: "set", got: ns.type_name() }
+            }
+            let saved_with = p.with_env.clone()
+            for i in 0..entries.len() {
+                p.with_env.push((entries[i].0.clone(), entries[i].1.clone()))
+            }
+            let body = try {
+                parse_expr(mut p, env)?
+            } catch {
+                err => {
+                    p.with_env = saved_with
+                    fail err
+                }
+            }
+            p.with_env = saved_with
+            body
+        }
         .Let => {
             let _ = p.bump()
             let local_env = env.clone()
             while p.peek() != .In {
+                if p.peek() == .Inherit {
+                    let _ = p.bump()
+                    let inherited = parse_inherit(mut p, env)?
+                    for i in 0..inherited.len() {
+                        local_env.push(inherited[i].clone())
+                    }
+                    continue
+                }
                 let name = parse_attr_name(mut p)?
                 p.expect(.Assign, "'='")?
                 let val = parse_expr(mut p, local_env)?
@@ -498,16 +786,34 @@ priv fn parse_select(mut p: Parser, env: Vec<(str, nix_expr.value.Value)>) -> ni
 }
 
 priv fn parse_atom(mut p: Parser, env: Vec<(str, nix_expr.value.Value)>) -> nix_expr.value.Value fails { EvalError } {
+    let sp = p.peek_span()
     match p.bump() {
         .IntLit { value } => .Int { value: value }
         .FloatLit { raw } => .Float { raw: raw }
-        .StrLit { value } => .Str { value: value }
-        .IndStrLit { value } => .Str { value: value }
+        .PathLit { value } => .Path { value: value }
+        .StrLit { value } => {
+            let has_interp = sp.len >= 2u64 && sp.start + sp.len <= p.src.len()
+            if has_interp {
+                let raw_inner = p.src[(sp.start + 1u64)..(sp.start + sp.len - 1u64)].clone()
+                .Str { value: eval_string_raw(raw_inner, false, env, p.with_env, p.depth)? }
+            } else {
+                .Str { value: value }
+            }
+        }
+        .IndStrLit { value } => {
+            let has_inner = sp.len >= 4u64 && sp.start + sp.len <= p.src.len()
+            if has_inner {
+                let raw_inner = p.src[(sp.start + 2u64)..(sp.start + sp.len - 2u64)].clone()
+                .Str { value: eval_string_raw(raw_inner, true, env, p.with_env, p.depth)? }
+            } else {
+                .Str { value: dedent_indented(value) }
+            }
+        }
         .Id { name } => {
             if name == "true" { return .Bool { value: true } }
             if name == "false" { return .Bool { value: false } }
             if name == "null" { return .Null }
-            match env_lookup(env, name) {
+            match lookup_var(p, env, name) {
                 .Some(v) => v
                 .None => { fail .UndefinedVar { name: name } }
             }
@@ -530,6 +836,15 @@ priv fn parse_atom(mut p: Parser, env: Vec<(str, nix_expr.value.Value)>) -> nix_
             let local_env = env.clone()
             let entries = Vec.new<(str, nix_expr.value.Value)>()
             while p.peek() != .RBrace {
+                if p.peek() == .Inherit {
+                    let _ = p.bump()
+                    let inherited = parse_inherit(mut p, env)?
+                    for i in 0..inherited.len() {
+                        local_env.push(inherited[i].clone())
+                        entries.push(inherited[i].clone())
+                    }
+                    continue
+                }
                 let k = parse_attr_name(mut p)?
                 p.expect(.Assign, "'='")?
                 let v = parse_expr(mut p, local_env)?
@@ -543,6 +858,14 @@ priv fn parse_atom(mut p: Parser, env: Vec<(str, nix_expr.value.Value)>) -> nix_
         .LBrace => {
             let entries = Vec.new<(str, nix_expr.value.Value)>()
             while p.peek() != .RBrace {
+                if p.peek() == .Inherit {
+                    let _ = p.bump()
+                    let inherited = parse_inherit(mut p, env)?
+                    for i in 0..inherited.len() {
+                        entries.push(inherited[i].clone())
+                    }
+                    continue
+                }
                 let k = parse_attr_name(mut p)?
                 p.expect(.Assign, "'='")?
                 let v = parse_expr(mut p, env)?
@@ -561,7 +884,13 @@ pub fn eval_str(src: str) -> nix_expr.value.Value fails { EvalError } {
     let tokens = nix_expr.lexer.tokenize(src) catch {
         err => { fail .Lex { err: err } }
     }
-    let p = Parser { tokens: tokens, pos: 0u64, depth: 0u64 }
+    let p = Parser {
+        src: src.clone(),
+        tokens: tokens,
+        pos: 0u64,
+        depth: 0u64,
+        with_env: Vec.new<(str, nix_expr.value.Value)>(),
+    }
     let env = Vec.new<(str, nix_expr.value.Value)>()
     let val = parse_expr(mut p, env)?
     if p.peek() != .Eof {

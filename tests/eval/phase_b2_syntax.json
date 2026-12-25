@@ -1,0 +1,1 @@
+{"escaped":"${not_interp}","indented":"line1\n  blood\n","indented_esc":"a$b''c","inh_from":{"a":1,"b":2},"inh_plain":{"greeting":"hello","who":"blood"},"inh_rec":{"a":1,"sum":10},"interp":"hello, blood!","nested_interp":"outer(inner-blood)","with_lex":"hello-blood","with_nested":21,"with_val":15}
