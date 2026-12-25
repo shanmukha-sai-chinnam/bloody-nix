@@ -1,0 +1,100 @@
+namespace nix_store.profiles
+
+// Tests for `nix_store.profiles`.
+
+test "parse_generation_name, make_generation_name, and parse_older_than_days handle boundaries" {
+    assert parse_generation_name("system", "system-1-link") == .Some(1u64)
+    assert parse_generation_name("system", "system-42-link") == .Some(42u64)
+    assert parse_generation_name("system", "other-1-link").is_none()
+    assert parse_generation_name("system", "system-abc-link").is_none()
+    assert parse_generation_name("system", "system--link").is_none()
+    assert make_generation_name("/var/profiles/system", 7u64) == "/var/profiles/system-7-link"
+
+    assert parse_older_than_days("14d")? == 14u64
+    assert parse_older_than_days("1d")? == 1u64
+    let bad_specs: [str; 4] = ["", "d", "0d", "14h"]
+    for i in 0..bad_specs.len() {
+        let bad = try {
+            let _ = parse_older_than_days(bad_specs[i])?
+            false
+        } catch {
+            ProfileError.InvalidTimeSpec { .. } => true
+            ProfileError.CannotDeleteCurrent { .. } => false
+            ProfileError.MustKeepOne => false
+            ProfileError.NoSuchGeneration { .. } => false
+            ProfileError.NoOlderGeneration { .. } => false
+            ProfileError.Fs { .. } => false
+            ProfileError.Io { .. } => false
+            ProfileError.IndirectRoot { .. } => false
+        }
+        assert bad
+    }
+}
+
+test "profiles creates idempotent generations, switches/rolls back atomically, and prunes safely" {
+    provide { std.sys.SystemFs } {
+        let root = "/tmp/bloody_nix_profiles_test_${nix_util.hash.hash_str(.SHA256, "profiles").to_str(.Base16, false)[0..12]}"
+        if nix_util.file_system.path_exists(root)? {
+            nix_util.file_system.delete_path(root)?
+        }
+        nix_util.file_system.create_dirs(root)?
+        let profile = "${root}/system"
+        let store = nix_store.store_dir_config.default_config()
+
+        let sp1 = nix_store.store_path.parse("00000000000000000000000000000000-os-v1")?
+        let sp2 = nix_store.store_path.parse("11111111111111111111111111111111-os-v2")?
+        let sp3 = nix_store.store_path.parse("22222222222222222222222222222222-os-v3")?
+
+        assert optimistic_lock_profile(profile)? == ""
+
+        let g1 = create_generation(store, profile, sp1)?
+        assert g1 == "${profile}-1-link"
+        // Re-creating identical generation is idempotent.
+        assert create_generation(store, profile, sp1)? == g1
+
+        let g2 = create_generation(store, profile, sp2)?
+        let g3 = create_generation(store, profile, sp3)?
+        assert g2 == "${profile}-2-link"
+        assert g3 == "${profile}-3-link"
+
+        switch_link(profile, g3)?
+        assert optimistic_lock_profile(profile)? == "system-3-link"
+
+        // Rollback switches to generation 2.
+        assert switch_generation(profile, .None)? == 2u64
+        assert optimistic_lock_profile(profile)? == "system-2-link"
+
+        // Cannot delete current generation 2.
+        let cur_del: [u64; 1] = [2u64]
+        let refused = try {
+            let _ = delete_generations(profile, cur_del)?
+            false
+        } catch {
+            ProfileError.CannotDeleteCurrent { .. } => true
+            ProfileError.MustKeepOne => false
+            ProfileError.NoSuchGeneration { .. } => false
+            ProfileError.NoOlderGeneration { .. } => false
+            ProfileError.InvalidTimeSpec { .. } => false
+            ProfileError.Fs { .. } => false
+            ProfileError.Io { .. } => false
+            ProfileError.IndirectRoot { .. } => false
+        }
+        assert refused
+
+        // Keep at most 1 generation ending at current (2) removes 1, leaves 2 & 3.
+        let pruned = delete_generations_greater_than(profile, 1u64)?
+        assert pruned.len() == 1u64
+        assert pruned[0] == 1u64
+
+        // delete_old_generations removes 3, keeps current 2.
+        let old = delete_old_generations(profile)?
+        assert old.len() == 1u64
+        assert old[0] == 3u64
+
+        let (remain, cur) = find_generations(profile)?
+        assert remain.len() == 1u64
+        assert cur == .Some(2u64)
+
+        nix_util.file_system.delete_path(root)?
+    }
+}

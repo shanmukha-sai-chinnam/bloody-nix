@@ -92,6 +92,7 @@ bloody-nix/
     │   ├── path_info.blood
     │   ├── path_references.blood
     │   ├── path_with_outputs.blood
+    │   ├── profiles.blood
     │   ├── realisation.blood
     │   ├── references.blood
     │   ├── s3_url.blood

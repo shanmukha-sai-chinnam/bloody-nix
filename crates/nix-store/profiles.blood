@@ -1,0 +1,348 @@
+namespace nix_store.profiles
+
+// Zero-FFI port of `src/libstore/profiles.cc` (`335` lines).
+//
+// Manages numbered NixOS / BloodyOS profile generations
+// (`<profile>-<number>-link`), atomic symlink switching/rollback, idempotent
+// generation creation via `indirect_root_store`, and retention pruning.
+//
+// Deferred: advisory `PathLocks` wrapping in `deleteGenerations*` and
+// `switchGeneration` (callers in `nix_store_os`/CLI acquire `path_locks.FdLock`),
+// plus `getDefaultProfile` `isRootUser()` branch.
+
+/// Single numbered generation symlink in a profile directory.
+@derive(Eq, Show)
+pub struct Generation {
+    pub number: u64
+    pub path: str
+}
+
+/// Errors raised by profile generation operations.
+@derive(Eq, Show)
+pub enum ProfileError {
+    CannotDeleteCurrent { profile: str }
+    MustKeepOne
+    NoSuchGeneration { gen: u64 }
+    NoOlderGeneration { current: u64 }
+    InvalidTimeSpec { spec: str }
+    Fs { err: nix_util.file_system.FsError }
+    Io { op: str, err: std.sys.IoError }
+    IndirectRoot { err: nix_store.indirect_root_store.IndirectRootError }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn ProfileError.message(err: ProfileError) -> str {
+    match err {
+        .CannotDeleteCurrent { profile } => "cannot delete current version of profile '${profile}'"
+        .MustKeepOne => "must keep at least one generation, otherwise the current one would be deleted"
+        .NoSuchGeneration { gen } => "profile version ${gen} does not exist"
+        .NoOlderGeneration { current } => "no profile version older than the current (${current}) exists"
+        .InvalidTimeSpec { spec } => "invalid number of days specifier '${spec}', expected something like '14d'"
+        .Fs { err: f } => f.message()
+        .Io { op, err: io } => "${op} (${nix_util.error.io_kind_label(io.kind)}): ${io.path}"
+        .IndirectRoot { err: r } => r.message()
+    }
+}
+
+priv fn parent_dir(path: str) -> str {
+    let bytes = std.bytes.of_str(path)
+    let bv = bytes.view_of()
+    let i = bv.len()
+    while i > 0u64 {
+        i -= 1u64
+        if bv[i] == '/' {
+            if i == 0u64 { return "/" }
+            return path[0..i].clone()
+        }
+    }
+    "."
+}
+
+priv fn basename(path: str) -> str {
+    let bytes = std.bytes.of_str(path)
+    let bv = bytes.view_of()
+    let i = bv.len()
+    while i > 0u64 {
+        i -= 1u64
+        if bv[i] == '/' {
+            return path[i + 1u64..bv.len()].clone()
+        }
+    }
+    path.clone()
+}
+
+priv fn parse_u64_strict(s: str) -> Option<u64> {
+    if s.is_empty() { return .None }
+    let bytes = std.bytes.of_str(s)
+    let bv = bytes.view_of()
+    let acc: u64 = 0u64
+    for i in 0..bv.len() {
+        let b = bv[i]
+        if b < '0' || b > '9' { return .None }
+        let d = (b - '0').to_u64()
+        if acc > (u64.MAX - d) / 10u64 {
+            return .None
+        }
+        acc = acc * 10u64 + d
+    }
+    .Some(acc)
+}
+
+/// Parses `<profile_name>-<number>-link` into `number` (ports `parseName`).
+pub fn parse_generation_name(profile_name: str, entry_name: str) -> Option<u64> {
+    let prefix = "${profile_name}-"
+    if !entry_name.starts_with(prefix) || !entry_name.ends_with("-link") {
+        return .None
+    }
+    let start = prefix.len()
+    if entry_name.len() <= start + 5u64 {
+        return .None
+    }
+    let end = entry_name.len() - 5u64
+    parse_u64_strict(entry_name[start..end].clone())
+}
+
+/// Constructs `<profile>-<num>-link` (ports `makeName`).
+pub fn make_generation_name(profile: str, num: u64) -> str {
+    "${profile}-${num}-link"
+}
+
+/// Parses a retention specifier like `"14d"` into whole days (`>= 1`).
+pub fn parse_older_than_days(spec: str) -> u64 fails { ProfileError } {
+    if spec.len() < 2u64 || !spec.ends_with("d") {
+        fail .InvalidTimeSpec { spec: spec.clone() }
+    }
+    let num_part = spec[0..spec.len() - 1u64].clone()
+    let .Some(days) = parse_u64_strict(num_part) else {
+        fail .InvalidTimeSpec { spec: spec.clone() }
+    }
+    if days < 1u64 {
+        fail .InvalidTimeSpec { spec: spec.clone() }
+    }
+    days
+}
+
+/// Finds all numbered generations for `profile` sorted ascending, plus the
+/// current generation number if the `profile` symlink exists.
+pub fn find_generations(
+    profile: str,
+) -> (Vec<Generation>, Option<u64>) needs { std.sys.Fs } fails { ProfileError } {
+    let pdir = parent_dir(profile)
+    let pname = basename(profile)
+    let entries = std.sys.Fs.list(pdir) catch {
+        err => { fail .Io { op: "listing profile directory", err: err } }
+    }
+    let by_num = std.BTreeMap.new<u64, str>()
+    for i in 0..entries.len() {
+        let name = entries[i].name
+        if parse_generation_name(pname, name) is .Some(n) {
+            let full = nix_util.fs_nar.join_path(pdir, name)
+            let _ = by_num.insert(n, full)
+        }
+    }
+    let ordered = by_num.entries_cloned()
+    let gens = Vec.with_capacity<Generation>(ordered.len())
+    for j in 0..ordered.len() {
+        gens.push(Generation { number: ordered[j].0, path: ordered[j].1.clone() })
+    }
+    let exists = nix_util.file_system.path_exists(profile) catch {
+        err => { fail .Fs { err: err } }
+    }
+    let cur: Option<u64> = if exists {
+        let target = nix_util.file_system.read_link(profile) catch {
+            err => { fail .Fs { err: err } }
+        }
+        parse_generation_name(pname, basename(target))
+    } else {
+        .None
+    }
+    (gens, cur)
+}
+
+/// Atomically replaces symlink `link -> target`, using a relative basename when
+/// both reside in the same parent directory (ports `switchLink`).
+pub fn switch_link(link: str, target: str) needs { std.sys.Fs } fails { ProfileError } {
+    let eff_target = if parent_dir(target) == parent_dir(link) {
+        basename(target)
+    } else {
+        target.clone()
+    }
+    nix_util.file_system.replace_symlink(eff_target, link) catch {
+        err => { fail .Fs { err: err } }
+    }
+}
+
+/// Creates a new numbered generation pointing to `out_path` unless the latest
+/// generation already points to it (ports `createGeneration`).
+pub fn create_generation(
+    store: nix_store.store_dir_config.StoreDirConfig,
+    profile: str,
+    out_path: nix_store.store_path.StorePath,
+) -> str needs { std.sys.Fs } fails { ProfileError } {
+    let (gens, _) = find_generations(profile)?
+    let printed = store.print_store_path(out_path)
+    let next_num: u64 = if gens.len() > 0u64 {
+        let last = gens[gens.len() - 1u64]
+        let last_target = nix_util.file_system.read_link(last.path) catch {
+            err => { fail .Fs { err: err } }
+        }
+        if last_target == printed {
+            return last.path.clone()
+        }
+        last.number + 1u64
+    } else {
+        1u64
+    }
+    let gen_path = make_generation_name(profile, next_num)
+    let _ = nix_store.indirect_root_store.add_perm_root(store, out_path, gen_path) catch {
+        err => { fail .IndirectRoot { err: err } }
+    }
+    gen_path
+}
+
+/// Switches `profile` to `dst_gen` (or the highest generation `< current` when
+/// `dst_gen` is `None`) and returns the chosen generation number.
+pub fn switch_generation(
+    profile: str,
+    dst_gen: Option<u64>,
+) -> u64 needs { std.sys.Fs } fails { ProfileError } {
+    let (gens, cur_opt) = find_generations(profile)?
+    let cur = match cur_opt {
+        .Some(c) => c
+        .None => 0u64
+    }
+    let chosen: Option<Generation> = .None
+    for i in 0..gens.len() {
+        let g = gens[i]
+        match dst_gen {
+            .Some(want) => {
+                if g.number == want {
+                    chosen = .Some(g.clone())
+                }
+            }
+            .None => {
+                if g.number < cur {
+                    chosen = .Some(g.clone())
+                }
+            }
+        }
+    }
+    let .Some(dst) = chosen else {
+        match dst_gen {
+            .Some(want) => { fail .NoSuchGeneration { gen: want } }
+            .None => { fail .NoOlderGeneration { current: cur } }
+        }
+    }
+    switch_link(profile, dst.path)?
+    dst.number
+}
+
+/// Removes `<profile>-<gen>-link` if present (ports `deleteGeneration`).
+pub fn delete_generation(profile: str, gen: u64) needs { std.sys.Fs } fails { ProfileError } {
+    nix_util.file_system.unlink_if_exists(make_generation_name(profile, gen)) catch {
+        err => { fail .Fs { err: err } }
+    }
+}
+
+/// Deletes every generation listed in `to_delete` unless it is the current one.
+pub fn delete_generations(
+    profile: str,
+    to_delete: [u64],
+) -> Vec<u64> needs { std.sys.Fs } fails { ProfileError } {
+    let (gens, cur_opt) = find_generations(profile)?
+    if cur_opt is .Some(cur) {
+        for i in 0..to_delete.len() {
+            if to_delete[i] == cur {
+                fail .CannotDeleteCurrent { profile: profile.clone() }
+            }
+        }
+    }
+    let removed = Vec.new<u64>()
+    for j in 0..gens.len() {
+        let gn = gens[j].number
+        let hit = for k in 0..to_delete.len() {
+            if to_delete[k] == gn {
+                break true
+            }
+        } else {
+            false
+        }
+        if hit {
+            delete_generation(profile, gn)?
+            removed.push(gn)
+        }
+    }
+    removed
+}
+
+/// Deletes all generations except the current one (ports `deleteOldGenerations`).
+pub fn delete_old_generations(profile: str) -> Vec<u64> needs { std.sys.Fs } fails { ProfileError } {
+    let (gens, cur_opt) = find_generations(profile)?
+    let removed = Vec.new<u64>()
+    for i in 0..gens.len() {
+        let gn = gens[i].number
+        let is_cur = match cur_opt {
+            .Some(c) => gn == c
+            .None => false
+        }
+        if !is_cur {
+            delete_generation(profile, gn)?
+            removed.push(gn)
+        }
+    }
+    removed
+}
+
+/// Keeps at most `keep_max` generations ending at the current generation,
+/// deleting older ones (ports `deleteGenerationsGreaterThan`).
+pub fn delete_generations_greater_than(
+    profile: str,
+    keep_max: u64,
+) -> Vec<u64> needs { std.sys.Fs } fails { ProfileError } {
+    if keep_max == 0u64 {
+        fail .MustKeepOne
+    }
+    let (gens, cur_opt) = find_generations(profile)?
+    let .Some(cur) = cur_opt else {
+        return Vec.new<u64>()
+    }
+    // Find current generation index from the right.
+    let idx = gens.len()
+    let found = false
+    while idx > 0u64 {
+        idx -= 1u64
+        if gens[idx].number == cur {
+            found = true
+            break
+        }
+    }
+    if !found {
+        return Vec.new<u64>()
+    }
+    let removed = Vec.new<u64>()
+    let kept: u64 = 1u64
+    while idx > 0u64 {
+        idx -= 1u64
+        if kept < keep_max {
+            kept += 1u64
+        } else {
+            let gn = gens[idx].number
+            delete_generation(profile, gn)?
+            removed.push(gn)
+        }
+    }
+    removed
+}
+
+/// Returns the current symlink target of `profile`, or `""` if absent.
+pub fn optimistic_lock_profile(profile: str) -> str needs { std.sys.Fs } fails { ProfileError } {
+    let exists = nix_util.file_system.path_exists(profile) catch {
+        err => { fail .Fs { err: err } }
+    }
+    if !exists {
+        return ""
+    }
+    nix_util.file_system.read_link(profile) catch {
+        err => { fail .Fs { err: err } }
+    }
+}

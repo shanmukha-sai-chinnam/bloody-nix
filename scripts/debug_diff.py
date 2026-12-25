@@ -19,13 +19,26 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 CACHE_DIR = os.path.expanduser("~/.cache/blood/bnix-cli")
 
 
-def ensure_bin(name, entry):
+def newest_source_mtime():
+    newest = 0.0
+    for dirpath, _, filenames in os.walk(os.path.join(ROOT, "crates")):
+        for fn in filenames:
+            if fn.endswith(".blood"):
+                mt = os.path.getmtime(os.path.join(dirpath, fn))
+                if mt > newest:
+                    newest = mt
+    return newest
+
+
+def ensure_bin(name, entry, rebuild=False):
     env_key = f"BLOODY_{name.upper().replace('-', '_')}"
     from_env = os.environ.get(env_key)
     if from_env and os.path.isfile(from_env):
         return from_env
     os.makedirs(CACHE_DIR, exist_ok=True)
     out = os.path.join(CACHE_DIR, name)
+    if not rebuild and os.path.isfile(out) and os.path.getmtime(out) >= newest_source_mtime():
+        return out
     print(f"[build] {entry} -> {out}", file=sys.stderr)
     env = os.environ.copy()
     env["PATH"] = os.path.expanduser("~/.blood/bin") + ":" + env.get("PATH", "")
