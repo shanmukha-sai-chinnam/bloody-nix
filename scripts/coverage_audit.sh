@@ -6,7 +6,7 @@ cd "$ROOT"
 
 echo "==> bloody-nix crate & test coverage"
 for d in crates/nix-util crates/nix-util-os crates/nix-store crates/nix-expr; do
-  mods="$(find "$d" -maxdepth 1 -name '*.blood' ! -name '*_tests.blood' ! -name 'lib.blood' ! -name 'package.blood' | wc -l | tr -d ' ')"
+  mods="$(find "$d" -maxdepth 1 -type f -name '*.blood' ! -name '*_tests.blood' ! -name 'lib.blood' ! -name 'package.blood' | wc -l | tr -d ' ')"
   tests="$(grep -rn '^test "' "$d"/*_tests.blood 2>/dev/null | wc -l | tr -d ' ')"
   printf "  %-20s %3s modules   %3s tests\n" "$d" "$mods" "$tests"
 done
@@ -45,6 +45,6 @@ done
 echo "  total without own *_tests.blood: $missing"
 
 echo "==> static smell scan"
-smells="$(grep -rnE "TODO|FIXME|HACK" crates/ scripts/ tests/ 2>/dev/null | wc -l | tr -d ' ')"
-asserts="$(grep -rn "assert " crates/*/*.blood 2>/dev/null | grep -v '_tests\.blood$' | wc -l | tr -d ' ')"
+smells="$(grep -rnE "TODO|FIXME|HACK" crates/ tests/ 2>/dev/null | wc -l | tr -d ' ' || true)"
+asserts="$(grep -rnE '^[[:space:]]*assert ' crates/*/*.blood 2>/dev/null | grep -v '_tests\.blood:' | wc -l | tr -d ' ' || true)"
 printf "  TODO/FIXME/HACK=%s  non-test assert=%s\n" "$smells" "$asserts"
