@@ -28,7 +28,7 @@ pub fn encoded_len(original_len: u64) -> u64 {
     if original_len == 0 {
         return 0
     }
-    ((original_len + 2) / 3) * 4
+    ((original_len - 1) / 3 + 1) * 4
 }
 
 /// Encodes raw bytes using standard Base64 with `=` padding.
@@ -68,7 +68,7 @@ pub fn encode(bs: [u8]) -> str {
 /// (accepting missing or extra padding and trailing data after `=`).
 pub fn decode(s: str) -> Vec<u8> fails { nix_util.FormatError } {
     let s_len = s.len()
-    let cap = ((s_len + 2) / 4) * 3
+    let cap = if s_len == 0 { 0 } else { ((s_len - 1) / 4 + 1) * 3 }
     let res = Vec.with_capacity<u8>(cap)
     let d: u32 = 0
     let bits: u32 = 0

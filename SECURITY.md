@@ -2,7 +2,7 @@
 
 ## Project Status
 
-`bloody-nix` is an incremental port of [NixOS/nix](https://github.com/NixOS/nix) (`1e58ec10a440517a3ff81decac8d501f369ac3d6`) to [Blood](https://github.com/anomalyco/blood). It currently implements `nix_util` (`49` modules) and the standalone `bloody-nix-hash` CLI (zero C FFI). It is not yet a production replacement for the Nix daemon or evaluator.
+`bloody-nix` is an incremental port of [NixOS/nix](https://github.com/NixOS/nix) (`1e58ec10a440517a3ff81decac8d501f369ac3d6`) to [Blood](https://github.com/anomalyco/blood). It currently implements `nix_util` (`66` modules) and the standalone `bloody-nix-hash` CLI (zero C FFI). It is not yet a production replacement for the Nix daemon or evaluator.
 
 ## Reporting a Vulnerability
 

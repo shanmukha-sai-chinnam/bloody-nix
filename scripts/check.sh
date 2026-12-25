@@ -77,8 +77,10 @@ import re, sys, xml.etree.ElementTree as ET
 mod_count = sys.argv[1]
 ET.parse("docs/assets/bloody-nix-logo.svg")
 readme = open("README.md").read()
+security = open("SECURITY.md").read()
 html = open("docs/index.html").read()
 assert f"{mod_count} modules" in readme, f"README.md missing '{mod_count} modules'"
+assert f"(`{mod_count}` modules)" in security, f"SECURITY.md missing '(`{mod_count}` modules)'"
 assert f"<strong>{mod_count}</strong><span>Modules Ported</span>" in html, f"docs/index.html drawer missing module count {mod_count}"
 assert f"<b>{mod_count}</b> modules" in html, f"docs/index.html badge missing module count {mod_count}"
 scripts = re.findall(r"<script[^>]*>(.*?)</script>", html, re.S)

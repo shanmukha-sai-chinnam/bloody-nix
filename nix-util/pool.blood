@@ -32,7 +32,8 @@ pub enum PoolError {
 }
 
 /// Checked-out resource handle (ports `nix::Pool<R>::Handle`).
-@derive(Copy)
+/// Intentionally NOT `Copy` so a checked-out handle cannot be silently copied
+/// and double-released into `idle` when `R` is `Copy`.
 pub struct PoolHandle<R> {
     value: Option<R>
     bad: bool
