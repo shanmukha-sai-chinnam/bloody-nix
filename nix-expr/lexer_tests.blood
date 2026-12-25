@@ -1,0 +1,68 @@
+namespace nix_expr.lexer
+
+// Tests for `nix_expr.lexer`.
+
+test "lexer tokenizes Nix expressions, comments, strings, spaths, and operators" {
+    let src = "let # line comment\n  pkgs = import <nixpkgs> {}; /* block */ in rec { x = 42; y = 3.14; s = \"hi\\n\"; ind = ''a''$$b''; ok = x == 42 && y != 0 || false; xs = [1] ++ [2]; }"
+    let toks = tokenize(src)?
+
+    assert toks[0].kind == .Let
+    assert toks[1].kind == .Id { name: "pkgs" }
+    assert toks[2].kind == .Assign
+    assert toks[3].kind == .Id { name: "import" }
+    assert toks[4].kind == .SPath { value: "nixpkgs" }
+    assert toks[5].kind == .LBrace
+    assert toks[6].kind == .RBrace
+    assert toks[7].kind == .Semicolon
+    assert toks[8].kind == .In
+    assert toks[9].kind == .Rec
+    assert toks[10].kind == .LBrace
+    assert toks[11].kind == .Id { name: "x" }
+    assert toks[12].kind == .Assign
+    assert toks[13].kind == .IntLit { value: 42i64 }
+    assert toks[14].kind == .Semicolon
+    assert toks[15].kind == .Id { name: "y" }
+    assert toks[16].kind == .Assign
+    assert toks[17].kind == .FloatLit { raw: "3.14" }
+    assert toks[21].kind == .StrLit { value: "hi\n" }
+    assert toks[25].kind == .IndStrLit { value: "a$$b" }
+    assert toks[toks.len() - 1u64].kind == .Eof
+}
+
+test "lexer reports unterminated string, comment, and unexpected char" {
+    let bad_str = try {
+        let _ = tokenize("\"oops")?
+        false
+    } catch {
+        LexError.UnterminatedString { line, col } => line == 1u64 && col == 1u64
+        LexError.UnexpectedChar { .. } => false
+        LexError.UnterminatedComment { .. } => false
+        LexError.UnterminatedSPath { .. } => false
+        LexError.IntOverflow { .. } => false
+    }
+    assert bad_str
+
+    let bad_comment = try {
+        let _ = tokenize("/* unclosed")?
+        false
+    } catch {
+        LexError.UnterminatedComment { .. } => true
+        LexError.UnexpectedChar { .. } => false
+        LexError.UnterminatedString { .. } => false
+        LexError.UnterminatedSPath { .. } => false
+        LexError.IntOverflow { .. } => false
+    }
+    assert bad_comment
+
+    let bad_ch = try {
+        let _ = tokenize("a ~ b")?
+        false
+    } catch {
+        LexError.UnexpectedChar { ch, .. } => ch == "~"
+        LexError.UnterminatedString { .. } => false
+        LexError.UnterminatedComment { .. } => false
+        LexError.UnterminatedSPath { .. } => false
+        LexError.IntOverflow { .. } => false
+    }
+    assert bad_ch
+}

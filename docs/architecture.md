@@ -33,6 +33,7 @@ bloody-nix/
 ├── nix-expr/
 │   ├── package.blood
 │   ├── attr_path.blood
+│   ├── lexer.blood
 │   ├── print_literal.blood
 │   ├── search_path.blood
 │   ├── symbol_table.blood
@@ -250,6 +251,7 @@ bloody-nix/
 | `nix_expr.symbol_table` | `BumpMemoryResource` + `concurrent_flat_set` | Single-threaded interning `SymbolTable` with 1-based `Symbol` + `NO_SYMBOL` sentinel |
 | `nix_expr.print_literal` | `*(i + 1)` without end check | Guards `i + 1 < bv.len()` on `\${` escaping; exact `is_reserved_keyword`/`is_var_name`/`print_identifier` |
 | `nix_expr.attr_path` | `findAlongAttrPath` (needs `EvalState`) | `parse` (dotted + double-quoted segments, unclosed quote error) + `format` reusing `print_identifier` |
+| `nix_expr.lexer` | `${...}` antiquotation, URI/path literals | Zero-FFI tokenizer with 1-based `(line, col)` spans, comments, keywords, ints/floats, strings, indented `''...''`, `<spath>`, ops |
 
 ## Toolchain Notes
 

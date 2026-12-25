@@ -1,0 +1,504 @@
+namespace nix_expr.lexer
+
+// Zero-FFI Nix language tokenizer corresponding to `src/libexpr/parser/lexer.cc`
+// and `parser.y` token kinds (core non-interpolated subset; `${...}` antiquotation
+// and URI/filesystem path literals deferred to full parser stage).
+
+/// Source span (1-based line/column, byte offset).
+@derive(Copy, Eq, Show)
+pub struct Span {
+    pub start: u64
+    pub len: u64
+    pub line: u64
+    pub col: u64
+}
+
+/// Nix lexical token categories.
+@derive(Eq, Show)
+pub enum TokenKind {
+    // Keywords
+    If
+    Then
+    Else
+    Assert
+    With
+    Let
+    In
+    Rec
+    Inherit
+    OrKw
+
+    // Literals & identifiers
+    Id { name: str }
+    IntLit { value: i64 }
+    FloatLit { raw: str }
+    StrLit { value: str }
+    IndStrLit { value: str }
+    SPath { value: str }
+
+    // Multi-character operators
+    Eq
+    Neq
+    Leq
+    Geq
+    And
+    Or
+    Impl
+    Update
+    Concat
+    Ellipsis
+
+    // Single-character punctuation & operators
+    LParen
+    RParen
+    LBracket
+    RBracket
+    LBrace
+    RBrace
+    Colon
+    Semicolon
+    Assign
+    Dot
+    Comma
+    At
+    Bang
+    Question
+    Plus
+    Minus
+    Star
+    Slash
+    Lt
+    Gt
+
+    Eof
+}
+
+/// A token paired with its source span.
+@derive(Eq, Show)
+pub struct Token {
+    pub kind: TokenKind
+    pub span: Span
+}
+
+/// Errors raised while tokenizing Nix source text.
+@derive(Eq, Show)
+pub enum LexError {
+    UnexpectedChar { ch: str, line: u64, col: u64 }
+    UnterminatedString { line: u64, col: u64 }
+    UnterminatedComment { line: u64, col: u64 }
+    UnterminatedSPath { line: u64, col: u64 }
+    IntOverflow { raw: str, line: u64, col: u64 }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn LexError.message(err: LexError) -> str {
+    match err {
+        .UnexpectedChar { ch, line, col } => "unexpected character '${ch}' at ${line}:${col}"
+        .UnterminatedString { line, col } => "unterminated string literal starting at ${line}:${col}"
+        .UnterminatedComment { line, col } => "unterminated block comment starting at ${line}:${col}"
+        .UnterminatedSPath { line, col } => "unterminated <...> path starting at ${line}:${col}"
+        .IntOverflow { raw, line, col } => "integer literal '${raw}' out of i64 range at ${line}:${col}"
+    }
+}
+
+priv fn is_digit(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+priv fn is_ident_start(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_'
+}
+
+priv fn is_ident_cont(b: u8) -> bool {
+    is_ident_start(b) || is_digit(b) || b == '\'' || b == '-'
+}
+
+priv fn is_ws(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+priv fn keyword_kind(word: str) -> TokenKind {
+    if word == "if" { return .If }
+    if word == "then" { return .Then }
+    if word == "else" { return .Else }
+    if word == "assert" { return .Assert }
+    if word == "with" { return .With }
+    if word == "let" { return .Let }
+    if word == "in" { return .In }
+    if word == "rec" { return .Rec }
+    if word == "inherit" { return .Inherit }
+    if word == "or" { return .OrKw }
+    .Id { name: word.clone() }
+}
+
+priv struct Scanner {
+    pub text: str
+    pub bytes: Vec<u8>
+    pub pos: u64
+    pub line: u64
+    pub col: u64
+}
+
+priv fn Scanner.peek(s: Scanner, offset: u64) -> Option<u8> {
+    if offset > s.bytes.len() - s.pos {
+        return .None
+    }
+    let idx = s.pos + offset
+    if idx >= s.bytes.len() {
+        .None
+    } else {
+        .Some(s.bytes[idx])
+    }
+}
+
+priv fn Scanner.bump(mut s: Scanner) -> Option<u8> {
+    if s.pos >= s.bytes.len() {
+        return .None
+    }
+    let b = s.bytes[s.pos]
+    s.pos += 1u64
+    if b == '\n' {
+        s.line += 1u64
+        s.col = 1u64
+    } else {
+        s.col += 1u64
+    }
+    .Some(b)
+}
+
+priv fn scan_string(mut s: Scanner, start_line: u64, start_col: u64) -> str fails { LexError } {
+    let out = std.bytes.Bytes.new()
+    while true {
+        let .Some(b) = s.bump() else {
+            fail .UnterminatedString { line: start_line, col: start_col }
+        }
+        if b == '"' {
+            return out.into_str_lossy()
+        }
+        if b == '\\' {
+            let .Some(esc) = s.bump() else {
+                fail .UnterminatedString { line: start_line, col: start_col }
+            }
+            if esc == 'n' {
+                out.push_byte('\n')
+            } else if esc == 'r' {
+                out.push_byte('\r')
+            } else if esc == 't' {
+                out.push_byte('\t')
+            } else {
+                out.push_byte(esc)
+            }
+        } else {
+            out.push_byte(b)
+        }
+    }
+    ""
+}
+
+priv fn scan_indented_string(mut s: Scanner, start_line: u64, start_col: u64) -> str fails { LexError } {
+    let out = std.bytes.Bytes.new()
+    while true {
+        let .Some(b) = s.bump() else {
+            fail .UnterminatedString { line: start_line, col: start_col }
+        }
+        if b == '\'' && s.peek(0u64) == .Some('\'') {
+            let _ = s.bump()
+            // Handle ''$ -> $, ''' -> '', ''\n -> \n, ''\r -> \r, ''\t -> \t, ''\x -> x
+            if s.peek(0u64) == .Some('$') {
+                let _ = s.bump()
+                out.push_byte('$')
+            } else if s.peek(0u64) == .Some('\'') {
+                let _ = s.bump()
+                out.push_str("''")
+            } else if s.peek(0u64) == .Some('\\') {
+                let _ = s.bump()
+                let .Some(esc) = s.bump() else {
+                    fail .UnterminatedString { line: start_line, col: start_col }
+                }
+                if esc == 'n' {
+                    out.push_byte('\n')
+                } else if esc == 'r' {
+                    out.push_byte('\r')
+                } else if esc == 't' {
+                    out.push_byte('\t')
+                } else {
+                    out.push_byte(esc)
+                }
+            } else {
+                return out.into_str_lossy()
+            }
+        } else {
+            out.push_byte(b)
+        }
+    }
+    ""
+}
+
+/// Tokenizes Nix source text into a `Vec<Token>` ending with `TokenKind.Eof`.
+pub fn tokenize(input: str) -> Vec<Token> fails { LexError } {
+    let s = Scanner {
+        text: input.clone(),
+        bytes: std.bytes.of_str(input),
+        pos: 0u64,
+        line: 1u64,
+        col: 1u64,
+    }
+    let out = Vec.new<Token>()
+
+    while true {
+        // Skip whitespace and comments.
+        while true {
+            match s.peek(0u64) {
+                .Some(b) => {
+                    if is_ws(b) {
+                        let _ = s.bump()
+                    } else if b == '#' {
+                        while s.peek(0u64) is .Some(cb) && cb != '\n' {
+                            let _ = s.bump()
+                        }
+                    } else if b == '/' && s.peek(1u64) == .Some('*') {
+                        let cl = s.line
+                        let cc = s.col
+                        let _ = s.bump()
+                        let _ = s.bump()
+                        let closed = false
+                        while s.peek(0u64).is_some() {
+                            if s.peek(0u64) == .Some('*') && s.peek(1u64) == .Some('/') {
+                                let _ = s.bump()
+                                let _ = s.bump()
+                                closed = true
+                                break
+                            }
+                            let _ = s.bump()
+                        }
+                        if !closed {
+                            fail .UnterminatedComment { line: cl, col: cc }
+                        }
+                    } else {
+                        break
+                    }
+                }
+                .None => { break }
+            }
+        }
+
+        let start = s.pos
+        let line = s.line
+        let col = s.col
+        let .Some(b) = s.peek(0u64) else {
+            out.push(Token {
+                kind: .Eof,
+                span: Span { start: start, len: 0u64, line: line, col: col },
+            })
+            return out
+        }
+
+        // Identifiers & keywords
+        if is_ident_start(b) {
+            let _ = s.bump()
+            while s.peek(0u64) is .Some(cb) && is_ident_cont(cb) {
+                let _ = s.bump()
+            }
+            let word = s.text[start..s.pos].clone()
+            out.push(Token {
+                kind: keyword_kind(word),
+                span: Span { start: start, len: s.pos - start, line: line, col: col },
+            })
+            continue
+        }
+
+        // Numbers (int or float)
+        if is_digit(b) {
+            let _ = s.bump()
+            while s.peek(0u64) is .Some(cb) && is_digit(cb) {
+                let _ = s.bump()
+            }
+            let is_float = false
+            if s.peek(0u64) == .Some('.') && s.peek(1u64) is .Some(d) && is_digit(d) {
+                is_float = true
+                let _ = s.bump()
+                while s.peek(0u64) is .Some(cb) && is_digit(cb) {
+                    let _ = s.bump()
+                }
+            }
+            if s.peek(0u64) == .Some('e') || s.peek(0u64) == .Some('E') {
+                is_float = true
+                let _ = s.bump()
+                if s.peek(0u64) == .Some('+') || s.peek(0u64) == .Some('-') {
+                    let _ = s.bump()
+                }
+                while s.peek(0u64) is .Some(cb) && is_digit(cb) {
+                    let _ = s.bump()
+                }
+            }
+            let raw = s.text[start..s.pos].clone()
+            if is_float {
+                out.push(Token {
+                    kind: .FloatLit { raw: raw },
+                    span: Span { start: start, len: s.pos - start, line: line, col: col },
+                })
+            } else {
+                let .Some(val) = nix_util.util.string_to_i64(raw) else {
+                    fail .IntOverflow { raw: raw, line: line, col: col }
+                }
+                out.push(Token {
+                    kind: .IntLit { value: val },
+                    span: Span { start: start, len: s.pos - start, line: line, col: col },
+                })
+            }
+            continue
+        }
+
+        // Double-quoted strings
+        if b == '"' {
+            let _ = s.bump()
+            let value = scan_string(mut s, line, col)?
+            out.push(Token {
+                kind: .StrLit { value: value },
+                span: Span { start: start, len: s.pos - start, line: line, col: col },
+            })
+            continue
+        }
+
+        // Indented ''...'' strings
+        if b == '\'' && s.peek(1u64) == .Some('\'') {
+            let _ = s.bump()
+            let _ = s.bump()
+            let value = scan_indented_string(mut s, line, col)?
+            out.push(Token {
+                kind: .IndStrLit { value: value },
+                span: Span { start: start, len: s.pos - start, line: line, col: col },
+            })
+            continue
+        }
+
+        // <search> paths vs '<'
+        if b == '<' {
+            if s.peek(1u64) is .Some(nb) && (is_ident_start(nb) || nb == '.' || nb == '/') {
+                let _ = s.bump()
+                let sp_start = s.pos
+                let closed = false
+                while s.peek(0u64) is .Some(cb) {
+                    if cb == '>' {
+                        let value = s.text[sp_start..s.pos].clone()
+                        let _ = s.bump()
+                        out.push(Token {
+                            kind: .SPath { value: value },
+                            span: Span { start: start, len: s.pos - start, line: line, col: col },
+                        })
+                        closed = true
+                        break
+                    }
+                    if cb == '\n' || cb == ' ' {
+                        break
+                    }
+                    let _ = s.bump()
+                }
+                if closed {
+                    continue
+                }
+                fail .UnterminatedSPath { line: line, col: col }
+            }
+            let _ = s.bump()
+            out.push(Token {
+                kind: .Lt,
+                span: Span { start: start, len: 1u64, line: line, col: col },
+            })
+            continue
+        }
+
+        // Multi-character operators
+        if b == '=' && s.peek(1u64) == .Some('=') {
+            let _ = s.bump()
+            let _ = s.bump()
+            out.push(Token { kind: .Eq, span: Span { start: start, len: 2u64, line: line, col: col } })
+            continue
+        }
+        if b == '!' && s.peek(1u64) == .Some('=') {
+            let _ = s.bump()
+            let _ = s.bump()
+            out.push(Token { kind: .Neq, span: Span { start: start, len: 2u64, line: line, col: col } })
+            continue
+        }
+        if b == '<' && s.peek(1u64) == .Some('=') {
+            let _ = s.bump()
+            let _ = s.bump()
+            out.push(Token { kind: .Leq, span: Span { start: start, len: 2u64, line: line, col: col } })
+            continue
+        }
+        if b == '>' && s.peek(1u64) == .Some('=') {
+            let _ = s.bump()
+            let _ = s.bump()
+            out.push(Token { kind: .Geq, span: Span { start: start, len: 2u64, line: line, col: col } })
+            continue
+        }
+        if b == '&' && s.peek(1u64) == .Some('&') {
+            let _ = s.bump()
+            let _ = s.bump()
+            out.push(Token { kind: .And, span: Span { start: start, len: 2u64, line: line, col: col } })
+            continue
+        }
+        if b == '|' && s.peek(1u64) == .Some('|') {
+            let _ = s.bump()
+            let _ = s.bump()
+            out.push(Token { kind: .Or, span: Span { start: start, len: 2u64, line: line, col: col } })
+            continue
+        }
+        if b == '-' && s.peek(1u64) == .Some('>') {
+            let _ = s.bump()
+            let _ = s.bump()
+            out.push(Token { kind: .Impl, span: Span { start: start, len: 2u64, line: line, col: col } })
+            continue
+        }
+        if b == '/' && s.peek(1u64) == .Some('/') {
+            let _ = s.bump()
+            let _ = s.bump()
+            out.push(Token { kind: .Update, span: Span { start: start, len: 2u64, line: line, col: col } })
+            continue
+        }
+        if b == '+' && s.peek(1u64) == .Some('+') {
+            let _ = s.bump()
+            let _ = s.bump()
+            out.push(Token { kind: .Concat, span: Span { start: start, len: 2u64, line: line, col: col } })
+            continue
+        }
+        if b == '.' && s.peek(1u64) == .Some('.') && s.peek(2u64) == .Some('.') {
+            let _ = s.bump()
+            let _ = s.bump()
+            let _ = s.bump()
+            out.push(Token { kind: .Ellipsis, span: Span { start: start, len: 3u64, line: line, col: col } })
+            continue
+        }
+
+        // Single-character tokens
+        let _ = s.bump()
+        let kind = if b == '(' { TokenKind.LParen }
+        else if b == ')' { TokenKind.RParen }
+        else if b == '[' { TokenKind.LBracket }
+        else if b == ']' { TokenKind.RBracket }
+        else if b == '{' { TokenKind.LBrace }
+        else if b == '}' { TokenKind.RBrace }
+        else if b == ':' { TokenKind.Colon }
+        else if b == ';' { TokenKind.Semicolon }
+        else if b == '=' { TokenKind.Assign }
+        else if b == '.' { TokenKind.Dot }
+        else if b == ',' { TokenKind.Comma }
+        else if b == '@' { TokenKind.At }
+        else if b == '!' { TokenKind.Bang }
+        else if b == '?' { TokenKind.Question }
+        else if b == '+' { TokenKind.Plus }
+        else if b == '-' { TokenKind.Minus }
+        else if b == '*' { TokenKind.Star }
+        else if b == '/' { TokenKind.Slash }
+        else if b == '>' { TokenKind.Gt }
+        else {
+            let bad = s.text[start..s.pos].clone()
+            fail .UnexpectedChar { ch: bad, line: line, col: col }
+        }
+        out.push(Token {
+            kind: kind,
+            span: Span { start: start, len: 1u64, line: line, col: col },
+        })
+    }
+    out
+}
