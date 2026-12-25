@@ -1,0 +1,27 @@
+namespace nix_store.downstream_placeholder
+
+// Tests for `nix_store.downstream_placeholder`.
+
+test "DownstreamPlaceholder unknown_ca_output, unknown_derivation, and .drv check" {
+    let drv = nix_store.store_path.parse("00000000000000000000000000000000-foo.drv")?
+    let p_out = unknown_ca_output(drv, "out")?
+    let p_dev = unknown_ca_output(drv, "dev")?
+    assert p_out.render().starts_with("/")
+    assert p_out.render().len() == 53u64 // "/" + 52 nix32 chars for SHA-256
+    assert p_out != p_dev
+
+    let nested = unknown_derivation(p_out, "out")
+    assert nested.render().starts_with("/")
+    assert nested.render().len() == 53u64
+    assert nested != p_out
+
+    // Reject non-.drv store paths.
+    let non_drv = nix_store.store_path.dummy()
+    let rejected = try {
+        let _ = unknown_ca_output(non_drv, "out")?
+        false
+    } catch {
+        PlaceholderError.NotDerivation { .. } => true
+    }
+    assert rejected
+}

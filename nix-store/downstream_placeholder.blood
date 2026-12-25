@@ -1,0 +1,64 @@
+namespace nix_store.downstream_placeholder
+
+// Zero-FFI port of `src/libstore/downstream-placeholder.cc` (`96` lines) and
+// `src/libstore/include/nix/store/downstream-placeholder.hh`.
+//
+// Computes opaque placeholder strings (`/<nix32-sha256>`) used by Nix
+// content-addressed and dynamic derivations.
+// Deferred: `DrvRef` JSON serializers.
+
+/// Errors raised when constructing a downstream placeholder.
+@derive(Eq, Show)
+pub enum PlaceholderError {
+    NotDerivation { err: nix_store.store_path.StorePathError }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn PlaceholderError.message(err: PlaceholderError) -> str {
+    match err {
+        .NotDerivation { err: e } => e.message()
+    }
+}
+
+/// Opaque hash placeholder representing an unknown CA derivation output
+/// (ports `nix::DownstreamPlaceholder`).
+@derive(Eq, Show)
+pub struct DownstreamPlaceholder {
+    pub hash: nix_util.hash.Hash
+}
+
+/// Renders the placeholder as `"/<nix32-hash>"` (ports `DownstreamPlaceholder::render`).
+pub fn DownstreamPlaceholder.render(p: DownstreamPlaceholder) -> str {
+    "/${p.hash.to_str(.Nix32, false)}"
+}
+
+/// Computes the placeholder for an unknown output of a CA derivation
+/// (ports `DownstreamPlaceholder::unknownCaOutput`).
+pub fn unknown_ca_output(
+    drv_path: nix_store.store_path.StorePath,
+    output_name: str,
+) -> DownstreamPlaceholder fails { PlaceholderError } {
+    drv_path.require_derivation() catch {
+        err => { fail .NotDerivation { err: err } }
+    }
+    let name_with_ext = drv_path.name()
+    let drv_name = name_with_ext[0..(name_with_ext.len() - 4u64)].clone()
+    let out_name = nix_store.store_dir_config.output_path_name(drv_name, output_name)
+    let clear_text = "nix-upstream-output:${drv_path.hash_part()}:${out_name}"
+    DownstreamPlaceholder {
+        hash: nix_util.hash.hash_str(.SHA256, clear_text),
+    }
+}
+
+/// Computes the placeholder for an output of a dynamic derivation referenced via
+/// an upstream placeholder (ports `DownstreamPlaceholder::unknownDerivation`).
+pub fn unknown_derivation(
+    upstream: DownstreamPlaceholder,
+    output_name: str,
+) -> DownstreamPlaceholder {
+    let compressed = nix_util.hash.compress_hash(upstream.hash, 20u64)
+    let clear_text = "nix-computed-output:${compressed.to_str(.Nix32, false)}:${output_name}"
+    DownstreamPlaceholder {
+        hash: nix_util.hash.hash_str(.SHA256, clear_text),
+    }
+}
