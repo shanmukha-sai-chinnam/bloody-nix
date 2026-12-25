@@ -37,6 +37,7 @@ bloody-nix/
 │   ├── print_literal.blood
 │   ├── search_path.blood
 │   ├── symbol_table.blood
+│   ├── value.blood
 │   └── *_tests.blood
 ├── nix-store/
 │   ├── package.blood
@@ -252,6 +253,7 @@ bloody-nix/
 | `nix_expr.print_literal` | `*(i + 1)` without end check | Guards `i + 1 < bv.len()` on `\${` escaping; exact `is_reserved_keyword`/`is_var_name`/`print_identifier` |
 | `nix_expr.attr_path` | `findAlongAttrPath` (needs `EvalState`) | `parse` (dotted + double-quoted segments, unclosed quote error) + `format` reusing `print_identifier` |
 | `nix_expr.lexer` | `${...}` antiquotation, URI/path literals | Zero-FFI tokenizer with 1-based `(line, col)` spans, comments, keywords, ints/floats, strings, indented `''...''`, `<spath>`, ops |
+| `nix_expr.value` | Thunks, closures, GC | Strict `Value` enum (`Null`/`Bool`/`Int`/`Float`/`Str`/`Path`/`List`/`Attrs`), `type_name`, `attr_get`, canonical `print` |
 
 ## Toolchain Notes
 

@@ -1,0 +1,30 @@
+namespace nix_expr.value
+
+// Tests for `nix_expr.value`.
+
+test "Value type_name, attr_get, and canonical printing match nix eval" {
+    assert Value.Null.type_name() == "null"
+    assert Value.Null.print() == "null"
+    assert (Value.Bool { value: true }).type_name() == "bool"
+    assert (Value.Bool { value: false }).print() == "false"
+    assert (Value.Int { value: 42i64 }).type_name() == "int"
+    assert (Value.Int { value: -7i64 }).print() == "-7"
+    assert (Value.Str { value: "hi\n" }).type_name() == "string"
+    assert (Value.Str { value: "hi\n" }).print() == "\"hi\\n\""
+
+    let list = Value.List { items: [Value.Int { value: 1i64 }, Value.Bool { value: true }] }
+    assert list.type_name() == "list"
+    assert list.print() == "[ 1 true ]"
+
+    let attrs = Value.Attrs {
+        entries: [
+            ("b", Value.Int { value: 2i64 }),
+            ("a", Value.Str { value: "ok" }),
+            ("let", Value.Null),
+        ],
+    }
+    assert attrs.type_name() == "set"
+    assert attrs.attr_get("a") == .Some(Value.Str { value: "ok" })
+    assert attrs.attr_get("missing").is_none()
+    assert attrs.print() == "{ a = \"ok\"; b = 2; \"let\" = null; }"
+}

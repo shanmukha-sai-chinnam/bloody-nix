@@ -1,0 +1,86 @@
+namespace nix_expr.value
+
+// Zero-FFI core Nix runtime value representation corresponding to
+// `src/libexpr/value.cc` and `src/libexpr/print-ambiguous.cc`.
+
+/// Runtime Nix expression value (pure strict core; thunks/closures/GC deferred to full evaluator).
+@derive(Eq, Show)
+pub enum Value {
+    Null
+    Bool { value: bool }
+    Int { value: i64 }
+    Float { raw: str }
+    Str { value: str }
+    Path { value: str }
+    List { items: Vec<Value> }
+    Attrs { entries: Vec<(str, Value)> }
+}
+
+/// Returns Nix's `builtins.typeOf` string name for `v`.
+pub fn Value.type_name(v: Value) -> str {
+    match v {
+        .Null => "null"
+        .Bool { .. } => "bool"
+        .Int { .. } => "int"
+        .Float { .. } => "float"
+        .Str { .. } => "string"
+        .Path { .. } => "path"
+        .List { .. } => "list"
+        .Attrs { .. } => "set"
+    }
+}
+
+/// Looks up `key` inside an attribute set value.
+pub fn Value.attr_get(v: Value, key: str) -> Option<Value> {
+    match v {
+        .Attrs { entries } => {
+            for i in 0..entries.len() {
+                if entries[i].0 == key {
+                    return .Some(entries[i].1.clone())
+                }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+/// Renders a `Value` in Nix's canonical printed representation
+/// (matches `nix eval` / `printAmbiguous` for strict values).
+pub fn Value.print(v: Value) -> str {
+    match v {
+        .Null => "null"
+        .Bool { value } => nix_expr.print_literal.print_literal_bool(value)
+        .Int { value } => "${value}"
+        .Float { raw } => raw.clone()
+        .Str { value } => nix_expr.print_literal.print_literal_string(value, u64.MAX, false)
+        .Path { value } => value.clone()
+        .List { items } => {
+            let out = std.bytes.Bytes.new()
+            out.push_str("[ ")
+            for i in 0..items.len() {
+                out.push_str(items[i].print())
+                out.push_byte(' ')
+            }
+            out.push_byte(']')
+            out.into_str_lossy()
+        }
+        .Attrs { entries } => {
+            let sorted = std.BTreeMap.new<str, Value>()
+            for i in 0..entries.len() {
+                let _ = sorted.insert(entries[i].0.clone(), entries[i].1.clone())
+            }
+            let pairs = sorted.entries_cloned()
+            let out = std.bytes.Bytes.new()
+            out.push_str("{ ")
+            for j in 0..pairs.len() {
+                out.push_str(nix_expr.print_literal.print_identifier(pairs[j].0))
+                out.push_str(" = ")
+                out.push_str(pairs[j].1.print())
+                out.push_str("; ")
+            }
+            out.push_byte('}')
+            out.into_str_lossy()
+        }
+    }
+}
