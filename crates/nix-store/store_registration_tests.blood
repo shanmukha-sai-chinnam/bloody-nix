@@ -1,0 +1,99 @@
+namespace nix_store.store_registration
+
+// Tests for `nix_store.store_registration`.
+
+test "resolve_store_backend matches upstream auto precedence and rejects unknown schemes" {
+    let empty = std.Map.new<str, str>()
+    let writable_probe = AutoProbe {
+        state_dir_writable: true,
+        state_dir_exists: true,
+        daemon_socket_exists: true,
+        is_root: true,
+        has_env_store_dir: false,
+        has_env_state_dir: false,
+        chroot_fallback: .Some("/home/u/.local/share/nix/root"),
+    }
+    assert resolve_uri("auto", writable_probe)? == .Local { params: empty.clone() }
+
+    let daemon_probe = AutoProbe {
+        state_dir_writable: false,
+        state_dir_exists: true,
+        daemon_socket_exists: true,
+        is_root: false,
+        has_env_store_dir: false,
+        has_env_state_dir: false,
+        chroot_fallback: .Some("/home/u/.local/share/nix/root"),
+    }
+    assert resolve_uri("auto", daemon_probe)? == .Daemon { socket_path: .None, params: empty.clone() }
+
+    let chroot_probe = AutoProbe {
+        state_dir_writable: false,
+        state_dir_exists: false,
+        daemon_socket_exists: false,
+        is_root: false,
+        has_env_store_dir: false,
+        has_env_state_dir: false,
+        chroot_fallback: .Some("/home/u/.local/share/nix/root"),
+    }
+    assert resolve_uri("auto", chroot_probe)? == .ChrootLocal {
+        root: "/home/u/.local/share/nix/root",
+        params: empty.clone(),
+    }
+
+    // Setting NIX_STORE_DIR disables automatic chroot fallback.
+    let env_probe = AutoProbe {
+        state_dir_writable: false,
+        state_dir_exists: false,
+        daemon_socket_exists: false,
+        is_root: false,
+        has_env_store_dir: true,
+        has_env_state_dir: false,
+        chroot_fallback: .Some("/home/u/.local/share/nix/root"),
+    }
+    assert resolve_uri("auto", env_probe)? == .Local { params: empty.clone() }
+
+    // Explicit schemes
+    assert resolve_uri("https://cache.nixos.org", daemon_probe)? == .HttpBinaryCache {
+        scheme: "https",
+        authority: "cache.nixos.org",
+        params: empty.clone(),
+    }
+    assert resolve_uri("file:///tmp/cache", daemon_probe)? == .LocalBinaryCache {
+        dir: "/tmp/cache",
+        params: empty.clone(),
+    }
+    assert resolve_uri("ssh-ng://builder", daemon_probe)? == .Ssh {
+        scheme: "ssh-ng",
+        authority: "builder",
+        params: empty.clone(),
+    }
+    assert resolve_uri("s3://bucket", daemon_probe)? == .S3 {
+        authority: "bucket",
+        params: empty.clone(),
+    }
+    assert resolve_uri("dummy://", daemon_probe)? == .Dummy { params: empty.clone() }
+
+    let unknown = try {
+        let _ = resolve_uri("ftp://nope", daemon_probe)?
+        false
+    } catch {
+        StoreRegistrationError.UnknownScheme { scheme } => scheme == "ftp"
+        StoreRegistrationError.BadStoreRef { .. } => false
+    }
+    assert unknown
+}
+
+test "dedup_store_refs preserves first-seen order and drops canonical duplicates" {
+    let empty = std.Map.new<str, str>()
+    let r1 = nix_store.store_reference.parse("https://cache.nixos.org", empty)?
+    let r2 = nix_store.store_reference.parse("file:///tmp/c", empty)?
+    let r3 = nix_store.store_reference.parse("https://cache.nixos.org", empty)?
+    let list = Vec.new<nix_store.store_reference.StoreReference>()
+    list.push(r1.clone())
+    list.push(r2.clone())
+    list.push(r3)
+    let deduped = dedup_store_refs(list.view_of())
+    assert deduped.len() == 2u64
+    assert deduped[0] == r1
+    assert deduped[1] == r2
+}

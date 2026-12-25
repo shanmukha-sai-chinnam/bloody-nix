@@ -1,0 +1,141 @@
+namespace nix_store.store_registration
+
+// Zero-FFI port of `src/libstore/store-registration.cc` (`169` lines).
+//
+// Resolves `StoreReference` URIs (`auto`, `daemon`, `local`, `unix://`, `file://`,
+// `http://`, `https://`, `ssh://`, `ssh-ng://`, `s3://`, `dummy://`) into typed
+// backend descriptors, matching upstream precedence for `auto` store selection
+// (writable state dir -> daemon socket -> chroot store for unprivileged Linux).
+//
+// Deferred: dynamic `openStore` construction and parallel substituter pool
+// (wired in OS/CLI crates).
+
+/// Resolved Nix store backend kind (ports `Implementations::registered` + `resolveStoreConfig`).
+@derive(Eq, Show)
+pub enum StoreBackend {
+    Local { params: std.Map<str, str> }
+    ChrootLocal { root: str, params: std.Map<str, str> }
+    Daemon { socket_path: Option<str>, params: std.Map<str, str> }
+    LocalBinaryCache { dir: str, params: std.Map<str, str> }
+    HttpBinaryCache { scheme: str, authority: str, params: std.Map<str, str> }
+    Ssh { scheme: str, authority: str, params: std.Map<str, str> }
+    S3 { authority: str, params: std.Map<str, str> }
+    Dummy { params: std.Map<str, str> }
+}
+
+/// Errors raised when resolving a `StoreReference` URI.
+@derive(Eq, Show)
+pub enum StoreRegistrationError {
+    UnknownScheme { scheme: str }
+    BadStoreRef { err: nix_store.store_reference.StoreRefError }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn StoreRegistrationError.message(err: StoreRegistrationError) -> str {
+    match err {
+        .UnknownScheme { scheme } => "don't know how to open Nix store with scheme '${scheme}'"
+        .BadStoreRef { err: r } => r.message()
+    }
+}
+
+/// Host probe inputs for pure deterministic `auto` store resolution.
+@derive(Eq, Show)
+pub struct AutoProbe {
+    pub state_dir_writable: bool
+    pub state_dir_exists: bool
+    pub daemon_socket_exists: bool
+    pub is_root: bool
+    pub has_env_store_dir: bool
+    pub has_env_state_dir: bool
+    pub chroot_fallback: Option<str>
+}
+
+/// Resolves a parsed `StoreReference` using explicit `AutoProbe` facts
+/// (ports `resolveStoreConfig`).
+pub fn resolve_store_backend(
+    sref: nix_store.store_reference.StoreReference,
+    probe: AutoProbe,
+) -> StoreBackend fails { StoreRegistrationError } {
+    let params = sref.params.clone()
+    match sref.kind {
+        .Local => .Local { params: params }
+        .Daemon => .Daemon { socket_path: .None, params: params }
+        .Auto => {
+            if probe.state_dir_writable {
+                return .Local { params: params }
+            }
+            if probe.daemon_socket_exists {
+                return .Daemon { socket_path: .None, params: params }
+            }
+            if !probe.state_dir_exists
+                && params.len() == 0u64
+                && !probe.is_root
+                && !probe.has_env_store_dir
+                && !probe.has_env_state_dir
+            {
+                if probe.chroot_fallback is .Some(root) {
+                    return .ChrootLocal { root: root.clone(), params: params }
+                }
+            }
+            .Local { params: params }
+        }
+        .Specified { scheme, authority } => {
+            if scheme == "local" {
+                if authority.is_empty() {
+                    return .Local { params: params }
+                }
+                return .ChrootLocal { root: authority.clone(), params: params }
+            }
+            if scheme == "daemon" {
+                return .Daemon { socket_path: .None, params: params }
+            }
+            if scheme == "unix" {
+                let sp: Option<str> = if authority.is_empty() { .None } else { .Some(authority.clone()) }
+                return .Daemon { socket_path: sp, params: params }
+            }
+            if scheme == "file" {
+                return .LocalBinaryCache { dir: authority.clone(), params: params }
+            }
+            if scheme == "http" || scheme == "https" {
+                return .HttpBinaryCache { scheme: scheme.clone(), authority: authority.clone(), params: params }
+            }
+            if scheme == "ssh" || scheme == "ssh-ng" {
+                return .Ssh { scheme: scheme.clone(), authority: authority.clone(), params: params }
+            }
+            if scheme == "s3" {
+                return .S3 { authority: authority.clone(), params: params }
+            }
+            if scheme == "dummy" {
+                return .Dummy { params: params }
+            }
+            fail .UnknownScheme { scheme: scheme.clone() }
+        }
+    }
+}
+
+/// Parses `uri` and resolves it to a `StoreBackend`.
+pub fn resolve_uri(
+    uri: str,
+    probe: AutoProbe,
+) -> StoreBackend fails { StoreRegistrationError } {
+    let empty = std.Map.new<str, str>()
+    let sref = nix_store.store_reference.parse(uri, empty) catch {
+        err => { fail .BadStoreRef { err: err } }
+    }
+    resolve_store_backend(sref, probe)?
+}
+
+/// Deduplicates store references preserving first-seen order (ports the
+/// deduplication step of `getDefaultSubstituters`).
+pub fn dedup_store_refs(refs: [nix_store.store_reference.StoreReference]) -> Vec<nix_store.store_reference.StoreReference> {
+    let seen = std.BTreeMap.new<str, bool>()
+    let out = Vec.new<nix_store.store_reference.StoreReference>()
+    for i in 0..refs.len() {
+        let key = refs[i].render(true)
+        if !seen.contains(key) {
+            let _ = seen.insert(key, true)
+            out.push(refs[i].clone())
+        }
+    }
+    out
+}
