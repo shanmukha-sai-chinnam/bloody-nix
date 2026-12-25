@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`2`) · `nix_store` (`27`) · `nix_store_os` (`2`) · `nix_expr` (`15`) · `bloody-nix-eval` | 126 modules (302 / 302 tests) |
+| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`2`) · `nix_store` (`28`) · `nix_store_os` (`2`) · `nix_expr` (`15`) · `bloody-nix-eval` | 127 modules (304 / 304 tests) |
 | Phase A | Store engine, daemon RPC, SQLite DB & GC (`nix_store`, `nix_util_os`, `nix_store_os`) | Next |
 | Phase B | Full lazy evaluator (`${...}`, closures, thunks, contexts, `builtins.*`, `--file`) | Planned |
 | Phase C | Sandboxed Linux builder (`crates/nix-builder`, namespaces, FODs, build logs) | Planned |
@@ -175,6 +175,7 @@ Remaining in 6.2 (deferred POSIX/`nix-util-os`):
 | `local-gc.cc` | `crates/nix-store/local_gc.blood` | 152 | `local_gc_tests.blood` (linear `O(N)` `/proc` runtime GC root scanner, live Linux test) |
 | `store-registration.cc` | `crates/nix-store/store_registration.blood` | 169 | `store_registration_tests.blood` (`auto` precedence, scheme dispatch, `dedup_store_refs`) |
 | `schema.sql` + `ca-specific-schema.sql` | `crates/nix-store/store_db.blood` | 41 + 22 | `store_db_tests.blood` (`ValidPaths`, `Refs` `RESTRICT` + `DeleteSelfRefs`, `DerivationOutputs`, `BuildTraceV3`, GC mark-and-sweep) |
+| `s3-url.cc` | `crates/nix-store/s3_url.blood` | 275 | `s3_url_tests.blood` (AWS virtual/path-style, dotted-bucket TLS fallback, custom endpoints, `versionId`) |
 
 ### 6.5 — `libexpr` *(zero-FFI `nix_expr` crate started)*
 

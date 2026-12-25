@@ -93,6 +93,7 @@ bloody-nix/
     │   ├── path_with_outputs.blood
     │   ├── realisation.blood
     │   ├── references.blood
+    │   ├── s3_url.blood
     │   ├── serve_protocol.blood
     │   ├── store_db.blood
     │   ├── store_dir_config.blood

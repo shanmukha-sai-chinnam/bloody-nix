@@ -1,0 +1,280 @@
+namespace nix_store.s3_url
+
+// Zero-FFI port of `src/libstore/s3-url.cc` (`275` lines).
+//
+// Parses `s3://bucket/key?...` URIs on top of `nix_util.url` and converts them
+// into virtual-hosted or path-style HTTPS URLs, including dotted-bucket TLS
+// safety fallback (`auto` -> path-style, explicit `virtual` -> error).
+
+/// S3 bucket addressing mode (ports `nix::S3AddressingStyle`).
+@derive(Copy, Eq, Show)
+pub enum S3AddressingStyle {
+    Auto
+    Path
+    Virtual
+}
+
+/// Parses `"auto"`, `"path"`, or `"virtual"`.
+pub fn parse_addressing_style(style: str) -> S3AddressingStyle fails { S3UrlError } {
+    if style == "auto" { return .Auto }
+    if style == "path" { return .Path }
+    if style == "virtual" { return .Virtual }
+    fail .InvalidAddressingStyle { style: style.clone() }
+}
+
+/// Formats an `S3AddressingStyle` as its canonical lowercase name.
+pub fn S3AddressingStyle.to_str(style: S3AddressingStyle) -> str {
+    match style {
+        .Auto => "auto"
+        .Path => "path"
+        .Virtual => "virtual"
+    }
+}
+
+/// Custom S3 endpoint representation.
+@derive(Eq, Show)
+pub enum S3Endpoint {
+    Default
+    Authority { auth: nix_util.url.Authority }
+    Url { url: nix_util.url.ParsedURL }
+}
+
+/// Errors raised while parsing or translating S3 URLs.
+@derive(Eq, Show)
+pub enum S3UrlError {
+    BadUrl { err: nix_util.url.BadURL }
+    NotS3Scheme { scheme: str }
+    MissingBucket
+    MissingKey
+    InvalidAddressingStyle { style: str }
+    DottedBucketVirtual { bucket: str }
+    MissingEndpointHost { endpoint: str }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn S3UrlError.message(err: S3UrlError) -> str {
+    match err {
+        .BadUrl { err: u } => "${u}"
+        .NotS3Scheme { scheme } => "URI scheme '${scheme}' is not 's3'"
+        .MissingBucket => "URI has a missing or invalid bucket name"
+        .MissingKey => "URI has a missing or invalid key"
+        .InvalidAddressingStyle { style } => "unknown S3 addressing style '${style}', expected 'auto', 'path', or 'virtual'"
+        .DottedBucketVirtual { bucket } => "bucket name '${bucket}' contains a dot, incompatible with virtual-hosted-style addressing"
+        .MissingEndpointHost { endpoint } => "cannot use virtual-hosted-style addressing with endpoint '${endpoint}' because it has no hostname"
+    }
+}
+
+/// Parsed S3 URI (ports `nix::ParsedS3URL`).
+@derive(Eq, Show)
+pub struct ParsedS3URL {
+    pub bucket: str
+    pub key: Vec<str>
+    pub profile: Option<str>
+    pub s3_region: Option<str>
+    pub scheme: Option<str>
+    pub version_id: Option<str>
+    pub addressing_style: Option<S3AddressingStyle>
+    pub endpoint: S3Endpoint
+}
+
+/// Parses an `s3://` `ParsedURL` (ports `ParsedS3URL::parse`).
+pub fn parse(parsed: nix_util.url.ParsedURL) -> ParsedS3URL fails { S3UrlError } {
+    if parsed.scheme != "s3" {
+        fail .NotS3Scheme { scheme: parsed.scheme.clone() }
+    }
+    let .Some(auth) = parsed.authority else {
+        fail .MissingBucket
+    }
+    if auth.host.is_empty() || auth.host_type != .Name {
+        fail .MissingBucket
+    }
+    if parsed.path.len() <= 1u64 || !parsed.path[0].is_empty() {
+        fail .MissingKey
+    }
+    let key = Vec.with_capacity<str>(parsed.path.len() - 1u64)
+    for i in 1..parsed.path.len() {
+        key.push(parsed.path[i].clone())
+    }
+    let profile = parsed.query.lookup_str("profile")
+    let s3_region = parsed.query.lookup_str("region")
+    let scheme = parsed.query.lookup_str("scheme")
+    let version_id = parsed.query.lookup_str("versionId")
+    let addressing_style: Option<S3AddressingStyle> = match parsed.query.lookup_str("addressing-style") {
+        .Some(s) => .Some(parse_addressing_style(s)?)
+        .None => .None
+    }
+    let endpoint: S3Endpoint = match parsed.query.lookup_str("endpoint") {
+        .None => .Default
+        .Some(ep) => {
+            if ep.contains("://") {
+                let u = nix_util.url.parse_url(ep, false) catch {
+                    err => { fail .BadUrl { err: err } }
+                }
+                .Url { url: u }
+            } else {
+                let a = nix_util.url.parse_authority(ep) catch {
+                    err => { fail .BadUrl { err: err } }
+                }
+                .Authority { auth: a }
+            }
+        }
+    }
+    ParsedS3URL {
+        bucket: auth.host.clone(),
+        key: key,
+        profile: profile,
+        s3_region: s3_region,
+        scheme: scheme,
+        version_id: version_id,
+        addressing_style: addressing_style,
+        endpoint: endpoint,
+    }
+}
+
+/// Convenience helper parsing a raw `s3://...` string.
+pub fn parse_str(raw: str) -> ParsedS3URL fails { S3UrlError } {
+    let parsed = nix_util.url.parse_url(raw, false) catch {
+        err => { fail .BadUrl { err: err } }
+    }
+    parse(parsed)?
+}
+
+priv fn should_use_virtual(
+    bucket: str,
+    style: S3AddressingStyle,
+    default_virtual: bool,
+) -> bool fails { S3UrlError } {
+    let want_virtual = if default_virtual {
+        style != .Path
+    } else {
+        style == .Virtual
+    }
+    if want_virtual && bucket.contains(".") {
+        if style == .Virtual {
+            fail .DottedBucketVirtual { bucket: bucket.clone() }
+        }
+        return false
+    }
+    want_virtual
+}
+
+/// Converts a parsed S3 URI into an HTTPS (or configured scheme) `ParsedURL`
+/// (ports `ParsedS3URL::toHttpsUrl`).
+pub fn ParsedS3URL.to_https_url(s: ParsedS3URL) -> nix_util.url.ParsedURL fails { S3UrlError } {
+    let reg = match s.s3_region {
+        .Some(r) => r.clone()
+        .None => "us-east-1"
+    }
+    let scheme = match s.scheme {
+        .Some(sc) => sc.clone()
+        .None => "https"
+    }
+    let query = std.Map.new<str, str>()
+    if s.version_id is .Some(vid) {
+        let _ = query.insert("versionId", vid.clone())
+    }
+    let style: S3AddressingStyle = match s.addressing_style {
+        .Some(st) => st
+        .None => S3AddressingStyle.Auto
+    }
+    match s.endpoint {
+        .Default => {
+            let use_virtual = should_use_virtual(s.bucket, style, true)?
+            let path = Vec.new<str>()
+            path.push("")
+            if !use_virtual {
+                path.push(s.bucket.clone())
+            }
+            for i in 0..s.key.len() {
+                path.push(s.key[i].clone())
+            }
+            let host = if use_virtual {
+                "${s.bucket}.s3.${reg}.amazonaws.com"
+            } else {
+                "s3.${reg}.amazonaws.com"
+            }
+            nix_util.url.ParsedURL {
+                scheme: scheme,
+                authority: .Some(nix_util.url.Authority {
+                    host_type: .Name,
+                    host: host,
+                    user: .None,
+                    password: .None,
+                    port: .None,
+                }),
+                path: path,
+                query: query,
+                fragment: "",
+            }
+        }
+        .Authority { auth } => {
+            let use_virtual = should_use_virtual(s.bucket, style, false)?
+            if use_virtual && auth.host.is_empty() {
+                fail .MissingEndpointHost { endpoint: auth.to_str() }
+            }
+            let path = Vec.new<str>()
+            path.push("")
+            if !use_virtual {
+                path.push(s.bucket.clone())
+            }
+            for i in 0..s.key.len() {
+                path.push(s.key[i].clone())
+            }
+            let out_auth = if use_virtual {
+                nix_util.url.Authority {
+                    host_type: .Name,
+                    host: "${s.bucket}.${auth.host}",
+                    user: .None,
+                    password: .None,
+                    port: auth.port,
+                }
+            } else {
+                auth.clone()
+            }
+            nix_util.url.ParsedURL {
+                scheme: scheme,
+                authority: .Some(out_auth),
+                path: path,
+                query: query,
+                fragment: "",
+            }
+        }
+        .Url { url } => {
+            let use_virtual = should_use_virtual(s.bucket, style, false)?
+            let out_auth: Option<nix_util.url.Authority> = if use_virtual {
+                let .Some(a) = url.authority else {
+                    fail .MissingEndpointHost { endpoint: url.scheme.clone() }
+                }
+                if a.host.is_empty() {
+                    fail .MissingEndpointHost { endpoint: url.scheme.clone() }
+                }
+                .Some(nix_util.url.Authority {
+                    host_type: .Name,
+                    host: "${s.bucket}.${a.host}",
+                    user: .None,
+                    password: .None,
+                    port: a.port,
+                })
+            } else {
+                url.authority.clone()
+            }
+            let path = Vec.new<str>()
+            for i in 0..url.path.len() {
+                path.push(url.path[i].clone())
+            }
+            if !use_virtual {
+                path.push(s.bucket.clone())
+            }
+            for j in 0..s.key.len() {
+                path.push(s.key[j].clone())
+            }
+            nix_util.url.ParsedURL {
+                scheme: url.scheme.clone(),
+                authority: out_auth,
+                path: path,
+                query: query,
+                fragment: "",
+            }
+        }
+    }
+}

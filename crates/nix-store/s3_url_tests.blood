@@ -1,0 +1,66 @@
+namespace nix_store.s3_url
+
+// Tests for `nix_store.s3_url`.
+
+test "parse_str and to_https_url handle default AWS, dotted buckets, custom endpoints, and versionId" {
+    let s1 = parse_str("s3://my-cache/nix/store/abc.narinfo?region=eu-west-1&versionId=v1")?
+    assert s1.bucket == "my-cache"
+    assert s1.s3_region == .Some("eu-west-1")
+    let u1 = s1.to_https_url()?
+    assert u1.to_str()? == "https://my-cache.s3.eu-west-1.amazonaws.com/nix/store/abc.narinfo?versionId=v1"
+
+    // Dotted bucket falls back to path-style in auto mode.
+    let s2 = parse_str("s3://my.dotted.bucket/key")?
+    let u2 = s2.to_https_url()?
+    assert u2.to_str()? == "https://s3.us-east-1.amazonaws.com/my.dotted.bucket/key"
+
+    // Explicit virtual on dotted bucket errors.
+    let s3 = parse_str("s3://my.dotted.bucket/key?addressing-style=virtual")?
+    let rejected = try {
+        let _ = s3.to_https_url()?
+        false
+    } catch {
+        S3UrlError.DottedBucketVirtual { bucket } => bucket == "my.dotted.bucket"
+        S3UrlError.BadUrl { .. } => false
+        S3UrlError.NotS3Scheme { .. } => false
+        S3UrlError.MissingBucket => false
+        S3UrlError.MissingKey => false
+        S3UrlError.InvalidAddressingStyle { .. } => false
+        S3UrlError.MissingEndpointHost { .. } => false
+    }
+    assert rejected
+
+    // Bare authority custom endpoint defaults to path-style and supports port.
+    let s4 = parse_str("s3://bucket/obj?endpoint=localhost:9000&scheme=http")?
+    let u4 = s4.to_https_url()?
+    assert u4.to_str()? == "http://localhost:9000/bucket/obj"
+
+    // Full endpoint URL preserves scheme and prefix path.
+    let s5 = parse_str("s3://bucket/obj?endpoint=https://minio.local/prefix")?
+    let u5 = s5.to_https_url()?
+    assert u5.to_str()? == "https://minio.local/prefix/bucket/obj"
+}
+
+test "parse_str rejects non-s3 scheme, missing bucket, missing key, and invalid addressing style" {
+    let cases: [str; 4] = [
+        "https://bucket/key",
+        "s3:///key",
+        "s3://bucket",
+        "s3://bucket/key?addressing-style=bogus",
+    ]
+    for i in 0..cases.len() {
+        let bad = try {
+            let _ = parse_str(cases[i])?
+            false
+        } catch {
+            S3UrlError.NotS3Scheme { .. } => true
+            S3UrlError.MissingBucket => true
+            S3UrlError.MissingKey => true
+            S3UrlError.InvalidAddressingStyle { .. } => true
+            S3UrlError.BadUrl { .. } => false
+            S3UrlError.DottedBucketVirtual { .. } => false
+            S3UrlError.MissingEndpointHost { .. } => false
+        }
+        assert bad
+    }
+}
