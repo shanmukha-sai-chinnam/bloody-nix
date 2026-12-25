@@ -98,6 +98,7 @@ bloody-nix/
     │   └── *_tests.blood
     ├── nix-store-os/
     │   ├── package.blood
+    │   ├── path_locks.blood
     │   ├── uds_remote_store.blood
     │   └── *_tests.blood
     ├── nix-util-os/

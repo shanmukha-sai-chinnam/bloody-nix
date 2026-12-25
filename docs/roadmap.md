@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`2`) · `nix_store` (`24`) · `nix_store_os` (`1`) · `nix_expr` (`15`) · `bloody-nix-eval` | 122 modules (293 / 293 tests) |
+| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`2`) · `nix_store` (`24`) · `nix_store_os` (`2`) · `nix_expr` (`15`) · `bloody-nix-eval` | 123 modules (295 / 295 tests) |
 | Phase A | Store engine, daemon RPC, SQLite DB & GC (`nix_store`, `nix_util_os`, `nix_store_os`) | Next |
 | Phase B | Full lazy evaluator (`${...}`, closures, thunks, contexts, `builtins.*`, `--file`) | Planned |
 | Phase C | Sandboxed Linux builder (`crates/nix-builder`, namespaces, FODs, build logs) | Planned |
@@ -171,6 +171,7 @@ Remaining in 6.2 (deferred POSIX/`nix-util-os`):
 | `serve-protocol.cc` + `serve-protocol-connection.cc` | `crates/nix-store/serve_protocol.blood` | 263 + 107 | `serve_protocol_tests.blood` (`SERVE_MAGIC_1/2`, `Command` codes, `BuildOptions`, `ValidPathInfo`, `DrvOutput`, `Realisation`) |
 | `machines.cc` | `crates/nix-store/machines.blood` | 211 | `machines_tests.blood` (comments, `;`, schemeless `ssh://`, base64 host key, `@include`, `complete_store_reference`) |
 | `indirect-root-store.cc` | `crates/nix-store/indirect_root_store.blood` | 47 | `indirect_root_store_tests.blood` (in-store guard, non-clobber check, atomic symlink swap) |
+| `pathlocks.cc` + `pathlocks.hh` | `crates/nix-store-os/path_locks.blood` | 34 + 76 | `path_locks_tests.blood` (real `flock(2)` shared/exclusive/non-blocking + linear `FdLock`) |
 
 ### 6.5 — `libexpr` *(zero-FFI `nix_expr` crate started)*
 

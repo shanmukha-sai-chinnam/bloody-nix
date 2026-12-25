@@ -1,0 +1,156 @@
+namespace nix_store_os.path_locks
+
+// Tier C OS-level port of `src/libstore/pathlocks.cc` (`34` lines) and
+// `src/libstore/include/nix/store/pathlocks.hh` (`76` lines).
+//
+// Advisory `flock(2)` file locking via `std.os.Libc.open` / `std.os.Libc.flock`,
+// keeping `nix_store` 100% zero C FFI.
+
+/// Advisory lock mode (ports `nix::LockType`).
+@derive(Copy, Eq, Show)
+pub enum LockType {
+    Read
+    Write
+    None
+}
+
+/// Errors raised while opening, locking, or deleting lock files.
+@derive(Eq, Show)
+pub enum LockError {
+    Errno { op: str, path: str, code: i32 }
+    Fs { err: nix_util.file_system.FsError }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn LockError.message(err: LockError) -> str {
+    match err {
+        .Errno { op, path, code } => "${op} '${path}' failed (errno ${code})"
+        .Fs { err: f } => f.message()
+    }
+}
+
+priv fn lock_flags(lt: LockType, wait: bool) -> i32 {
+    let base = match lt {
+        .Read => std.os.LOCK_SH
+        .Write => std.os.LOCK_EX
+        .None => std.os.LOCK_UN
+    }
+    if wait || lt == .None { base } else { base | std.os.LOCK_NB }
+}
+
+/// Opens (and optionally creates with mode `0600`) a lock file
+/// (ports `nix::openLockFile`). Returns `None` if `!create` and the file does not exist.
+pub fn open_lock_file(path: str, create: bool) -> Option<std.os.Fd> needs { std.os.Libc } fails { LockError } {
+    let flags = if create {
+        std.os.O_RDWR | std.os.O_CREAT | std.os.O_CLOEXEC
+    } else {
+        std.os.O_RDWR | std.os.O_CLOEXEC
+    }
+    let raw = try {
+        if create {
+            std.os.Libc.open(path, flags, 0o600u32)?
+        } else {
+            std.os.Libc.open(path, flags, 0u32)?
+        }
+    } catch {
+        err => {
+            if !create && err.code == std.os.ENOENT {
+                return .None
+            }
+            fail .Errno { op: "opening lock file", path: path.clone(), code: err.code }
+        }
+    }
+    .Some(std.os.from_raw(raw))
+}
+
+/// Acquires or releases an advisory `flock` on `fd` (ports `nix::lockFile`).
+/// Retries on `EINTR`; returns `false` when `!wait` and the lock is already held.
+pub fn lock_file(fd: std.os.Fd, lt: LockType, wait: bool) -> bool needs { std.os.Libc } fails { LockError } {
+    let op = lock_flags(lt, wait)
+    let raw = fd.borrow().raw_fd()
+    while true {
+        let rc: Option<i32> = try {
+            let r = std.os.Libc.flock(raw, op)?
+            .Some(r)
+        } catch {
+            err => {
+                if err.code == std.os.EINTR {
+                    .None
+                } else if !wait && err.code == std.os.EAGAIN {
+                    return false
+                } else {
+                    fail .Errno { op: "flock", path: "", code: err.code }
+                }
+            }
+        }
+        if rc.is_some() {
+            return true
+        }
+    }
+    true
+}
+
+/// Unlinks `path` and closes its open lock descriptor (ports `nix::deleteLockFile`).
+pub fn delete_lock_file(path: str, move fd: std.os.Fd) needs { std.os.Libc, std.sys.Fs } fails { LockError } {
+    let unlink_err: Option<nix_util.file_system.FsError> = try {
+        nix_util.file_system.unlink_if_exists(path)?
+        .None
+    } catch {
+        err => .Some { value: err }
+    }
+    let _ = std.os.close(move fd) catch {
+        err => { fail .Errno { op: "closing lock file", path: path.clone(), code: err.code } }
+    }
+    if unlink_err is .Some { value: f } {
+        fail .Fs { err: f }
+    }
+}
+
+/// Linear guard pairing an open lock descriptor with whether the lock was acquired
+/// (ports `nix::FdLock`).
+pub linear struct FdLock {
+    priv fd: std.os.Fd
+    pub acquired: bool
+}
+
+priv fn close_best_effort(move fd: std.os.Fd) -> bool needs { std.os.Libc } {
+    try {
+        std.os.close(move fd)?
+        true
+    } catch {
+        std.os.Errno { .. } => false
+    }
+}
+
+/// Attempts to acquire `lt` on `fd`, transferring ownership into an `FdLock`.
+pub fn acquire_fd_lock(
+    move fd: std.os.Fd,
+    lt: LockType,
+    wait: bool,
+) -> FdLock needs { std.os.Libc } fails { LockError } {
+    let lock_res: Option<bool> = try {
+        .Some(lock_file(fd, lt, wait)?)
+    } catch {
+        err => {
+            let _ = close_best_effort(move fd)
+            fail err
+        }
+    }
+    let got = match lock_res {
+        .Some(v) => v
+        .None => false
+    }
+    FdLock { fd: move fd, acquired: got }
+}
+
+/// Unlocks (if acquired) and closes `guard`.
+pub fn FdLock.release(move guard: FdLock) needs { std.os.Libc, std.sys.Fs } {
+    match move guard {
+        FdLock { fd, acquired } => {
+            if acquired {
+                let _ = try { lock_file(fd, .None, false)? } catch { LockError.Errno { .. } => false, LockError.Fs { .. } => false }
+            }
+            std.sys.Fs.close_quiet(move fd)
+        }
+    }
+}

@@ -1,0 +1,103 @@
+namespace nix_store_os.path_locks
+
+// Tests for `nix_store_os.path_locks`.
+
+priv fn verify_write_blocked(path: str, move fd: std.os.Fd) -> bool needs { std.os.Libc, std.sys.Fs } fails { LockError } {
+    defer std.sys.Fs.close_quiet(move fd)
+    let .Some(fd2) = open_lock_file(path, false)? else {
+        return false
+    }
+    defer std.sys.Fs.close_quiet(move fd2)
+    let blocked = !lock_file(fd2, .Write, false)?
+    blocked
+}
+
+test "open_lock_file returns None when missing and lock_file enforces shared vs exclusive flock" {
+    provide { std.os.Libc, std.sys.SystemFs } {
+        let path = "/tmp/bloody_nix_lock_test_${nix_util.hash.hash_str(.SHA256, "pathlocks").to_str(.Base16, false)[0..12]}.lock"
+        nix_util.file_system.unlink_if_exists(path)?
+
+        match open_lock_file(path, false)? {
+            .None => {}
+            .Some(leaked) => {
+                std.sys.Fs.close_quiet(move leaked)
+                assert false
+            }
+        }
+
+        let .Some(fd1) = open_lock_file(path, true)? else {
+            assert false
+            return ()
+        }
+        defer std.sys.Fs.close_quiet(move fd1)
+
+        let .Some(fd2) = open_lock_file(path, false)? else {
+            assert false
+            return ()
+        }
+        defer std.sys.Fs.close_quiet(move fd2)
+
+        // Exclusive lock on fd1 blocks non-blocking write and read on fd2.
+        assert lock_file(fd1, .Write, false)?
+        assert !lock_file(fd2, .Write, false)?
+        assert !lock_file(fd2, .Read, false)?
+
+        // Releasing fd1 lets fd2 acquire shared read lock; concurrent shared read on fd1 succeeds.
+        assert lock_file(fd1, .None, false)?
+        assert lock_file(fd2, .Read, false)?
+        assert lock_file(fd1, .Read, false)?
+        // Upgrading fd1 to exclusive while fd2 holds shared fails non-blocking.
+        assert !lock_file(fd1, .Write, false)?
+
+        assert lock_file(fd1, .None, false)?
+        assert lock_file(fd2, .None, false)?
+        nix_util.file_system.unlink_if_exists(path)?
+    }
+}
+
+test "FdLock acquires and cleanly releases advisory lock" {
+    provide { std.os.Libc, std.sys.SystemFs } {
+        let path = "/tmp/bloody_nix_fdlock_test_${nix_util.hash.hash_str(.SHA256, "fdlock").to_str(.Base16, false)[0..12]}.lock"
+        nix_util.file_system.unlink_if_exists(path)?
+
+        let .Some(fd1) = open_lock_file(path, true)? else {
+            assert false
+            return ()
+        }
+        let guard = acquire_fd_lock(move fd1, .Write, false)?
+        assert guard.acquired
+        let .Some(fd_probe) = open_lock_file(path, false) catch {
+            err => {
+                guard.release()
+                fail err
+            }
+        } else {
+            guard.release()
+            assert false
+            return ()
+        }
+        let blocked = verify_write_blocked(path, move fd_probe) catch {
+            err => {
+                guard.release()
+                fail err
+            }
+        }
+        // `verify_write_blocked` checks a second handle while `guard` still holds the lock.
+        assert blocked
+        guard.release()
+
+        let .Some(fd_after) = open_lock_file(path, false)? else {
+            assert false
+            return ()
+        }
+        let locked = lock_file(fd_after, .Write, false) catch {
+            err => {
+                std.sys.Fs.close_quiet(move fd_after)
+                fail err
+            }
+        }
+        assert locked
+        delete_lock_file(path, move fd_after)?
+        assert !nix_util.file_system.path_exists(path)?
+    }
+}
