@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`2`) · `nix_store` (`30`) · `nix_store_os` (`2`) · `nix_expr` (`15`) · `bloody-nix-eval` | 129 modules (308 / 308 tests) |
+| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`2`) · `nix_store` (`30`) · `nix_store_os` (`2`) · `nix_expr` (`16`) · `bloody-nix-eval` | 130 modules (310 / 310 tests) |
 | Phase A | Store engine, daemon RPC, SQLite DB & GC (`nix_store`, `nix_util_os`, `nix_store_os`) | Next |
 | Phase B | Full lazy evaluator (`${...}`, closures, thunks, contexts, `builtins.*`, `--file`) | Planned |
 | Phase C | Sandboxed Linux builder (`crates/nix-builder`, namespaces, FODs, build logs) | Planned |
@@ -198,6 +198,7 @@ Remaining in 6.2 (deferred POSIX/`nix-util-os`):
 | `value-to-xml.cc` | `crates/nix-expr/value_to_xml.blood` | 293 | `value_to_xml_tests.blood` (byte-for-byte vs `nix 2.35.6` `builtins.toXML`, depth limit) |
 | `eval-error.cc` | `crates/nix-expr/eval_error.blood` | 154 | `eval_error_tests.blood` (14 error classes, traces, suggestions, exit status) |
 | `paths.cc` *(pure subset)* | `crates/nix-expr/paths.blood` | 117 | `paths_tests.blood` (`root_canon_path`, `store_canon_path`, lazy-path hash check) |
+| `print-ambiguous.cc` | `crates/nix-expr/print_ambiguous.blood` | 114 | `print_ambiguous_tests.blood` (`<LAMBDA>`, `<PRIMOP>`, `<PRIMOP-APP>`, sorted attrs, `«repeated»`, depth guard) |
 
 ### 6.6 — `libcmd` / `nix` CLI *(started)*
 - `bloody-nix-hash` (`file`, `path`, `convert`; `376 KB`, zero C FFI)

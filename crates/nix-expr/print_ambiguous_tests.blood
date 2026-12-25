@@ -1,0 +1,57 @@
+namespace nix_expr.print_ambiguous
+
+// Tests for `nix_expr.print_ambiguous`.
+
+test "print_ambiguous formats scalars, sorted attrs, lambdas, primops, and primop apps" {
+    let inner = Vec.new<(str, nix_expr.value.Value)>()
+    inner.push(("z", .Int { value: 2i64 }))
+    inner.push(("a", .Bool { value: true }))
+    let attrs: nix_expr.value.Value = .Attrs { entries: inner }
+    assert print_ambiguous(attrs, false, 64u64)? == "{ a = true; z = 2; }"
+
+    let lam: nix_expr.value.Value = .Lambda {
+        param: .Ident { name: "x" },
+        body_src: "x",
+        captured_env: Vec.new<(str, nix_expr.value.Value)>(),
+        captured_with: Vec.new<(str, nix_expr.value.Value)>(),
+        self_name: .None,
+    }
+    assert print_ambiguous(lam, false, 64u64)? == "<LAMBDA>"
+
+    let op: nix_expr.value.Value = .PrimOp {
+        name: "add",
+        arity: 2u64,
+        args: Vec.new<nix_expr.value.Value>(),
+    }
+    assert print_ambiguous(op, false, 64u64)? == "<PRIMOP>"
+
+    let applied_args = Vec.new<nix_expr.value.Value>()
+    applied_args.push(.Int { value: 1i64 })
+    let op_app: nix_expr.value.Value = .PrimOp {
+        name: "add",
+        arity: 2u64,
+        args: applied_args,
+    }
+    assert print_ambiguous(op_app, false, 64u64)? == "<PRIMOP-APP>"
+}
+
+test "print_ambiguous deduplicates repeated non-empty containers and guards stack depth" {
+    let shared_items = Vec.new<nix_expr.value.Value>()
+    shared_items.push(.Int { value: 1i64 })
+    let shared: nix_expr.value.Value = .List { items: shared_items }
+    let outer_items = Vec.new<nix_expr.value.Value>()
+    outer_items.push(shared.clone())
+    outer_items.push(shared)
+    let outer: nix_expr.value.Value = .List { items: outer_items }
+    assert print_ambiguous(outer, true, 64u64)? == "[ [ 1 ] «repeated» ]"
+    assert print_ambiguous(outer, false, 64u64)? == "[ [ 1 ] [ 1 ] ]"
+
+    let overflow = try {
+        let _ = print_ambiguous(outer, false, 1u64)?
+        false
+    } catch {
+        PrintError.StackOverflow { .. } => true
+        PrintError.InvalidUtf8 => false
+    }
+    assert overflow
+}

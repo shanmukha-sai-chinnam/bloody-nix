@@ -1,0 +1,109 @@
+namespace nix_expr.print_ambiguous
+
+// Zero-FFI port of `src/libexpr/print-ambiguous.cc` (`114` lines).
+//
+// Disambiguates printed Nix values for diagnostics and REPL output:
+// - `<LAMBDA>`, `<PRIMOP>`, `<PRIMOP-APP>` (vs `«lambda»` / `«primop ...»`)
+// - sorted attrset keys (`{ a = ...; b = ...; }`)
+// - `«repeated»` deduplication for identical non-empty attrsets/lists
+// - bounded recursion depth returning typed `PrintError.StackOverflow`.
+//
+// Deferred: `nThunk` / `nFailed` / `nExternal` (Phase B.4 lazy thunks).
+
+/// Errors raised by `print_ambiguous`.
+@derive(Eq, Show)
+pub enum PrintError {
+    StackOverflow { depth: u64, max_depth: u64 }
+    InvalidUtf8
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn PrintError.message(err: PrintError) -> str {
+    match err {
+        .StackOverflow { depth, max_depth } => "stack overflow while printing value (depth ${depth} > max ${max_depth})"
+        .InvalidUtf8 => "printed value contained invalid UTF-8"
+    }
+}
+
+priv fn write_value(
+    v: nix_expr.value.Value,
+    mut out: std.bytes.Bytes,
+    dedup: bool,
+    mut seen: std.BTreeMap<str, bool>,
+    depth: u64,
+    max_depth: u64,
+) fails { PrintError } {
+    if depth > max_depth {
+        fail .StackOverflow { depth: depth, max_depth: max_depth }
+    }
+    match v {
+        .Null => out.push_str("null")
+        .Bool { value } => out.push_str(nix_expr.print_literal.print_literal_bool(value))
+        .Int { value } => out.push_str("${value}")
+        .Float { raw } => out.push_str(raw)
+        .Str { value } => out.push_str(nix_expr.print_literal.print_literal_string(value, u64.MAX, false))
+        .Path { value } => out.push_str(value)
+        .Lambda { .. } => out.push_str("<LAMBDA>")
+        .PrimOp { args, .. } => {
+            if args.len() > 0u64 {
+                out.push_str("<PRIMOP-APP>")
+            } else {
+                out.push_str("<PRIMOP>")
+            }
+        }
+        .Attrs { entries } => {
+            if dedup && entries.len() > 0u64 {
+                let sig = nix_expr.value.Value.print(v)
+                if seen.contains(sig) {
+                    out.push_str("«repeated»")
+                    return ()
+                }
+                let _ = seen.insert(sig, true)
+            }
+            let sorted = std.BTreeMap.new<str, nix_expr.value.Value>()
+            for i in 0..entries.len() {
+                let _ = sorted.insert(entries[i].0.clone(), entries[i].1.clone())
+            }
+            let ordered = sorted.entries_cloned()
+            out.push_str("{ ")
+            for j in 0..ordered.len() {
+                out.push_str(ordered[j].0)
+                out.push_str(" = ")
+                write_value(ordered[j].1, mut out, dedup, mut seen, depth + 1u64, max_depth)?
+                out.push_str("; ")
+            }
+            out.push_str("}")
+        }
+        .List { items } => {
+            if dedup && items.len() > 0u64 {
+                let sig = nix_expr.value.Value.print(v)
+                if seen.contains(sig) {
+                    out.push_str("«repeated»")
+                    return ()
+                }
+                let _ = seen.insert(sig, true)
+            }
+            out.push_str("[ ")
+            for i in 0..items.len() {
+                write_value(items[i], mut out, dedup, mut seen, depth + 1u64, max_depth)?
+                out.push_str(" ")
+            }
+            out.push_str("]")
+        }
+    }
+}
+
+/// Prints `v` in Nix's `printAmbiguous` format with configurable `dedup`
+/// (`«repeated»`) and `max_depth`.
+pub fn print_ambiguous(
+    v: nix_expr.value.Value,
+    dedup: bool,
+    max_depth: u64,
+) -> str fails { PrintError } {
+    let out = std.bytes.Bytes.new()
+    let seen = std.BTreeMap.new<str, bool>()
+    write_value(v, mut out, dedup, mut seen, 0u64, max_depth)?
+    std.text.from_utf8_slice(out.view_of()) catch {
+        std.Malformed { .. } => { fail .InvalidUtf8 }
+    }
+}
