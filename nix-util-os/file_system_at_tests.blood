@@ -1,0 +1,56 @@
+namespace nix_util_os.file_system_at
+
+// Tests for `nix_util_os.file_system_at` (`std.os.DirFd` + `std.os.Libc`).
+
+test "DirFd operations: mkdir, symlink, readlink, fstatat, list_dir, and SymlinkNotAllowed" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let tmp = nix_util.file_system.default_temp_dir()
+        let root_path = nix_util.fs_nar.join_path(tmp, "bloody_nix_fsat_${nix_util.current_process.get_pid()}")
+        nix_util.file_system.delete_path(root_path)?
+        nix_util.file_system.create_dir(root_path, 0o700u32)?
+        defer {
+            let _ = try { nix_util.file_system.delete_path(root_path)? } catch { e => { let _ = e } }
+        }
+
+        let dir = open_dir_nofollow(root_path)?
+        defer std.os.DirFd.close_quiet(move dir)
+
+        create_dir_at(dir, "sub", 0o755u32)?
+        symlink_at(dir, "sym", "sub")?
+        assert read_link_at(dir, "sym")? == "sub"
+
+        let sub_path = nix_util.fs_nar.join_path(root_path, "sub")
+        let file_path = nix_util.fs_nar.join_path(sub_path, "data.txt")
+        nix_util.file_system.write_file_str(file_path, "hello", 0o644u32, false)?
+
+        assert maybe_fstat_at(dir, "missing")?.is_none()
+        assert maybe_fstat_at(dir, "sym")?.is_some()
+
+        // Opening through symlink component must fail with SymlinkNotAllowed.
+        let blocked = try {
+            let bad = open_file_beneath_no_symlinks(dir, "sym/data.txt")?
+            std.sys.Fs.close_quiet(move bad)
+            false
+        } catch {
+            AtError.SymlinkNotAllowed { .. } => true
+            AtError.EmptyPath => false
+            AtError.InvalidComponent { .. } => false
+            AtError.Errno { .. } => false
+        }
+        assert blocked
+
+        // Opening through real directory succeeds.
+        let fd = open_file_beneath_no_symlinks(dir, "sub/data.txt")?
+        defer std.sys.Fs.close_quiet(move fd)
+        let buf = std.bytes.Bytes.with_capacity(16u64)
+        let n = std.sys.Fs.read_some(fd, mut buf)?
+        assert n == 5u64
+        assert std.text.from_utf8_slice(buf.view_of())? == "hello"
+
+        let entries = list_dir(dir)?
+        assert entries.len() == 2u64
+
+        unlink_at(dir, "sym", false)?
+        assert maybe_fstat_at(dir, "sym")?.is_none()
+    }
+}

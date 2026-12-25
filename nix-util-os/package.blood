@@ -1,0 +1,8 @@
+Package {
+    name: "nix_util_os"
+    version: "0.1.0"
+    ffi: .Some { value: Ffi { symbols: [] } }
+    deps: [
+        Dep { name: "nix_util", source: .Path { path: "../nix-util" }, caps: [.Fs, .Env, .Process] }
+    ]
+}

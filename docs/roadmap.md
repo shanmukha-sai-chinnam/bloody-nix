@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | Split into 6.1–6.6 (all zero-FFI `nix_util` done · 78 modules) | In progress (205 / 205 tests) |
+| Phase 6 | Split into 6.1–6.6 (zero-FFI `nix_util` done · `nix_util_os` started) | In progress (206 / 206 tests) |
 
 ## Easy — Pure Logic (18 / 18 files · 3,136 C++ lines)
 
@@ -122,6 +122,7 @@ Remaining pure-logic header-only utilities in 6.1:
 | `signals.cc` *(zero-FFI subset)* | `nix-util/signals.blood` | 154 | `signals_tests.blood` (`InterruptState`, token callbacks, `std.sys.Signals.Test`) |
 | `processes.cc` *(zero-FFI subset)* | `nix-util/processes.blood` | 99 | `processes_tests.blood` (`status_ok`, `status_to_string`, `run_program`, `run_program_stdout`) |
 | `unix-domain-socket.cc` *(zero-FFI subset)* | `nix-util/unix_domain_socket.blood` | 355 | `unix_domain_socket_tests.blood` (`sun_path` guard, `pair`, `listen`/`connect`/`accept`/`peer`) |
+| `unix/file-system-at.cc` + `file-system-at.hh` | `nix-util-os/file_system_at.blood` | 440 + 270 | `file_system_at_tests.blood` (`std.os.DirFd` `*at`, `SymlinkNotAllowed`, `readlinkat`, `fchmod`) |
 
 Remaining in 6.2 (deferred POSIX/`nix-util-os`):
 - Deferred POSIX parts of `users.cc`, `linux/cgroup.cc`, `signals.cc`, `processes.cc`, `current-process.cc`, and `unix-domain-socket.cc` (`SCM_RIGHTS`, long-path fallback)

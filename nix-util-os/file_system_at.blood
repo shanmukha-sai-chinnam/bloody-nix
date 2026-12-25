@@ -1,0 +1,314 @@
+namespace nix_util_os.file_system_at
+
+// OS-level port of `src/libutil/include/nix/util/file-system-at.hh` (`270` lines)
+// and `src/libutil/unix/file-system-at.cc` (`440` lines) using Blood's linear
+// `std.os.DirFd` and `std.os.Libc` (isolated outside zero-FFI `nix_util`).
+//
+// Deferred (require raw C `extern` syscall wrappers beyond `std.os.DirFd`):
+// - `linux::openat2` (`RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS` — iterative
+//   component-by-component `O_NOFOLLOW` walk implemented here).
+// - `unix::fchmodatTryNoFollow` (`fchmodat2` / `/proc/self/fd` chmod).
+// - `linux::makeExecutableMemfd` (`memfd_create` + `F_ADD_SEALS`).
+
+/// Errors raised by `*at` directory-relative filesystem operations.
+@derive(Eq, Show)
+pub enum AtError {
+    EmptyPath
+    InvalidComponent { path: str }
+    SymlinkNotAllowed { path: str }
+    Errno { op: str, code: i32, path: str }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn AtError.message(err: AtError) -> str {
+    match err {
+        .EmptyPath => "relative path must not be empty"
+        .InvalidComponent { path } => "invalid relative path component in '${path}'"
+        .SymlinkNotAllowed { path } => "symlink not allowed at '${path}'"
+        .Errno { op, code, path } => "${op} '${path}' failed (errno ${code})"
+    }
+}
+
+priv fn from_errno(op: str, err: std.os.Errno, path: str) -> AtError {
+    AtError.Errno { op: op.clone(), code: err.code, path: path.clone() }
+}
+
+priv fn cstat_mode(st: std.sys.CStat) -> u32 {
+    let layout = std.sys.stat_layout()
+    let word = st.words[layout.mode_at].to_u64()
+    let shifted = if layout.mode_shift >= 0i64 {
+        word >> layout.mode_shift.to_u64().to_u8()
+    } else {
+        word << (0i64 - layout.mode_shift).to_u64().to_u8()
+    }
+    (shifted & 0xffffffffu64).to_u32()
+}
+
+priv fn is_symlink_mode(st: std.sys.CStat) -> bool {
+    (cstat_mode(st) & 0o170000u32) == 0o120000u32
+}
+
+/// Splits a relative `OsCanonPath` into safe single components (rejects empty,
+/// leading `/`, `.`, and `..`).
+priv fn split_rel(path: str) -> Vec<str> fails { AtError } {
+    if path.is_empty() {
+        fail .EmptyPath
+    }
+    let bytes = std.bytes.of_str(path)
+    let bv = bytes.view_of()
+    if bv[0] == '/' {
+        fail .InvalidComponent { path: path.clone() }
+    }
+    let parts = Vec.new<str>()
+    let start: u64 = 0u64
+    for i in 0..=bv.len() {
+        if i == bv.len() || bv[i] == '/' {
+            if i == start {
+                fail .InvalidComponent { path: path.clone() }
+            }
+            let seg = path[start..i].clone()
+            if seg == "." || seg == ".." {
+                fail .InvalidComponent { path: path.clone() }
+            }
+            parts.push(seg)
+            start = i + 1u64
+        }
+    }
+    parts
+}
+
+/// Opens a directory handle following symlinks (ports `openDirectory`).
+pub fn open_dir(path: str) -> std.os.DirFd needs { std.os.Libc } fails { AtError } {
+    std.os.DirFd.open_dir(path) catch {
+        err => { fail from_errno("open_dir", err, path) }
+    }
+}
+
+/// Opens a directory handle without following a final symlink.
+pub fn open_dir_nofollow(path: str) -> std.os.DirFd needs { std.os.Libc } fails { AtError } {
+    std.os.DirFd.open_dir_nofollow(path) catch {
+        err => { fail from_errno("open_dir_nofollow", err, path) }
+    }
+}
+
+/// Opens a child directory directly beneath `dir` without following symlinks
+/// (ports `openDirectoryAt`).
+pub fn open_dir_at(dir: std.os.DirFd, rel: str) -> std.os.DirFd needs { std.os.Libc } fails { AtError } {
+    let parts = split_rel(rel)?
+    if parts.len() == 1u64 {
+        return std.os.DirFd.open_dir_at_nofollow(dir, parts[0]) catch {
+            err => { fail from_errno("open_dir_at", err, rel) }
+        }
+    }
+    let cur = std.os.DirFd.open_dir_at_nofollow(dir, parts[0]) catch {
+        err => { fail from_errno("open_dir_at", err, rel) }
+    }
+    let i: u64 = 1u64
+    while i < parts.len() {
+        let next = try {
+            std.os.DirFd.open_dir_at_nofollow(cur, parts[i])?
+        } catch {
+            err => {
+                std.os.DirFd.close_quiet(move cur)
+                fail from_errno("open_dir_at", err, rel)
+            }
+        }
+        std.os.DirFd.close_quiet(move cur)
+        cur = next
+        i += 1u64
+    }
+    cur
+}
+
+/// Walks every parent component beneath `dir` using `open_dir_at_nofollow` and opens
+/// the final regular file without following symlinks (iterative fallback of
+/// `openFileEnsureBeneathNoSymlinks`).
+pub fn open_file_beneath_no_symlinks(
+    dir: std.os.DirFd,
+    rel: str,
+) -> std.os.Fd needs { std.os.Libc } fails { AtError } {
+    let parts = split_rel(rel)?
+    if parts.len() == 1u64 {
+        let st = maybe_fstat_at(dir, parts[0])?
+        if st is .Some(s) && is_symlink_mode(s) {
+            fail .SymlinkNotAllowed { path: rel.clone() }
+        }
+        return std.os.DirFd.open_file_at(dir, parts[0]) catch {
+            err => { fail from_errno("open_file_at", err, rel) }
+        }
+    }
+    let first_st = maybe_fstat_at(dir, parts[0])?
+    if first_st is .Some(s) && is_symlink_mode(s) {
+        fail .SymlinkNotAllowed { path: parts[0].clone() }
+    }
+    let cur = std.os.DirFd.open_dir_at_nofollow(dir, parts[0]) catch {
+        err => { fail from_errno("open_dir_at_nofollow", err, parts[0]) }
+    }
+    let i: u64 = 1u64
+    while i + 1u64 < parts.len() {
+        let check: Result<Option<std.sys.CStat>, std.os.Errno> = try {
+            .Ok(.Some(std.os.DirFd.fstatat(cur, parts[i], 0x100)?))
+        } catch {
+            err => {
+                if err.code == 2 || err.code == 20 {
+                    .Ok(.None)
+                } else {
+                    .Err(err)
+                }
+            }
+        }
+        match check {
+            .Ok(.Some(s)) => {
+                if is_symlink_mode(s) {
+                    std.os.DirFd.close_quiet(move cur)
+                    fail .SymlinkNotAllowed { path: rel.clone() }
+                }
+            }
+            .Ok(.None) => {}
+            .Err(err) => {
+                std.os.DirFd.close_quiet(move cur)
+                fail from_errno("fstatat", err, rel)
+            }
+        }
+        let next = try {
+            std.os.DirFd.open_dir_at_nofollow(cur, parts[i])?
+        } catch {
+            err => {
+                std.os.DirFd.close_quiet(move cur)
+                fail from_errno("open_dir_at_nofollow", err, rel)
+            }
+        }
+        std.os.DirFd.close_quiet(move cur)
+        cur = next
+        i += 1u64
+    }
+    let last = parts[parts.len() - 1u64]
+    let last_check: Result<Option<std.sys.CStat>, std.os.Errno> = try {
+        .Ok(.Some(std.os.DirFd.fstatat(cur, last, 0x100)?))
+    } catch {
+        err => {
+            if err.code == 2 || err.code == 20 {
+                .Ok(.None)
+            } else {
+                .Err(err)
+            }
+        }
+    }
+    match last_check {
+        .Ok(.Some(s)) => {
+            if is_symlink_mode(s) {
+                std.os.DirFd.close_quiet(move cur)
+                fail .SymlinkNotAllowed { path: rel.clone() }
+            }
+        }
+        .Ok(.None) => {}
+        .Err(err) => {
+            std.os.DirFd.close_quiet(move cur)
+            fail from_errno("fstatat", err, rel)
+        }
+    }
+    let fd = try {
+        std.os.DirFd.open_file_at(cur, last)?
+    } catch {
+        err => {
+            std.os.DirFd.close_quiet(move cur)
+            fail from_errno("open_file_at", err, rel)
+        }
+    }
+    std.os.DirFd.close_quiet(move cur)
+    fd
+}
+
+/// Calls `fstatat(..., AT_SYMLINK_NOFOLLOW)` relative to `dir` (ports `fstatat`).
+pub fn fstat_at(dir: std.os.DirFd, rel: str) -> std.sys.CStat needs { std.os.Libc } fails { AtError } {
+    if rel.is_empty() {
+        fail .EmptyPath
+    }
+    // AT_SYMLINK_NOFOLLOW = 0x100 on Linux
+    std.os.DirFd.fstatat(dir, rel, 0x100) catch {
+        err => { fail from_errno("fstatat", err, rel) }
+    }
+}
+
+/// Calls `fstatat(..., AT_SYMLINK_NOFOLLOW)`, returning `.None` for `ENOENT`/`ENOTDIR`
+/// (ports `maybeFstatat`).
+pub fn maybe_fstat_at(dir: std.os.DirFd, rel: str) -> Option<std.sys.CStat> needs { std.os.Libc } fails { AtError } {
+    if rel.is_empty() {
+        fail .EmptyPath
+    }
+    try {
+        .Some(std.os.DirFd.fstatat(dir, rel, 0x100)?)
+    } catch {
+        err => {
+            // ENOENT = 2, ENOTDIR = 20 on Linux
+            if err.code == 2 || err.code == 20 {
+                .None
+            } else {
+                fail from_errno("fstatat", err, rel)
+            }
+        }
+    }
+}
+
+/// Creates a directory relative to `dir` (ports `createDirectoryAt`).
+pub fn create_dir_at(dir: std.os.DirFd, rel: str, mode: u32) needs { std.os.Libc } fails { AtError } {
+    let _ = split_rel(rel)?
+    let rb = std.bytes.of_str(rel)
+    std.os.DirFd.mkdir_at_bytes(dir, rb.view_of(), mode) catch {
+        err => { fail from_errno("mkdirat", err, rel) }
+    }
+}
+
+/// Creates a symlink relative to `dir` (ports `symlinkAt`).
+pub fn symlink_at(dir: std.os.DirFd, rel: str, target: str) needs { std.os.Libc } fails { AtError } {
+    let _ = split_rel(rel)?
+    std.os.symlinkat(target, dir, rel) catch {
+        err => { fail from_errno("symlinkat", err, rel) }
+    }
+}
+
+/// Reads a symlink target relative to `dir`, growing the buffer dynamically
+/// (ports `readLinkAt`).
+pub fn read_link_at(dir: std.os.DirFd, rel: str) -> str needs { std.os.Libc } fails { AtError } {
+    if rel.is_empty() {
+        fail .EmptyPath
+    }
+    let cap: u64 = 1024u64
+    while true {
+        let buf = Vec.with_capacity<u8>(cap)
+        buf.resize_u8(cap, 0u8)
+        let n = std.os.readlinkat(dir, rel, mut buf.view_of_mut()) catch {
+            err => { fail from_errno("readlinkat", err, rel) }
+        }
+        if n < cap {
+            return std.text.from_utf8_slice(buf.view_of()[0..n]) catch {
+                _ => { fail .InvalidComponent { path: rel.clone() } }
+            }
+        }
+        cap = cap + cap / 2u64
+    }
+    ""
+}
+
+/// Unlinks a file or empty directory (`AT_REMOVEDIR = 0x200`) relative to `dir`.
+pub fn unlink_at(dir: std.os.DirFd, rel: str, remove_dir: bool) needs { std.os.Libc } fails { AtError } {
+    let _ = split_rel(rel)?
+    let flags = if remove_dir { 0x200 } else { 0 }
+    std.os.DirFd.unlink_at(dir, rel, flags) catch {
+        err => { fail from_errno("unlinkat", err, rel) }
+    }
+}
+
+/// Lists entries inside `dir`.
+pub fn list_dir(dir: std.os.DirFd) -> Vec<std.sys.DirEntry> needs { std.os.Libc } fails { AtError } {
+    std.os.DirFd.list_dir(dir) catch {
+        err => { fail from_errno("list_dir", err, ".") }
+    }
+}
+
+/// Calls `fchmod` on a raw file descriptor.
+pub fn fchmod_fd(fd: std.os.Fd, mode: u32) needs { std.os.Libc } fails { AtError } {
+    std.os.fchmod(fd.borrow().raw_fd(), mode) catch {
+        err => { fail from_errno("fchmod", err, "<fd>") }
+    }
+}
