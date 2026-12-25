@@ -1,0 +1,195 @@
+namespace nix_store.path_info
+
+// Zero-FFI port of `src/libstore/path-info.cc` (`347` lines) core signing,
+// verification, fingerprinting, and CA checking (JSON V1-V3 deferred).
+
+/// Errors raised by `ValidPathInfo` fingerprint and signature checks.
+@derive(Eq, Show)
+pub enum PathInfoError {
+    ZeroNarSize { path: str }
+    Crypto { err: nix_util.crypto.CryptoError }
+    StoreDir { err: nix_store.store_dir_config.StoreDirError }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn PathInfoError.message(err: PathInfoError) -> str {
+    match err {
+        .ZeroNarSize { path } => "cannot calculate fingerprint of path '${path}' because its size is not known"
+        .Crypto { err: c } => c.message()
+        .StoreDir { err: s } => s.message()
+    }
+}
+
+/// Named Ed25519 signature (`"<key-name>:<base64-sig>"`).
+@derive(Eq, Show)
+pub struct NamedSignature {
+    pub key_name: str
+    pub sig: nix_util.crypto.Signature
+}
+
+/// Parses `"<key-name>:<base64-sig>"` (reuses `nix_util.crypto`).
+pub fn parse_named_signature(raw: str) -> NamedSignature fails { PathInfoError } {
+    let (name, bytes) = nix_util.crypto.parse_named_base64(raw) catch {
+        err => { fail .Crypto { err: err } }
+    }
+    if bytes.len() != 64u64 {
+        fail .Crypto { err: nix_util.crypto.CryptoError.InvalidSignature }
+    }
+    NamedSignature {
+        key_name: name,
+        sig: nix_util.crypto.signature_from_ed25519(bytes.view_of()),
+    }
+}
+
+/// Formats a `NamedSignature` as `"<key-name>:<base64-sig>"`.
+pub fn NamedSignature.format(ns: NamedSignature) -> str {
+    nix_util.crypto.format_named_signature(ns.key_name, ns.sig)
+}
+
+/// Validated path metadata (ports `nix::ValidPathInfo`).
+@derive(Eq, Show)
+pub struct ValidPathInfo {
+    pub path: nix_store.store_path.StorePath
+    pub deriver: Option<nix_store.store_path.StorePath>
+    pub nar_hash: nix_util.hash.Hash
+    pub references: Vec<nix_store.store_path.StorePath>
+    pub registration_time: u64
+    pub nar_size: u64
+    pub ultimate: bool
+    pub sigs: Vec<NamedSignature>
+    pub ca: Option<nix_store.content_address.ContentAddress>
+}
+
+/// Returns the sorted list of reference basenames (ports `ValidPathInfo::shortRefs`).
+pub fn ValidPathInfo.short_refs(info: ValidPathInfo) -> Vec<str> {
+    let sorted = std.BTreeMap.new<str, bool>()
+    for i in 0..info.references.len() {
+        let _ = sorted.insert(info.references[i].base_name.clone(), true)
+    }
+    let entries = sorted.entries_cloned()
+    let out = Vec.with_capacity<str>(entries.len())
+    for j in 0..entries.len() {
+        out.push(entries[j].0.clone())
+    }
+    out
+}
+
+/// Computes the Nix signing fingerprint:
+/// `"1;<store-path>;<nar-hash-nix32>;<nar-size>;<sorted-comma-refs>"`
+/// (ports `ValidPathInfo::fingerprint`).
+pub fn ValidPathInfo.fingerprint(
+    info: ValidPathInfo,
+    store: nix_store.store_dir_config.StoreDirConfig,
+) -> str fails { PathInfoError } {
+    if info.nar_size == 0u64 {
+        fail .ZeroNarSize { path: store.print_store_path(info.path) }
+    }
+    let sorted = std.BTreeMap.new<str, bool>()
+    for i in 0..info.references.len() {
+        let _ = sorted.insert(store.print_store_path(info.references[i]), true)
+    }
+    let entries = sorted.entries_cloned()
+    let refs_buf = std.bytes.Bytes.new()
+    for j in 0..entries.len() {
+        if j > 0u64 {
+            refs_buf.push_byte(',')
+        }
+        refs_buf.push_str(entries[j].0)
+    }
+    let sp = store.print_store_path(info.path)
+    let nh = info.nar_hash.to_str(.Nix32, true)
+    let refs_str = refs_buf.into_str_lossy()
+    "1;${sp};${nh};${info.nar_size};${refs_str}"
+}
+
+/// Signs `info` using `key_name` + Ed25519 `sk` and appends the signature.
+pub fn ValidPathInfo.sign(
+    mut info: ValidPathInfo,
+    store: nix_store.store_dir_config.StoreDirConfig,
+    key_name: str,
+    sk: nix_util.crypto.SecretKey,
+) fails { PathInfoError } {
+    let fp = info.fingerprint(store)?
+    let fb = std.bytes.of_str(fp)
+    let sig = sk.sign_detached(fb.view_of())
+    info.sigs.push(NamedSignature { key_name: key_name.clone(), sig: sig })
+}
+
+/// Converts `info.ca` + `info.references` to `ContentAddressWithReferences`
+/// (ports `ValidPathInfo::contentAddressWithReferences`).
+pub fn ValidPathInfo.ca_with_refs(
+    info: ValidPathInfo,
+) -> Option<nix_store.content_address.ContentAddressWithReferences> {
+    let .Some(ca) = info.ca else {
+        return .None
+    }
+    match ca.method {
+        .Text => {
+            .Some(.Text {
+                hash: ca.hash.clone(),
+                references: info.references.clone(),
+            })
+        }
+        _ => {
+            let others = Vec.new<nix_store.store_path.StorePath>()
+            let self_ref = false
+            for i in 0..info.references.len() {
+                if info.references[i] == info.path {
+                    self_ref = true
+                } else {
+                    others.push(info.references[i].clone())
+                }
+            }
+            .Some(.FixedOutput {
+                method: ca.method.ingestion_method(),
+                hash: ca.hash.clone(),
+                references: nix_store.content_address.StoreReferences {
+                    others: others,
+                    self_ref: self_ref,
+                },
+            })
+        }
+    }
+}
+
+/// Checks whether `info.path` matches the path derived from `info.ca`
+/// (ports `ValidPathInfo::isContentAddressed`).
+pub fn ValidPathInfo.is_content_addressed(
+    info: ValidPathInfo,
+    store: nix_store.store_dir_config.StoreDirConfig,
+) -> bool fails { PathInfoError } {
+    let .Some(full_ca) = info.ca_with_refs() else {
+        return false
+    }
+    let derived = store.make_fixed_output_path_from_ca(info.path.name(), full_ca) catch {
+        err => { fail .StoreDir { err: err } }
+    }
+    derived == info.path
+}
+
+/// Counts valid Ed25519 signatures matching `trusted_keys` (ports `checkSignatures`).
+/// Returns `u64.MAX` if `info` is validly content-addressed (matching upstream `maxSigs`).
+pub fn ValidPathInfo.check_signatures(
+    info: ValidPathInfo,
+    store: nix_store.store_dir_config.StoreDirConfig,
+    trusted_keys: Map<str, nix_util.crypto.PublicKey>,
+) -> u64 fails { PathInfoError } {
+    if info.is_content_addressed(store)? {
+        return u64.MAX
+    }
+    let fp = info.fingerprint(store)?
+    let fb = std.bytes.of_str(fp)
+    let good: u64 = 0u64
+    for i in 0..info.sigs.len() {
+        let ns = info.sigs[i]
+        if trusted_keys.get_cloned(ns.key_name) is .Some(pk) {
+            let ok = pk.verify_detached(fb.view_of(), ns.sig) catch {
+                err => { fail .Crypto { err: err } }
+            }
+            if ok {
+                good += 1u64
+            }
+        }
+    }
+    good
+}

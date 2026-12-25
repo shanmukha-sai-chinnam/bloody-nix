@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | Split into 6.1–6.6 (zero-FFI `nix_util` done · `nix_util_os` + `nix_store`) | In progress (212 / 212 tests) |
+| Phase 6 | Split into 6.1–6.6 (zero-FFI `nix_util` done · `nix_util_os` + `nix_store`) | In progress (213 / 213 tests) |
 
 ## Easy — Pure Logic (18 / 18 files · 3,136 C++ lines)
 
@@ -143,6 +143,7 @@ Remaining in 6.2 (deferred POSIX/`nix-util-os`):
 | `path.cc` + `path.hh` | `nix-store/store_path.blood` | 121 + 167 | `store_path_tests.blood` (`check_name`, `parse`, `from_hash`, `.drv`, boundary lengths) |
 | `content-address.cc` | `nix-store/content_address.blood` | 350 | `content_address_tests.blood` (`parse`/`render`/`opt`, `StoreReferences`, `SelfRefInText`) |
 | `store-dir-config.cc` | `nix-store/store_dir_config.blood` | 190 | `store_dir_config_tests.blood` (exact match `/nix/store/q790zdjk75hm2cn42nh77pqw4gbv1b88-hello.txt` vs `nix 2.35.6`) |
+| `path-info.cc` | `nix-store/path_info.blood` | 347 | `path_info_tests.blood` (`fingerprint`, Ed25519 `sign`/`check_signatures`, CA bypass) |
 
 ### 6.5 — `libexpr`
 - Lexer/parser, AST, value representation, core evaluator

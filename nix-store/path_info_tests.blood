@@ -1,0 +1,67 @@
+namespace nix_store.path_info
+
+// Tests for `nix_store.path_info`.
+
+test "ValidPathInfo fingerprint, Ed25519 sign/verify, and content-addressed bypass" {
+    let store = nix_store.store_dir_config.default_config()
+    let sp = nix_store.store_path.parse("00000000000000000000000000000000-pkg")?
+    let ref_b = nix_store.store_path.parse("22222222222222222222222222222222-depb")?
+    let ref_a = nix_store.store_path.parse("11111111111111111111111111111111-depa")?
+    let nh = nix_util.hash.hash_str(.SHA256, "nar-bytes")
+
+    let info = ValidPathInfo {
+        path: sp,
+        deriver: .None,
+        nar_hash: nh.clone(),
+        references: [ref_b, ref_a],
+        registration_time: 0u64,
+        nar_size: 42u64,
+        ultimate: false,
+        sigs: [],
+        ca: .None,
+    }
+
+    let fp = info.fingerprint(store)?
+    let expected_nh = nh.to_str(.Nix32, true)
+    assert fp == "1;/nix/store/00000000000000000000000000000000-pkg;${expected_nh};42;/nix/store/11111111111111111111111111111111-depa,/nix/store/22222222222222222222222222222222-depb"
+
+    // Deterministic RFC 8032 Ed25519 seed.
+    let seed: [u8; 32] = [
+        0x9du8, 0x61u8, 0xb1u8, 0x9du8, 0xefu8, 0xfdu8, 0x5au8, 0x60u8,
+        0xbau8, 0x84u8, 0x4au8, 0xf4u8, 0x92u8, 0xecu8, 0x2cu8, 0xc4u8,
+        0x44u8, 0x49u8, 0xc5u8, 0x69u8, 0x7bu8, 0x32u8, 0x69u8, 0x19u8,
+        0x70u8, 0x3bu8, 0xacu8, 0x03u8, 0x1cu8, 0xaeu8, 0x7fu8, 0x60u8,
+    ]
+    let sk = nix_util.crypto.secret_key_from_seed(seed)
+    let pk = sk.public_key()
+
+    info.sign(store, "cache.example.org-1", sk)?
+    assert info.sigs.len() == 1u64
+    let sig_str = info.sigs[0].format()
+    let parsed_sig = parse_named_signature(sig_str)?
+    assert parsed_sig == info.sigs[0]
+
+    let trusted = Map.new<str, nix_util.crypto.PublicKey>()
+    let _ = trusted.insert("cache.example.org-1", pk)
+    assert info.check_signatures(store, trusted)? == 1u64
+
+    let untrusted = Map.new<str, nix_util.crypto.PublicKey>()
+    assert info.check_signatures(store, untrusted)? == 0u64
+
+    // Valid content-addressed path bypasses signature checks (matches maxSigs).
+    let hello_h = nix_util.hash.hash_str(.SHA256, "hello")
+    let ca_sp = nix_store.store_path.parse("q790zdjk75hm2cn42nh77pqw4gbv1b88-hello.txt")?
+    let ca_info = ValidPathInfo {
+        path: ca_sp,
+        deriver: .None,
+        nar_hash: hello_h.clone(),
+        references: [],
+        registration_time: 0u64,
+        nar_size: 5u64,
+        ultimate: false,
+        sigs: [],
+        ca: .Some(nix_store.content_address.ContentAddress { method: .Text, hash: hello_h }),
+    }
+    assert ca_info.is_content_addressed(store)?
+    assert ca_info.check_signatures(store, untrusted)? == u64.MAX
+}
