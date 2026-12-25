@@ -1,0 +1,44 @@
+namespace nix_store.local_gc
+
+// Tests for `nix_store.local_gc`.
+
+test "is_digits and extract_map_path parse Linux /proc entries accurately" {
+    assert is_digits("0")
+    assert is_digits("12345")
+    assert !is_digits("")
+    assert !is_digits("12a")
+    assert !is_digits("-1")
+
+    let map_line = "55f4c000-55f4e000 r-xp 00000000 08:10 123456   /nix/store/00000000000000000000000000000000-hello/bin/hello"
+    assert extract_map_path(map_line) == .Some("/nix/store/00000000000000000000000000000000-hello/bin/hello")
+
+    let anon = "7ffd0000-7ffd2000 rw-p 00000000 00:00 0   [stack]"
+    assert extract_map_path(anon).is_none()
+
+    let short_line = "55f4c000-55f4e000 r-xp 00000000 08:10 0"
+    assert extract_map_path(short_line).is_none()
+}
+
+test "scan_store_paths finds unique valid store paths inside NUL-delimited bytes" {
+    let cfg = nix_store.store_dir_config.default_config()
+    let raw = "PATH=/nix/store/00000000000000000000000000000000-alpha/bin:/nix/store/11111111111111111111111111111111-beta\u{0}DUP=/nix/store/00000000000000000000000000000000-alpha\u{0}BAD=/nix/store/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee-bad\u{0}END=/nix/store/22222222222222222222222222222222-gamma"
+    let bytes = std.bytes.of_str(raw)
+    let found = scan_store_paths(cfg, bytes.view_of())
+    assert found.len() == 3u64
+    assert cfg.print_store_path(found[0]) == "/nix/store/00000000000000000000000000000000-alpha"
+    assert cfg.print_store_path(found[1]) == "/nix/store/11111111111111111111111111111111-beta"
+    assert cfg.print_store_path(found[2]) == "/nix/store/22222222222222222222222222222222-gamma"
+}
+
+test "find_runtime_roots scans /proc safely without failing" {
+    provide { std.sys.SystemFs } {
+        let cfg = nix_store.store_dir_config.default_config()
+        let roots = find_runtime_roots(cfg)
+        // On NixOS, live processes reference /nix/store paths; on non-NixOS hosts
+        // scanning still completes cleanly with zero entries.
+        let has_store = nix_util.file_system.path_exists("/nix/store")?
+        if has_store {
+            assert roots.len() > 0u64
+        }
+    }
+}

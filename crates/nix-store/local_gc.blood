@@ -1,0 +1,280 @@
+namespace nix_store.local_gc
+
+// Zero-FFI port of `src/libstore/local-gc.cc` (`152` lines).
+//
+// Scans Linux `/proc/<pid>/{exe,cwd,fd/*,maps,environ}` and
+// `/proc/sys/kernel/{modprobe,fbsplash,poweroff_cmd}` for live `/nix/store`
+// runtime GC roots without requiring `boost::regex` or C FFI.
+//
+// Deferred: macOS (`findPlatformRuntimeRoots`) and non-Linux `lsof` fallback.
+
+/// Returns `true` when `s` is non-empty and consists solely of ASCII digits.
+pub fn is_digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    let bytes = std.bytes.of_str(s)
+    let bv = bytes.view_of()
+    for i in 0..bv.len() {
+        if bv[i] < '0' || bv[i] > '9' {
+            return false
+        }
+    }
+    true
+}
+
+priv fn is_store_name_byte(b: u8) -> bool {
+    (b >= '0' && b <= '9')
+        || (b >= 'a' && b <= 'z')
+        || (b >= 'A' && b <= 'Z')
+        || b == '+'
+        || b == '-'
+        || b == '.'
+        || b == '_'
+        || b == '?'
+        || b == '='
+}
+
+priv fn is_nix32_byte(b: u8) -> bool {
+    nix_util.base_nix32.lookup_reverse(b).is_some()
+}
+
+/// Extracts the mapped file path (6th whitespace-separated field starting with `/`)
+/// from a Linux `/proc/<pid>/maps` line.
+pub fn extract_map_path(line: str) -> Option<str> {
+    let bytes = std.bytes.of_str(line)
+    let bv = bytes.view_of()
+    let i: u64 = 0u64
+    let field: u64 = 0u64
+    while i < bv.len() {
+        while i < bv.len() && (bv[i] == ' ' || bv[i] == '\t') {
+            i += 1u64
+        }
+        if i >= bv.len() { break }
+        let start = i
+        while i < bv.len() && bv[i] != ' ' && bv[i] != '\t' && bv[i] != '\r' {
+            i += 1u64
+        }
+        field += 1u64
+        if field == 6u64 {
+            let end = bv.len()
+            while end > start && (bv[end - 1u64] == ' ' || bv[end - 1u64] == '\t' || bv[end - 1u64] == '\r') {
+                end -= 1u64
+            }
+            if bv[start] == '/' {
+                return .Some(line[start..end].clone())
+            }
+            return .None
+        }
+    }
+    .None
+}
+
+/// Linear `O(N)` scanner finding all valid `<store_dir>/<32 nix32>-<name>` store
+/// paths inside arbitrary bytes (such as NUL-separated `/proc/<pid>/environ`).
+pub fn scan_store_paths(
+    cfg: nix_store.store_dir_config.StoreDirConfig,
+    buf: [u8],
+) -> Vec<nix_store.store_path.StorePath> {
+    let prefix = if cfg.store_dir == "/" { "/" } else { "${cfg.store_dir}/" }
+    let p_bytes = std.bytes.of_str(prefix)
+    let pb = p_bytes.view_of()
+    let plen = pb.len()
+    let seen = std.BTreeMap.new<str, bool>()
+    let out = Vec.new<nix_store.store_path.StorePath>()
+    if plen == 0u64 || buf.len() < plen + 34u64 {
+        return out
+    }
+    let i: u64 = 0u64
+    let limit = buf.len() - plen - 33u64
+    while i <= limit {
+        let matched = for k in 0..plen {
+            if buf[i + k] != pb[k] {
+                break false
+            }
+        } else {
+            true
+        }
+        if !matched {
+            i += 1u64
+            continue
+        }
+        let h_start = i + plen
+        let h_ok = for j in 0u64..32u64 {
+            if !is_nix32_byte(buf[h_start + j]) {
+                break false
+            }
+        } else {
+            true
+        }
+        if !h_ok || buf[h_start + 32u64] != '-' {
+            i += 1u64
+            continue
+        }
+        let n_start = h_start + 33u64
+        let n_end = n_start
+        while n_end < buf.len() && is_store_name_byte(buf[n_end]) {
+            n_end += 1u64
+        }
+        if n_end > n_start {
+            let base_opt: Option<str> = try {
+                .Some(std.text.from_utf8_slice(buf[h_start..n_end])?)
+            } catch {
+                std.Malformed { .. } => .None
+            }
+            if base_opt is .Some(base) {
+                if !seen.contains(base) {
+                    let parsed: Option<nix_store.store_path.StorePath> = try {
+                        .Some(nix_store.store_path.parse(base)?)
+                    } catch {
+                        nix_store.store_path.StorePathError.BadName { .. } => .None
+                        nix_store.store_path.StorePathError.BadPath { .. } => .None
+                        nix_store.store_path.StorePathError.NotDerivation { .. } => .None
+                    }
+                    if parsed is .Some(sp) {
+                        let _ = seen.insert(base.clone(), true)
+                        out.push(sp)
+                    }
+                }
+            }
+        }
+        i = n_end
+    }
+    out
+}
+
+priv fn record_root(
+    cfg: nix_store.store_dir_config.StoreDirConfig,
+    mut roots: std.BTreeMap<str, Vec<str>>,
+    target: str,
+    source: str,
+) {
+    let prefix = if cfg.store_dir == "/" { "/" } else { "${cfg.store_dir}/" }
+    if !target.starts_with(prefix) {
+        return ()
+    }
+    let rest = target[prefix.len()..target.len()].clone()
+    let rb = std.bytes.of_str(rest)
+    let rv = rb.view_of()
+    let slash = rv.len()
+    for i in 0..rv.len() {
+        if rv[i] == '/' {
+            slash = i
+            break
+        }
+    }
+    let base = rest[0..slash].clone()
+    let valid: Option<nix_store.store_path.StorePath> = try {
+        .Some(nix_store.store_path.parse(base)?)
+    } catch {
+        nix_store.store_path.StorePathError.BadName { .. } => .None
+        nix_store.store_path.StorePathError.BadPath { .. } => .None
+        nix_store.store_path.StorePathError.NotDerivation { .. } => .None
+    }
+    if valid is .Some(sp) {
+        let key = cfg.print_store_path(sp)
+        let srcs = match roots.get_cloned(key) {
+            .Some(existing) => existing
+            .None => Vec.new<str>()
+        }
+        srcs.push(source.clone())
+        let _ = roots.insert(key, srcs)
+    }
+}
+
+priv fn try_read_link_root(
+    cfg: nix_store.store_dir_config.StoreDirConfig,
+    mut roots: std.BTreeMap<str, Vec<str>>,
+    link_path: str,
+) needs { std.sys.Fs } {
+    let target_opt: Option<str> = try {
+        .Some(std.sys.Fs.read_link(link_path)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    if target_opt is .Some(target) {
+        if target.starts_with("/") {
+            record_root(cfg, mut roots, target, link_path)
+        }
+    }
+}
+
+priv fn try_read_file_roots(
+    cfg: nix_store.store_dir_config.StoreDirConfig,
+    mut roots: std.BTreeMap<str, Vec<str>>,
+    path: str,
+) needs { std.sys.Fs } {
+    let bytes_opt: Option<Vec<u8>> = try {
+        .Some(std.sys.Fs.read(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    if bytes_opt is .Some(bytes) {
+        let found = scan_store_paths(cfg, bytes.view_of())
+        for i in 0..found.len() {
+            record_root(cfg, mut roots, cfg.print_store_path(found[i]), path)
+        }
+    }
+}
+
+/// Discovers live runtime GC roots under `/proc` (ports `findRuntimeRootsUnchecked`
+/// for Linux). Returns a map from printed store path to the `/proc/...` sources
+/// referencing it. Missing/unreadable per-PID entries are skipped safely.
+pub fn find_runtime_roots(
+    cfg: nix_store.store_dir_config.StoreDirConfig,
+) -> std.BTreeMap<str, Vec<str>> needs { std.sys.Fs } {
+    let roots = std.BTreeMap.new<str, Vec<str>>()
+    let proc_entries = try {
+        std.sys.Fs.list("/proc")?
+    } catch {
+        std.sys.IoError { .. } => Vec.new<std.sys.DirEntry>()
+    }
+    for i in 0..proc_entries.len() {
+        let pid = proc_entries[i].name
+        if !is_digits(pid) {
+            continue
+        }
+        try_read_link_root(cfg, mut roots, "/proc/${pid}/exe")
+        try_read_link_root(cfg, mut roots, "/proc/${pid}/cwd")
+
+        let fd_dir = "/proc/${pid}/fd"
+        let fds = try {
+            std.sys.Fs.list(fd_dir)?
+        } catch {
+            std.sys.IoError { .. } => Vec.new<std.sys.DirEntry>()
+        }
+        for j in 0..fds.len() {
+            let fname = fds[j].name
+            if !fname.starts_with(".") {
+                try_read_link_root(cfg, mut roots, "${fd_dir}/${fname}")
+            }
+        }
+
+        let maps_path = "/proc/${pid}/maps"
+        let maps_opt: Option<Vec<u8>> = try {
+            .Some(std.sys.Fs.read(maps_path)?)
+        } catch {
+            std.sys.IoError { .. } => .None
+        }
+        if maps_opt is .Some(mbytes) {
+            let mtext_opt: Option<str> = try {
+                .Some(std.text.from_utf8_slice(mbytes.view_of())?)
+            } catch {
+                std.Malformed { .. } => .None
+            }
+            if mtext_opt is .Some(mtext) {
+                let lines = nix_util.strings.tokenize(mtext, "\n")
+                for k in 0..lines.len() {
+                    if extract_map_path(lines[k]) is .Some(p) {
+                        record_root(cfg, mut roots, p, maps_path)
+                    }
+                }
+            }
+        }
+
+        try_read_file_roots(cfg, mut roots, "/proc/${pid}/environ")
+    }
+
+    try_read_file_roots(cfg, mut roots, "/proc/sys/kernel/modprobe")
+    try_read_file_roots(cfg, mut roots, "/proc/sys/kernel/fbsplash")
+    try_read_file_roots(cfg, mut roots, "/proc/sys/kernel/poweroff_cmd")
+    roots
+}
