@@ -5,7 +5,7 @@ Full multi-layer testing strategy covering unit invariants, language evals, CLI 
 | Layer | Location | Runner | Current Coverage |
 |---|---|---|---|
 | Unit & invariant tests | `crates/*/*_tests.blood` | `blood test --release` | 277 / 277 across all 4 library crates (incl. `misc_unit_tests`, `invariants_tests`, `i64::MIN / -1`, shadowing, `derivation`) |
-| Golden snapshots | `tests/eval/*.{nix,out,json}`, `tests/store/*.{drv,expected-path}` | `scripts/test_suite.sh` | 12 multi-feature `.nix` programs (precedence, scoping, escapes, assoc, `rec`, `//`, `++`, `or`, `?`, `inherit`, `with`, dedent, `${...}`, lambdas/closures, `builtins.*`, `derivation`) |
+| Golden snapshots | `tests/eval/*.{nix,out,json}`, `tests/store/*.{drv,expected-path}` | `scripts/test_suite.sh` | 13 multi-feature `.nix` programs (precedence, scoping, escapes, assoc, `rec`, `//`, `++`, `or`, `?`, `inherit`, `with`, dedent, `${...}`, lambdas/closures, `44` builtins, `derivation`, `toFile`) |
 | Negative / exact-span tests | `tests/parse/err_*.{nix,err}`, `tests/eval/err_*.{nix,err}` | `scripts/test_suite.sh` | 18 error fixtures (lex spans incl. `4:3`, `2:1`, `2:7`, `1:1`; overflow, div0, type errors, syntax errors) |
 | End-to-end CLI integration | `tests/integration/run.sh` | `scripts/test_suite.sh` | 83 checks (`bloody-nix-hash` 5 algos × 6 chunk sizes + binary + complex NAR tree + `convert` matrix + adversarial flags; `bloody-nix-eval` flag order, depth limit, adversarial args) |
 | Differential grammar fuzzer | `scripts/diff_fuzz.py` | `scripts/test_suite.sh` | 80 seeded random valid Nix exprs verified byte-for-byte vs `nix eval` & `nix eval --json` |

@@ -43,7 +43,7 @@ Listed from lowest to highest precedence (matching `parser.y`):
 
 - **Values (`value.blood`):** `Null`, `Bool`, `Int` (`i64`), `Float`, `Str`, `Path`, `List`, `Attrs`, `Lambda`, `PrimOp`.
 - **Serialization:** canonical `nix eval` printing (`value.blood`, escapes `${` as `\${`), JSON (`json_value.blood`), and XML (`value_to_xml.blood`, verified byte-for-byte vs `builtins.toXML`).
-- **Builtins (`34` curried primops):** `typeOf`, `isNull`/`isBool`/`isInt`/`isFloat`/`isString`/`isPath`/`isList`/`isAttrs`/`isFunction`, `length`, `head`, `tail`, `elem`, `elemAt`, `concatLists`, `concatMap`, `genList`, `foldl'`, `attrNames`, `hasAttr`, `getAttr`, `listToAttrs`, `toJSON`, `fromJSON`, `toXML`, `toString`, `stringLength`, `compareVersions`, `parseDrvName`, `hashString`, `derivation`, `throw`, `abort`.
+- **Builtins (`44` curried primops + global aliases):** `typeOf`, `isNull`/`isBool`/`isInt`/`isFloat`/`isString`/`isPath`/`isList`/`isAttrs`/`isFunction`, `length`, `head`, `tail`, `elem`, `elemAt`, `concatLists`, `concatMap`, `genList`, `foldl'`, `map`, `filter`, `all`, `any`, `concatStringsSep`, `substring`, `baseNameOf`, `dirOf`, `removeAttrs`, `attrNames`, `hasAttr`, `getAttr`, `listToAttrs`, `toJSON`, `fromJSON`, `toXML`, `toString`, `stringLength`, `compareVersions`, `parseDrvName`, `hashString`, `toFile`, `derivation`, `throw`, `abort`.
 - **`lib/*.nix`:** `lib/trivial.nix`, `lib/lists.nix`, and `lib/attrsets.nix` all evaluate natively via `bloody-nix-eval --file`.
 
 ## 4. Remaining / Deferred
