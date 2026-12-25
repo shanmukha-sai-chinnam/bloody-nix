@@ -29,3 +29,11 @@ test "to_xml handles path, float, and rejects excessive nesting" {
     }
     assert too_deep
 }
+
+test "to_xml serializes varpat and attrspat lambdas identically to nix 2.35.6" {
+    let f_var = nix_expr.eval_core.eval_str("x: x + 1")?
+    assert to_xml(f_var)? == "<?xml version='1.0' encoding='utf-8'?>\n<expr>\n  <function>\n    <varpat name=\"x\" />\n  </function>\n</expr>\n"
+
+    let f_attr = nix_expr.eval_core.eval_str("{ b ? 1, a, ... }: a + b")?
+    assert to_xml(f_attr)? == "<?xml version='1.0' encoding='utf-8'?>\n<expr>\n  <function>\n    <attrspat ellipsis=\"1\">\n      <attr name=\"a\" />\n      <attr name=\"b\" />\n    </attrspat>\n  </function>\n</expr>\n"
+}

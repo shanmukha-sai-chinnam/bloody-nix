@@ -55,6 +55,18 @@ priv struct Parser {
     pub with_env: Vec<(str, nix_expr.value.Value)>
 }
 
+priv fn Parser.peek_at(p: Parser, offset: u64) -> nix_expr.lexer.TokenKind {
+    if offset > p.tokens.len() - p.pos {
+        return .Eof
+    }
+    let idx = p.pos + offset
+    if idx >= p.tokens.len() {
+        .Eof
+    } else {
+        p.tokens[idx].kind.clone()
+    }
+}
+
 priv fn Parser.peek_span(p: Parser) -> nix_expr.lexer.Span {
     if p.pos >= p.tokens.len() {
         nix_expr.lexer.Span { start: 0u64, len: 0u64, line: 1u64, col: 1u64 }
@@ -383,9 +395,269 @@ priv fn leave(mut p: Parser) {
     }
 }
 
+priv fn tag_lambda_self(v: nix_expr.value.Value, name: str) -> nix_expr.value.Value {
+    match v {
+        .Lambda { param, body_src, captured_env, captured_with, .. } => {
+            nix_expr.value.Value.Lambda {
+                param: param.clone(),
+                body_src: body_src.clone(),
+                captured_env: captured_env.clone(),
+                captured_with: captured_with.clone(),
+                self_name: .Some(name.clone()),
+            }
+        }
+        other => other.clone()
+    }
+}
+
+priv fn looks_like_attrset_lambda(p: Parser) -> bool {
+    let start: u64 = 0u64
+    // Optional `args @` prefix.
+    if p.peek_at(0u64) is .Id { .. } && p.peek_at(1u64) == .At && p.peek_at(2u64) == .LBrace {
+        start = 2u64
+    } else if p.peek_at(0u64) != .LBrace {
+        return false
+    }
+    let depth: u64 = 0u64
+    let i = start
+    while true {
+        let k = p.peek_at(i)
+        if k == .Eof { return false }
+        if k == .LBrace { depth += 1u64 }
+        else if k == .RBrace {
+            if depth == 0u64 { return false }
+            depth -= 1u64
+            if depth == 0u64 {
+                let next = p.peek_at(i + 1u64)
+                if next == .Colon {
+                    return true
+                }
+                if next == .At && p.peek_at(i + 2u64) is .Id { .. } && p.peek_at(i + 3u64) == .Colon {
+                    return true
+                }
+                return false
+            }
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn capture_body_src(mut p: Parser) -> str fails { EvalError } {
+    if p.pos >= p.tokens.len() || p.peek() == .Eof {
+        fail .Parse { message: "expected lambda body" }
+    }
+    let start_idx = p.pos
+    let start_byte = p.tokens[start_idx].span.start
+    skip_expr(mut p)
+    if p.pos <= start_idx {
+        fail .Parse { message: "expected lambda body" }
+    }
+    let last_sp = p.tokens[p.pos - 1u64].span
+    let end_byte = last_sp.start + last_sp.len
+    if start_byte > end_byte || end_byte > p.src.len() {
+        fail .Parse { message: "invalid lambda body span" }
+    }
+    p.src[start_byte..end_byte].clone()
+}
+
+priv fn capture_default_src(mut p: Parser) -> str fails { EvalError } {
+    if p.pos >= p.tokens.len() || p.peek() == .Eof {
+        fail .Parse { message: "expected default argument expression" }
+    }
+    let start_idx = p.pos
+    let start_byte = p.tokens[start_idx].span.start
+    let dp: u64 = 0u64
+    let db: u64 = 0u64
+    let dc: u64 = 0u64
+    while true {
+        let k = p.peek()
+        if k == .Eof { break }
+        if dp == 0u64 && db == 0u64 && dc == 0u64 && (k == .Comma || k == .RBrace) {
+            break
+        }
+        if k == .LParen { dp += 1u64 }
+        else if k == .RParen && dp > 0u64 { dp -= 1u64 }
+        else if k == .LBracket { db += 1u64 }
+        else if k == .RBracket && db > 0u64 { db -= 1u64 }
+        else if k == .LBrace { dc += 1u64 }
+        else if k == .RBrace && dc > 0u64 { dc -= 1u64 }
+        let _ = p.bump()
+    }
+    if p.pos <= start_idx {
+        fail .Parse { message: "expected default argument expression" }
+    }
+    let last_sp = p.tokens[p.pos - 1u64].span
+    let end_byte = last_sp.start + last_sp.len
+    if start_byte > end_byte || end_byte > p.src.len() {
+        fail .Parse { message: "invalid default argument span" }
+    }
+    p.src[start_byte..end_byte].clone()
+}
+
+priv fn parse_attrset_lambda_param(mut p: Parser) -> nix_expr.value.LambdaParam fails { EvalError } {
+    let at_name: Option<str> = .None
+    if p.peek() is .Id { name } && p.peek_at(1u64) == .At {
+        let _ = p.bump()
+        let _ = p.bump()
+        at_name = .Some(name)
+    }
+    p.expect(.LBrace, "'{'")?
+    let formals = Vec.new<(str, Option<str>)>()
+    let ellipsis = false
+    while p.peek() != .RBrace {
+        if p.peek() == .Ellipsis {
+            let _ = p.bump()
+            ellipsis = true
+            if p.peek() == .Comma {
+                let _ = p.bump()
+            }
+            break
+        }
+        let fname = match p.bump() {
+            .Id { name } => name
+            _ => { fail .Parse { message: "expected formal parameter name" } }
+        }
+        let def_opt: Option<str> = if p.peek() == .Question {
+            let _ = p.bump()
+            .Some(capture_default_src(mut p)?)
+        } else {
+            .None
+        }
+        formals.push((fname, def_opt))
+        if p.peek() == .Comma {
+            let _ = p.bump()
+        } else if p.peek() != .RBrace {
+            fail .Parse { message: "expected ',' or '}' in formal arguments" }
+        }
+    }
+    p.expect(.RBrace, "'}'")?
+    if p.peek() == .At {
+        let _ = p.bump()
+        match p.bump() {
+            .Id { name } => {
+                if at_name.is_some() {
+                    fail .Parse { message: "duplicate '@' pattern binding" }
+                }
+                at_name = .Some(name)
+            }
+            _ => { fail .Parse { message: "expected identifier after '@'" } }
+        }
+    }
+    p.expect(.Colon, "':'")?
+    .AttrSet { formals: formals, ellipsis: ellipsis, at_name: at_name }
+}
+
+priv fn apply_lambda(
+    fn_val: nix_expr.value.Value,
+    arg_val: nix_expr.value.Value,
+    depth: u64,
+) -> nix_expr.value.Value fails { EvalError } {
+    if depth >= MAX_DEPTH {
+        fail .DepthExceeded
+    }
+    let .Lambda { param, body_src, captured_env, captured_with, self_name } = fn_val else {
+        fail .TypeError { expected: "function", got: fn_val.type_name() }
+    }
+    let call_env = captured_env.clone()
+    if self_name is .Some(sn) {
+        call_env.push((sn.clone(), fn_val.clone()))
+    }
+    match param {
+        .Ident { name } => {
+            call_env.push((name.clone(), arg_val.clone()))
+        }
+        .AttrSet { formals, ellipsis, at_name } => {
+            let .Attrs { entries } = arg_val else {
+                fail .TypeError { expected: "set", got: arg_val.type_name() }
+            }
+            if at_name is .Some(an) {
+                call_env.push((an.clone(), arg_val.clone()))
+            }
+            // Reject unexpected arguments unless `...` ellipsis is present.
+            if !ellipsis {
+                for ei in 0..entries.len() {
+                    let k = entries[ei].0
+                    let known = for fi in 0..formals.len() {
+                        if formals[fi].0 == k {
+                            break true
+                        }
+                    } else {
+                        false
+                    }
+                    if !known {
+                        fail .Parse { message: "unexpected argument '${k}'" }
+                    }
+                }
+            }
+            // Bind supplied arguments first so defaults can reference sibling formals.
+            for fi in 0..formals.len() {
+                let fname = formals[fi].0
+                if arg_val.attr_get(fname) is .Some(supplied) {
+                    call_env.push((fname.clone(), supplied))
+                }
+            }
+            // Evaluate default expressions for missing formals.
+            for fi in 0..formals.len() {
+                let fname = formals[fi].0
+                if arg_val.attr_get(fname).is_none() {
+                    match formals[fi].1 {
+                        .Some(def_src) => {
+                            let dv = eval_sub_expr(def_src, call_env, captured_with, depth + 1u64)?
+                            call_env.push((fname.clone(), dv))
+                        }
+                        .None => {
+                            fail .Parse { message: "function called without required argument '${fname}'" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    eval_sub_expr(body_src, call_env, captured_with, depth + 1u64)?
+}
+
+priv fn can_start_atom(k: nix_expr.lexer.TokenKind) -> bool {
+    match k {
+        .IntLit { .. } => true
+        .FloatLit { .. } => true
+        .StrLit { .. } => true
+        .IndStrLit { .. } => true
+        .PathLit { .. } => true
+        .Id { .. } => true
+        .LParen => true
+        .LBracket => true
+        .LBrace => true
+        .Rec => true
+        _ => false
+    }
+}
+
 priv fn parse_expr(mut p: Parser, env: Vec<(str, nix_expr.value.Value)>) -> nix_expr.value.Value fails { EvalError } {
     enter(mut p)?
-    let res = match p.peek() {
+    let res = if p.peek() is .Id { name } && p.peek_at(1u64) == .Colon {
+        let _ = p.bump()
+        let _ = p.bump()
+        let body_src = capture_body_src(mut p)?
+        nix_expr.value.Value.Lambda {
+            param: .Ident { name: name },
+            body_src: body_src,
+            captured_env: env.clone(),
+            captured_with: p.with_env.clone(),
+            self_name: .None,
+        }
+    } else if looks_like_attrset_lambda(p) {
+        let param = parse_attrset_lambda_param(mut p)?
+        let body_src = capture_body_src(mut p)?
+        nix_expr.value.Value.Lambda {
+            param: param,
+            body_src: body_src,
+            captured_env: env.clone(),
+            captured_with: p.with_env.clone(),
+            self_name: .None,
+        }
+    } else {
+        match p.peek() {
         .If => {
             let _ = p.bump()
             let cond = expect_bool(parse_expr(mut p, env)?)?
@@ -440,7 +712,7 @@ priv fn parse_expr(mut p: Parser, env: Vec<(str, nix_expr.value.Value)>) -> nix_
                 }
                 let name = parse_attr_name(mut p)?
                 p.expect(.Assign, "'='")?
-                let val = parse_expr(mut p, local_env)?
+                let val = tag_lambda_self(parse_expr(mut p, local_env)?, name)
                 p.expect(.Semicolon, "';'")?
                 local_env.push((name, val))
             }
@@ -448,6 +720,7 @@ priv fn parse_expr(mut p: Parser, env: Vec<(str, nix_expr.value.Value)>) -> nix_
             parse_expr(mut p, local_env)?
         }
         _ => parse_impl(mut p, env)?
+    }
     }
     leave(mut p)
     res
@@ -726,7 +999,7 @@ priv fn parse_neg(mut p: Parser, env: Vec<(str, nix_expr.value.Value)>) -> nix_e
 }
 
 priv fn parse_has_attr(mut p: Parser, env: Vec<(str, nix_expr.value.Value)>) -> nix_expr.value.Value fails { EvalError } {
-    let lhs = parse_select(mut p, env)?
+    let lhs = parse_app(mut p, env)?
     if p.peek() == .Question {
         let _ = p.bump()
         let name = parse_attr_name(mut p)?
@@ -747,6 +1020,15 @@ priv fn parse_has_attr(mut p: Parser, env: Vec<(str, nix_expr.value.Value)>) -> 
             }
         }
         return .Bool { value: ok }
+    }
+    lhs
+}
+
+priv fn parse_app(mut p: Parser, env: Vec<(str, nix_expr.value.Value)>) -> nix_expr.value.Value fails { EvalError } {
+    let lhs = parse_select(mut p, env)?
+    while can_start_atom(p.peek()) {
+        let arg = parse_select(mut p, env)?
+        lhs = apply_lambda(lhs, arg, p.depth)?
     }
     lhs
 }
@@ -847,7 +1129,7 @@ priv fn parse_atom(mut p: Parser, env: Vec<(str, nix_expr.value.Value)>) -> nix_
                 }
                 let k = parse_attr_name(mut p)?
                 p.expect(.Assign, "'='")?
-                let v = parse_expr(mut p, local_env)?
+                let v = tag_lambda_self(parse_expr(mut p, local_env)?, k)
                 p.expect(.Semicolon, "';'")?
                 local_env.push((k.clone(), v.clone()))
                 entries.push((k, v))

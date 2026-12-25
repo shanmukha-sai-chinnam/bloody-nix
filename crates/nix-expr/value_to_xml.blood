@@ -68,6 +68,49 @@ priv fn write_value(
                 err => { fail .Xml { err: err } }
             }
         }
+        .Lambda { param, .. } => {
+            let empty = Vec.new<nix_util.xml_writer.XmlAttr>()
+            doc.open_element("function", empty.view_of()) catch {
+                err => { fail .Xml { err: err } }
+            }
+            match param {
+                .Ident { name } => {
+                    let a = single_attr("name", name)
+                    doc.write_empty_element("varpat", a.view_of()) catch {
+                        err => { fail .Xml { err: err } }
+                    }
+                }
+                .AttrSet { formals, ellipsis, at_name } => {
+                    let pat_attrs = Vec.new<nix_util.xml_writer.XmlAttr>()
+                    if ellipsis {
+                        pat_attrs.push(nix_util.xml_writer.XmlAttr { key: "ellipsis", value: "1" })
+                    }
+                    if at_name is .Some(n) {
+                        pat_attrs.push(nix_util.xml_writer.XmlAttr { key: "name", value: n.clone() })
+                    }
+                    doc.open_element("attrspat", pat_attrs.view_of()) catch {
+                        err => { fail .Xml { err: err } }
+                    }
+                    let sorted = std.BTreeMap.new<str, bool>()
+                    for i in 0..formals.len() {
+                        let _ = sorted.insert(formals[i].0.clone(), true)
+                    }
+                    let ordered = sorted.entries_cloned()
+                    for j in 0..ordered.len() {
+                        let a = single_attr("name", ordered[j].0.clone())
+                        doc.write_empty_element("attr", a.view_of()) catch {
+                            err => { fail .Xml { err: err } }
+                        }
+                    }
+                    doc.close_element() catch {
+                        err => { fail .Xml { err: err } }
+                    }
+                }
+            }
+            doc.close_element() catch {
+                err => { fail .Xml { err: err } }
+            }
+        }
         .List { items } => {
             let empty = Vec.new<nix_util.xml_writer.XmlAttr>()
             doc.open_element("list", empty.view_of()) catch {

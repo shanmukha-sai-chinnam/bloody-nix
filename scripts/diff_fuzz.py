@@ -35,7 +35,7 @@ def gen_bool(rng, depth):
 
 
 def gen_expr(rng, depth=2):
-    choice = rng.choice(["int", "bool", "list", "attr", "let", "if", "rec", "update", "has"])
+    choice = rng.choice(["int", "bool", "list", "attr", "let", "if", "rec", "update", "has", "lambda", "with_inh"])
     if choice == "int":
         return gen_int(rng, depth)
     if choice == "bool":
@@ -59,6 +59,14 @@ def gen_expr(rng, depth=2):
         return f"{{ a = {{ b = 1; }}; }} ? a.{k}"
     if choice == "if":
         return f"if {gen_bool(rng, 1)} then {gen_int(rng, 1)} else {gen_int(rng, 1)}"
+    if choice == "lambda":
+        a = rng.randint(1, 9)
+        b = rng.randint(1, 9)
+        return f"let f = x: y: x + y + {a}; g = {{ u, v ? u + 1, ... }}: u * v; in {{ r = f {b} {a}; q = g {{ u = {a}; extra = 0; }}; }}"
+    if choice == "with_inh":
+        a = rng.randint(1, 9)
+        b = rng.randint(1, 9)
+        return f"let s = {{ a = {a}; b = {b}; }}; in with s; {{ inherit a; sum = a + b; }}"
     v1 = rng.randint(1, 10)
     v2 = rng.randint(1, 10)
     return f"let x = {v1}; y = x + {v2}; in {{ s = x + y; ok = x <= y; }}"

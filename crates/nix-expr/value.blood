@@ -3,7 +3,18 @@ namespace nix_expr.value
 // Zero-FFI core Nix runtime value representation corresponding to
 // `src/libexpr/value.cc` and `src/libexpr/print-ambiguous.cc`.
 
-/// Runtime Nix expression value (pure strict core; thunks/closures/GC deferred to full evaluator).
+/// Formal parameter specification for a Nix lambda closure.
+@derive(Eq, Show)
+pub enum LambdaParam {
+    Ident { name: str }
+    AttrSet {
+        formals: Vec<(str, Option<str>)>
+        ellipsis: bool
+        at_name: Option<str>
+    }
+}
+
+/// Runtime Nix expression value (pure core; lazy thunks & GC deferred to Phase B.4).
 @derive(Eq, Show)
 pub enum Value {
     Null
@@ -14,6 +25,13 @@ pub enum Value {
     Path { value: str }
     List { items: Vec<Value> }
     Attrs { entries: Vec<(str, Value)> }
+    Lambda {
+        param: LambdaParam
+        body_src: str
+        captured_env: Vec<(str, Value)>
+        captured_with: Vec<(str, Value)>
+        self_name: Option<str>
+    }
 }
 
 /// Returns Nix's `builtins.typeOf` string name for `v`.
@@ -27,14 +45,17 @@ pub fn Value.type_name(v: Value) -> str {
         .Path { .. } => "path"
         .List { .. } => "list"
         .Attrs { .. } => "set"
+        .Lambda { .. } => "lambda"
     }
 }
 
-/// Looks up `key` inside an attribute set value.
+/// Looks up attribute `key` inside an attribute set value (returns `None` for non-sets).
 pub fn Value.attr_get(v: Value, key: str) -> Option<Value> {
     match v {
         .Attrs { entries } => {
-            for i in 0..entries.len() {
+            let i = entries.len()
+            while i > 0u64 {
+                i -= 1u64
                 if entries[i].0 == key {
                     return .Some(entries[i].1.clone())
                 }
@@ -55,6 +76,7 @@ pub fn Value.print(v: Value) -> str {
         .Float { raw } => raw.clone()
         .Str { value } => nix_expr.print_literal.print_literal_string(value, u64.MAX, false)
         .Path { value } => value.clone()
+        .Lambda { .. } => "«lambda»"
         .List { items } => {
             let out = std.bytes.Bytes.new()
             out.push_str("[ ")

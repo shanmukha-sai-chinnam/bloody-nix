@@ -81,7 +81,7 @@ test "eval_str rejects division by zero, failed assert, undefined var, and trail
     assert undef
 
     let trailing = try {
-        let _ = eval_str("1 2")?
+        let _ = eval_str("1 )")?
         false
     } catch {
         EvalError.TrailingTokens => true
@@ -179,4 +179,31 @@ test "eval_str supports Phase B.2: inherit, with, dedent, path literals, and int
         EvalError.TrailingTokens => false
     }
     assert bad_interp
+}
+
+test "eval_str rejects missing/unexpected lambda args and non-function calls" {
+    let cases: [str; 4] = [
+        "({ a, b }: a) { a = 1; }",
+        "({ a }: a) { a = 1; extra = 2; }",
+        "(a @ { x } @ b: x) { x = 1; }",
+        "1 2",
+    ]
+    for src in cases {
+        let rejected = try {
+            let _ = eval_str(src)?
+            false
+        } catch {
+            EvalError.Parse { .. } => true
+            EvalError.TypeError { .. } => true
+            EvalError.Lex { .. } => false
+            EvalError.UndefinedVar { .. } => false
+            EvalError.AttrMissing { .. } => false
+            EvalError.AssertionFailed => false
+            EvalError.IntOverflow => false
+            EvalError.DivisionByZero => false
+            EvalError.DepthExceeded => false
+            EvalError.TrailingTokens => false
+        }
+        assert rejected
+    }
 }
