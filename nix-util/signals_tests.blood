@@ -1,0 +1,63 @@
+namespace nix_util.signals
+
+// Tests for `nix_util.signals` (isolated via `std.sys.Signals.Test`).
+
+test "InterruptState flag, check_interrupt, scoped check, and token callbacks" {
+    let s = new_state()
+    assert !s.get_interrupted()
+    s.check_interrupt()?
+
+    let tok_int = s.register_token(.Int)
+    let tok_winch = s.register_token(.Winch)
+    let seen = Vec.new<u64>()
+    s.trigger_signal(.Winch, |t| seen.push(t.id))
+    assert seen.len() == 1 && seen[0] == tok_winch.id
+
+    let int_hits = Vec.new<u64>()
+    s.trigger_interrupt(|t| int_hits.push(t.id))
+    assert s.get_interrupted()
+    assert int_hits.len() == 1 && int_hits[0] == tok_int.id
+
+    let failed = try {
+        s.check_interrupt()?
+        false
+    } catch {
+        SignalError.Interrupted { .. } => true
+        SignalError.Cancelled { .. } => false
+        SignalError.Io { .. } => false
+    }
+    assert failed
+
+    s.set_interrupted(false)
+    let scoped_failed = try {
+        s.check_interrupt_with(|| true)?
+        false
+    } catch {
+        SignalError.Interrupted { .. } => true
+        SignalError.Cancelled { .. } => false
+        SignalError.Io { .. } => false
+    }
+    assert scoped_failed
+
+    assert s.deregister_token(tok_int)
+    assert !s.deregister_token(tok_int)
+    assert s.deregister_token(tok_winch)
+    assert s.tokens.len() == 0
+}
+
+test "std.sys.Signals.Test watcher receives injected signals and classifies them" {
+    provide { std.sys.Signals.Test } {
+        let watcher = open_watcher([std.sys.Signal.Int, std.sys.Signal.Term])?
+        let watching = std.sys.Signals.Test.is_watching(std.sys.Signal.Int)
+        let first: Result<Option<std.sys.Signal>, SignalError> = try { .Ok(try_recv_signal(watcher)?) } catch { e => .Err(e) }
+        std.sys.Signals.Test.inject(std.sys.Signal.Term)
+        let second: Result<Option<std.sys.Signal>, SignalError> = try { .Ok(try_recv_signal(watcher)?) } catch { e => .Err(e) }
+        watcher.close()?
+
+        assert watching
+        assert first == .Ok(.None)
+        assert second == .Ok(.Some(std.sys.Signal.Term))
+        assert classify_signal(std.sys.Signal.Term) == .Some(.Int)
+        assert classify_signal(std.sys.Signal.Usr1).is_none()
+    }
+}

@@ -1,0 +1,33 @@
+namespace nix_util.pos_idx
+
+// Port of `src/libutil/include/nix/util/pos-idx.hh` (`65` lines).
+
+/// Compact 32-bit index into `PosTable` (`0` represents `no_pos`).
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct PosIdx {
+    pub id: u32
+}
+
+/// Sentinel index representing no source position (ports `nix::noPos`).
+pub const NO_POS: PosIdx = PosIdx { id: 0u32 }
+
+/// Returns the sentinel empty position index (ports `nix::noPos`).
+pub fn no_pos() -> PosIdx {
+    NO_POS
+}
+
+/// Constructs a `PosIdx` from a raw 32-bit identifier.
+pub fn from_raw(id: u32) -> PosIdx {
+    PosIdx { id: id }
+}
+
+/// Returns `true` when this index refers to a valid (non-zero) position
+/// (ports `PosIdx::operator bool`).
+pub fn PosIdx.is_valid(p: PosIdx) -> bool {
+    p.id > 0u32
+}
+
+/// Returns a deterministic hash value matching `PosIdx::hash`.
+pub fn PosIdx.hash_u64(p: PosIdx) -> u64 {
+    p.id.to_u64()
+}

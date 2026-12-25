@@ -1,0 +1,114 @@
+namespace nix_util.processes
+
+// Zero-FFI port of `src/libutil/processes.cc` (`99` lines) and
+// `src/libutil/include/nix/util/processes.hh` (`249` lines) via `std.sys.Process`.
+//
+// Deferred to `nix_util_os` (Tier C, Phase 6.2):
+// - `Pid` POSIX wrapper (`killpg`, `killTimeout`, `setSeparatePG`, `setKillSignal`).
+// - `startProcess` (`fork`/`clone`), `killUser` (`uid`/`gid`), `spawnProgram` with
+//   arbitrary `FdRedirection`, `uid`/`gid`, `setSid`, `dieWithParent`, `restoreMounts`.
+
+/// Default POSIX shell path (ports `nix::shProgram`).
+pub const SH_PROGRAM: str = "/bin/sh"
+
+/// Returns the default POSIX shell path (ports `nix::shProgram`).
+pub fn sh_program() -> str {
+    SH_PROGRAM
+}
+
+/// Errors raised when spawning or running a subprocess (ports `nix::ExecError`).
+@derive(Eq, Show)
+pub enum ExecError {
+    NonZero { status: std.sys.Exit, program: str, message: str }
+    Io { program: str, err: std.sys.IoError }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn ExecError.message(err: ExecError) -> str {
+    match err {
+        .NonZero { message, .. } => message.clone()
+        .Io { program, err: io } => "executing '${program}' (${nix_util.error.io_kind_label(io.kind)}): ${io.path}"
+    }
+}
+
+/// Returns `true` when `status` indicates exit code `0` (ports `nix::statusOk`).
+pub fn status_ok(status: std.sys.Exit) -> bool {
+    match status {
+        .Code { code } => code == 0u8
+        .Signal { .. } => false
+        .Unknown => false
+    }
+}
+
+/// Formats a child exit status into a human-readable message (ports `nix::statusToString`).
+pub fn status_to_string(status: std.sys.Exit) -> str {
+    match status {
+        .Code { code } => "with exit code ${code}"
+        .Signal { number } => "with signal ${number}"
+        .Unknown => "with unknown status"
+    }
+}
+
+/// Options for running a child process (zero-FFI subset of `nix::SpawnOptions`).
+@derive(Eq, Show)
+pub struct SpawnOptions {
+    pub program: str
+    pub args: Vec<str>
+    pub cwd: str
+    pub timeout_ns: u64
+}
+
+/// Builds a `SpawnOptions` for `program` with `args`.
+pub fn spawn_options(program: str, args: Vec<str>) -> SpawnOptions {
+    SpawnOptions {
+        program: program.clone(),
+        args: args.clone(),
+        cwd: "",
+        timeout_ns: 0u64,
+    }
+}
+
+/// Result of running a subprocess capturing stdout and stderr.
+@derive(Eq, Show)
+pub struct RunResult {
+    pub status: std.sys.Exit
+    pub stdout: str
+    pub stderr: str
+    pub timed_out: bool
+}
+
+/// Runs `opts`, returning exit status and captured stdout/stderr without throwing on
+/// non-zero exit status (ports `runProgram(RunOptions&&)`).
+pub fn run_program(opts: SpawnOptions) -> RunResult needs { std.sys.Process } fails { ExecError } {
+    let cmd = std.sys.command(opts.program)
+    for i in 0..opts.args.len() {
+        std.sys.arg(mut cmd, opts.args[i])
+    }
+    if !opts.cwd.is_empty() {
+        std.sys.in_dir(mut cmd, opts.cwd)
+    }
+    if opts.timeout_ns > 0u64 {
+        std.sys.timeout(mut cmd, opts.timeout_ns)
+    }
+    let out = std.sys.Process.run_status(cmd) catch {
+        err => { fail .Io { program: opts.program.clone(), err: err } }
+    }
+    RunResult {
+        status: out.status,
+        stdout: out.stdout,
+        stderr: out.stderr,
+        timed_out: out.timed_out,
+    }
+}
+
+/// Runs `program` with `args` and returns its captured stdout, failing with
+/// `ExecError.NonZero` when exit status is non-zero
+/// (ports `runProgram(program, lookupPath, args, isInteractive)`).
+pub fn run_program_stdout(program: str, args: Vec<str>) -> str needs { std.sys.Process } fails { ExecError } {
+    let res = run_program(spawn_options(program, args))?
+    if !status_ok(res.status) {
+        let msg = "program '${program}' ${status_to_string(res.status)}"
+        fail .NonZero { status: res.status, program: program.clone(), message: msg }
+    }
+    res.stdout
+}

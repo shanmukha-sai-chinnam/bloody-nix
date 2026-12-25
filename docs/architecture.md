@@ -83,11 +83,14 @@ bloody-nix/
     ├── os_canon_path.blood
     ├── os_filename.blood
     ├── pool.blood
+    ├── pos_idx.blood
     ├── pos_table.blood
     ├── position.blood
     ├── posix_source_accessor.blood
+    ├── processes.blood
     ├── repair_flag.blood
     ├── serialise.blood
+    ├── signals.blood
     ├── sort.blood
     ├── source_accessor.blood
     ├── source_path.blood
@@ -153,7 +156,7 @@ bloody-nix/
 | `nar_accessor` | `seekableGetNarBytes(path \| fd)` OS wrappers | Backing NAR buffer + metadata-only modes; overflow-guarded bulk range reads; consistent `show_path` errors |
 | `configuration` | `config-global.cc` singleton, `Args` bridge, FS `include` expansion, `created == 123` sentinel | `parse_config_directives` emits `Assign`/`Include`; `Config` handles aliases, `extra-` append, `experimental-features` first pass, `NIX_PATH` skip, `to_key_value` |
 | `crypto` | OpenSSL `EVP_PKEY` virtual classes, nlohmann JSON | Blood `std.crypto.ed25519` (zero FFI); preserves seed/public-key mismatch check (arXiv:2308.15009) + named `name:base64` helpers |
-| `fs_nar` / `bloody-nix-hash` | C++ `dumpPath(fs::path)` + `nix hash` | Recursive `std.sys.Fs` traversal + 339 KB pure-Blood CLI (`file`, `path`, `convert`; 13/13 vs `nix 2.35.6`) |
+| `fs_nar` / `bloody-nix-hash` | C++ `dumpPath(fs::path)` + `nix hash` | Recursive `std.sys.Fs` traversal + 376 KB pure-Blood CLI (`file`, `path`, `convert`; 13/13 vs `nix 2.35.6`) |
 | `config_global` | Global static `GlobalConfig::Register`, `convertToArgs`, JSON | Explicit `GlobalConfig` multi-config registry; rejects `\n` in `to_key_value` instead of `assert` |
 | `nar_cache` | On-disk `.ls`/`.nar` JSON cache + `Sync` | In-memory `Hash -> NarAccessor` cache (`get_or_insert<E>`, `insert_nar_bytes`) |
 | `logging` / `tee-logger` | Global `logger` ptr, `Activity` RAII, `ProgressBar` TTY, `handleJSONLogMessage` | Exact `ActivityType`/`ResultType` wire IDs, `@nix` JSON encoders, `MemoryLogger`, `TeeLogger` (stdout to first logger only) |
@@ -189,6 +192,9 @@ bloody-nix/
 | `library_versions_init` | Registers C/C++ libs (`libblake3`, `libcrypto`, `libarchive`, `boost`, etc.) | Registers pure-Blood zero-FFI equivalents (`blood_blake3`, `blood_crypto`, `blood_gzip`, `blood_zstd`, `blood_tar`) |
 | `users` / `xdg-dirs` | `getpwuid_r` fallback, `getUserName`, `isRootUser`, `getEnvOs` empty-present, `path / "/foo"` escape | Zero-FFI `std.sys.Env` subset using `get_env_non_empty` (empty treated as unset); `expand_tilde` collapses extra `/` after `~/`; POSIX lookups deferred to `nix_util_os` |
 | `cgroup` | `getmntent` wrapper, `destroyCgroup` (`kill`/`rmdir`/sleep) | Pure parsers (`parse_cgroup2_mount`, `parse_cgroups`, `parse_cgroup_stats`, `parse_cpu_max`; strict `[0-9]+`, rejects leading `+`) + `get_cgroup_stats`; `destroyCgroup` deferred to `nix_util_os` |
+| `pos_idx` | `PosIdx` friend classes + `std::hash<PosIdx>` | `@derive(Copy, Eq, Ord, Hash, Show) pub struct PosIdx { pub id: u32 }` with `NO_POS`, `is_valid`, `hash_u64` |
+| `signals` | Global `_isInterrupted`, `startSignalHandlerThread`, `sigprocmask` | Explicit `InterruptState` token table + `std.sys.Signals` watcher helpers (tested via `std.sys.Signals.Test`); signal thread/`sigprocmask` deferred to `nix_util_os` |
+| `processes` | `Pid` (`killpg`/`killTimeout`), `startProcess` (`fork`/`clone`), `killUser`, `FdRedirection`, `uid`/`gid` | Zero-FFI `std.sys.Process` runner (`sh_program`, `status_ok`, `status_to_string`, `run_program`, `run_program_stdout`, typed `ExecError`); POSIX `Pid`/`fork` deferred to `nix_util_os` |
 
 ## Toolchain Notes
 

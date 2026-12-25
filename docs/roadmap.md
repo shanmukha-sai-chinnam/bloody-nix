@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | Split into 6.1–6.6 (6.1: 13 `.cc` + 10 `.hh` · 6.2: Batch 1 zero-FFI) | In progress (193 / 193 tests) |
+| Phase 6 | Split into 6.1–6.6 (6.1: 13 `.cc` + 11 `.hh` · 6.2: 4 zero-FFI subsets) | In progress (198 / 198 tests) |
 
 ## Easy — Pure Logic (18 / 18 files · 3,136 C++ lines)
 
@@ -59,7 +59,7 @@ OS FD and Boost.Coroutine2 stream classes from `serialise.cc` are deferred to Me
 | `nar-accessor.cc` | `nix-util/nar_accessor.blood` | 185 | `nar_accessor_tests.blood` |
 | `configuration.cc` | `nix-util/configuration.blood` | 593 | `configuration_tests.blood` |
 | `crypto.cc` | `nix-util/crypto.blood` | 257 | `crypto_tests.blood` (RFC 8032 Ed25519 Test Vector 1 + mismatch guard) |
-| `nix hash` CLI | `bloody-nix-hash/main.blood` | — | 13 / 13 vs `nix 2.35.6` + 8 adversarial CLI checks (339 KB binary) |
+| `nix hash` CLI | `bloody-nix-hash/main.blood` | — | 13 / 13 vs `nix 2.35.6` + 8 adversarial CLI checks (376 KB binary) |
 | `config-global.cc` | `nix-util/config_global.blood` | 76 | `config_global_tests.blood` (`GlobalConfig` registry, `unknown_settings`, newline guard) |
 | `nar-cache.cc` | `nix-util/nar_cache.blood` | 85 | `nar_cache_tests.blood` (in-memory `Hash -> NarAccessor` cache) |
 | `logging.cc`, `tee-logger.cc` | `nix-util/logging.blood` | 656 | `logging_tests.blood` (exact wire IDs, `@nix` JSON lines, `MemoryLogger`, `TeeLogger`) |
@@ -73,9 +73,9 @@ OS FD and Boost.Coroutine2 stream classes from `serialise.cc` are deferred to Me
 
 ## Phase 6 — Subphases & Exhaustive Gap Inventory
 
-Ground truth against `upstream/nix/src/libutil`: **`64` top-level `.cc` files** (`58` covered by Blood modules; `6` remaining below, plus partial POSIX parts of `users.cc`), **`42` header-only `.hh` files**, and **`8` source subdirs** (`async/`, `linux/`, `unix/`, `darwin/`, `freebsd/`, `windows/`, `memory-source-accessor/`, `widecharwidth/`).
+Ground truth against `upstream/nix/src/libutil`: **`64` top-level `.cc` files** (`60` covered by Blood modules; `4` remaining below, plus partial POSIX parts of `users.cc`, `signals.cc`, `processes.cc`), **`42` header-only `.hh` files**, and **`8` source subdirs** (`async/`, `linux/`, `unix/`, `darwin/`, `freebsd/`, `windows/`, `memory-source-accessor/`, `widecharwidth/`).
 
-### 6.1 — Remaining `libutil` helpers, accessors & header-only utilities *(in progress · 13 `.cc` + 10 `.hh` done)*
+### 6.1 — Remaining `libutil` helpers, accessors & header-only utilities *(in progress · 13 `.cc` + 11 `.hh` done)*
 
 | Upstream File | Blood Module | C++ Lines | Tests / Verification |
 |---|---|---:|---|
@@ -102,26 +102,28 @@ Ground truth against `upstream/nix/src/libutil`: **`64` top-level `.cc` files** 
 | `with-top.hh` | `nix-util/with_top.blood` | 99 | `with_top_tests.blood` (`has_value`, `transform`, `cmp_*`/`min_*` with `Top` greatest) |
 | `chunked-vector.hh` | `nix-util/chunked_vector.blood` | 147 | `chunked_vector_tests.blood` (single-threaded chunked storage, bounds/capacity checks) |
 | `pool.hh` | `nix-util/pool.blood` | 226 | `pool_tests.blood` (single-threaded pool, `with_resource`/`release`, `is_quiescent`) |
+| `pos-idx.hh` | `nix-util/pos_idx.blood` | 65 | `pos_idx_tests.blood` (`NO_POS`, `is_valid`, `Ord`, `Eq`, `hash_u64`) |
 
 Remaining top-level `.cc` in 6.1 (**2 files**):
 - `bump-memory-resource.cc` (`130`), `current-process.cc` (`139`)
 
 Remaining pure-logic header-only utilities in 6.1:
-- `pos-idx.hh` (`65` lines)
 - `file-system-at.hh` (`270` lines + `file-system-at.cc` test — `*at` FDs, Phase 6.2)
 - `widecharwidth/` (`1` file, `419` lines — compact subset currently in `terminal.blood`)
 - `memory-source-accessor/` (`1` file, `171` lines — verify parity against `memory_source_accessor.blood`)
 
-### 6.2 — OS & IPC primitives (Linux-first · Batch 1 zero-FFI done; 3 `.cc` + 2 subdirs remaining)
+### 6.2 — OS & IPC primitives (Linux-first · Batches 1–2 zero-FFI done; 1 `.cc` + 2 subdirs remaining)
 
 | Upstream File | Blood Module | C++ Lines | Tests / Verification |
 |---|---|---:|---|
 | `users.cc` + `unix/xdg-dirs.cc` *(zero-FFI subset)* | `nix-util/users.blood` | 93 + 58 | `users_tests.blood` (`get_home`, XDG/NIX dirs, `expand_tilde`, `create_nix_state_dir`) |
 | `linux/cgroup.cc` *(read-only/parsers)* | `nix-util/cgroup.blood` | 189 | `cgroup_tests.blood` (`parse_cgroup2_mount`, `parse_cgroups`, `parse_cgroup_stats`, `parse_cpu_max`) |
+| `signals.cc` *(zero-FFI subset)* | `nix-util/signals.blood` | 154 | `signals_tests.blood` (`InterruptState`, token callbacks, `std.sys.Signals.Test`) |
+| `processes.cc` *(zero-FFI subset)* | `nix-util/processes.blood` | 99 | `processes_tests.blood` (`status_ok`, `status_to_string`, `run_program`, `run_program_stdout`) |
 
-Remaining in 6.2 (**3 top-level `.cc`** + deferred POSIX/`nix-util-os`):
-- `signals.cc` (`154`), `unix-domain-socket.cc` (`355`), `processes.cc` (`99`)
-- Deferred POSIX parts of `users.cc` (`getpwuid_r` fallback, `getUserName`, `isRootUser`) and `linux/cgroup.cc` (`destroyCgroup`, `getmntent`)
+Remaining in 6.2 (**1 top-level `.cc`** + deferred POSIX/`nix-util-os`):
+- `unix-domain-socket.cc` (`355`)
+- Deferred POSIX parts of `users.cc` (`getpwuid_r` fallback, `getUserName`, `isRootUser`), `linux/cgroup.cc` (`destroyCgroup`, `getmntent`), `signals.cc` (`startSignalHandlerThread`, `sigprocmask`), and `processes.cc` (`Pid`, `startProcess`, `killUser`, `spawnProgram` `uid`/`gid`/`FdRedirection`)
 - `unix/` (`14` files, `2,276` lines; `xdg-dirs.cc` done), `linux/` (`6` files, `905` lines; `cgroup.cc` read-only done), `file-system-at.hh` (`270`)
 - Deferred platform backends: `darwin/` (`140`), `freebsd/` (`125`), `windows/` (`1,805`)
 - Deferred POSIX parts of `file-descriptor.cc` (`retryOnBlock`/`poll`, `fcntl`, `Pipe`/`SelfPipe`, `dupDescriptor`, `closeExtraFDs`, `pty` `EIO`) and `file-system.cc` (`chmod`/`chown`, `setWriteTime`, `O_TMPFILE`/`mkstemp`)

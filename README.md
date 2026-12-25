@@ -30,12 +30,12 @@
 | Phase 3 | Hashing + NAR (`hash`, `nar` via `std.crypto` + `std.hash.Blake3`) | Complete · verified vs `nix 2.35.6` |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Complete · see [benchmarks](docs/benchmarks.md) |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Complete · 145 / 145 tests |
-| Phase 6 | Split into 6.1–6.6 (6.1: 13 `.cc` + 10 `.hh` · 6.2: Batch 1 zero-FFI) | In progress · 193 / 193 tests |
+| Phase 6 | Split into 6.1–6.6 (6.1: 13 `.cc` + 11 `.hh` · 6.2: 4 zero-FFI subsets) | In progress · 198 / 198 tests |
 
 | Package | Contents | Verification |
 |---|---|---|
-| `nix_util` | 70 modules (`58` top-level `.cc`-backed + `cgroup` + `alignment`, `ansicolor`, `chunked_vector`, `lru_cache`, `memo`, `pool`, `repair_flag`, `sort`, `split`, `topo_sort`, `with_top`): see [roadmap](docs/roadmap.md) for the full 1-to-1 inventory against `upstream/nix/src/libutil` | 193 / 193 passing |
-| `bloody_nix_hash` | Standalone CLI (`file`, `path`, `convert`; 339 KB release binary, zero C FFI) | 13 / 13 exact matches vs `nix 2.35.6` (MD5, SHA-1, SHA-256, SHA-512, BLAKE3) |
+| `nix_util` | 73 modules (`60` top-level `.cc`-backed + `cgroup` + `alignment`, `ansicolor`, `chunked_vector`, `lru_cache`, `memo`, `pool`, `pos_idx`, `repair_flag`, `sort`, `split`, `topo_sort`, `with_top`): see [roadmap](docs/roadmap.md) for the full 1-to-1 inventory against `upstream/nix/src/libutil` | 198 / 198 passing |
+| `bloody_nix_hash` | Standalone CLI (`file`, `path`, `convert`; 376 KB release binary, zero C FFI) | 13 / 13 exact matches vs `nix 2.35.6` (MD5, SHA-1, SHA-256, SHA-512, BLAKE3) |
 
 Reference C++ commit: `NixOS/nix` `1e58ec10a440517a3ff81decac8d501f369ac3d6`.
 

@@ -1,0 +1,164 @@
+namespace nix_util.signals
+
+// Zero-FFI port of `src/libutil/signals.cc` (`154` lines) and
+// `src/libutil/include/nix/util/signals.hh` (`169` lines).
+//
+// Uses Blood's `std.sys.Signals` capability (no C FFI, no global mutable state).
+//
+// Deferred to `nix_util_os` / Phase 6.3:
+// - Background signal handler thread (`startSignalHandlerThread`, `ReceiveInterrupts`).
+// - `sigprocmask` save/restore (`unix::saveSignalMask`, `unix::restoreSignals`).
+// - Cross-thread `Sync<SignalCallbacks>` callback registry mutex (single-threaded
+//   `InterruptState` token table provided here).
+
+/// Portable signal event categories (ports `nix::SignalType`).
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum SignalType {
+    Int
+    Stop
+    Cont
+    Winch
+}
+
+/// Errors raised by signal checking and `std.sys.Signals` watchers.
+@derive(Eq, Show)
+pub enum SignalError {
+    Interrupted { message: str }
+    Cancelled { message: str }
+    Io { err: std.sys.IoError }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn SignalError.message(err: SignalError) -> str {
+    match err {
+        .Interrupted { message } => message.clone()
+        .Cancelled { message } => message.clone()
+        .Io { err: io } => "signal watcher I/O error (${nix_util.error.io_kind_label(io.kind)}): ${io.path}"
+    }
+}
+
+/// Single-threaded interrupt flag and token-based listener state.
+@derive(Copy, Eq, Show)
+pub struct InterruptToken {
+    pub signal: SignalType
+    pub id: u64
+}
+
+/// Explicit interrupt state replacing Nix's process-global `_isInterrupted`.
+pub struct InterruptState {
+    pub interrupted: bool
+    pub next_token: u64
+    pub tokens: Vec<InterruptToken>
+}
+
+/// Creates a fresh, non-interrupted `InterruptState`.
+pub fn new_state() -> InterruptState {
+    InterruptState {
+        interrupted: false,
+        next_token: 0u64,
+        tokens: Vec.new<InterruptToken>(),
+    }
+}
+
+/// Sets the interrupted flag (ports `nix::setInterrupted`).
+pub fn InterruptState.set_interrupted(mut s: InterruptState, value: bool) {
+    s.interrupted = value
+}
+
+/// Reads the interrupted flag (ports `nix::getInterrupted`).
+pub fn InterruptState.get_interrupted(s: InterruptState) -> bool {
+    s.interrupted
+}
+
+/// Returns `true` if `s.interrupted` is set or `extra_check()` returns `true`
+/// (ports `nix::isInterrupted` with explicit scoped check).
+pub fn InterruptState.is_interrupted(s: InterruptState, extra_check: () -> bool) -> bool {
+    s.interrupted || extra_check()
+}
+
+/// Fails with `SignalError.Interrupted` if interrupted (ports `nix::checkInterrupt`).
+pub fn InterruptState.check_interrupt(s: InterruptState) fails { SignalError } {
+    if s.interrupted {
+        fail .Interrupted { message: "interrupted by the user" }
+    }
+}
+
+/// Fails with `SignalError.Interrupted` if `s.interrupted` or `extra_check()` is true.
+pub fn InterruptState.check_interrupt_with(
+    s: InterruptState,
+    extra_check: () -> bool,
+) fails { SignalError } {
+    if s.is_interrupted(extra_check) {
+        fail .Interrupted { message: "interrupted by the user" }
+    }
+}
+
+/// Registers a callback token for `signal` (ports token allocation of `createSignalCallback`).
+pub fn InterruptState.register_token(mut s: InterruptState, signal: SignalType) -> InterruptToken {
+    let tok = InterruptToken { signal: signal, id: s.next_token }
+    s.next_token += 1u64
+    s.tokens.push(tok)
+    tok
+}
+
+/// Deregisters a previously issued token; returns `true` if it was present.
+pub fn InterruptState.deregister_token(mut s: InterruptState, tok: InterruptToken) -> bool {
+    let kept = Vec.with_capacity<InterruptToken>(s.tokens.len())
+    let removed = false
+    for i in 0..s.tokens.len() {
+        let cur = s.tokens[i]
+        if cur.id == tok.id && cur.signal == tok.signal {
+            removed = true
+        } else {
+            kept.push(cur)
+        }
+    }
+    s.tokens = kept
+    removed
+}
+
+/// Marks `s` interrupted and invokes `on_token` for every registered `.Int` token
+/// (ports `nix::triggerInterrupt` + `detail::triggerSignalCallbacks`).
+pub fn InterruptState.trigger_interrupt(mut s: InterruptState, on_token: InterruptToken -> ()) {
+    s.interrupted = true
+    s.trigger_signal(.Int, on_token)
+}
+
+/// Invokes `on_token` for every registered token matching `signal`.
+pub fn InterruptState.trigger_signal(
+    s: InterruptState,
+    signal: SignalType,
+    on_token: InterruptToken -> (),
+) {
+    for i in 0..s.tokens.len() {
+        if s.tokens[i].signal == signal {
+            on_token(s.tokens[i])
+        }
+    }
+}
+
+/// Opens a `std.sys.SignalWatcher` for the given OS signals.
+pub fn open_watcher(signals: Vec<std.sys.Signal>) -> std.sys.SignalWatcher needs { std.sys.Signals } fails { SignalError } {
+    std.sys.Signals.open(signals) catch {
+        err => { fail .Io { err: err } }
+    }
+}
+
+/// Non-blocking poll on a `std.sys.SignalWatcher`.
+pub fn try_recv_signal(w: std.sys.SignalWatcher) -> Option<std.sys.Signal> needs { std.sys.Signals } fails { SignalError } {
+    std.sys.Signals.try_recv(w) catch {
+        err => { fail .Io { err: err } }
+    }
+}
+
+/// Maps an OS `std.sys.Signal` into a `SignalType` when it is an interrupt signal.
+pub fn classify_signal(sig: std.sys.Signal) -> Option<SignalType> {
+    match sig {
+        .Int => .Some(.Int)
+        .Term => .Some(.Int)
+        .Hup => .Some(.Int)
+        .Quit => .Some(.Int)
+        .Usr1 => .None
+        .Usr2 => .None
+    }
+}

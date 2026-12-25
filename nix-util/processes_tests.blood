@@ -1,0 +1,46 @@
+namespace nix_util.processes
+
+// Tests for `nix_util.processes` (runs on native host via `std.sys.Process`).
+
+test "status_ok and status_to_string" {
+    assert status_ok(std.sys.Exit.Code { code: 0u8 })
+    assert !status_ok(std.sys.Exit.Code { code: 1u8 })
+    assert !status_ok(std.sys.Exit.Signal { number: 9u8 })
+    assert !status_ok(std.sys.Exit.Unknown)
+
+    assert status_to_string(std.sys.Exit.Code { code: 42u8 }) == "with exit code 42"
+    assert status_to_string(std.sys.Exit.Signal { number: 15u8 }) == "with signal 15"
+    assert status_to_string(std.sys.Exit.Unknown) == "with unknown status"
+    assert sh_program() == "/bin/sh"
+}
+
+test "run_program captures stdout, non-zero status, and rejects nonexistent binary" {
+    provide { std.sys.SystemProcess } {
+        let ok = run_program_stdout("/bin/sh", ["-c", "printf hello"])?
+        assert ok == "hello"
+
+        let res = run_program(spawn_options("/bin/sh", ["-c", "printf out; printf err >&2; exit 7"]))?
+        assert !status_ok(res.status)
+        assert res.status == std.sys.Exit.Code { code: 7u8 }
+        assert res.stdout == "out"
+        assert res.stderr == "err"
+
+        let nz = try {
+            let _ = run_program_stdout("/bin/sh", ["-c", "exit 3"])?
+            false
+        } catch {
+            ExecError.NonZero { status, .. } => status == std.sys.Exit.Code { code: 3u8 }
+            ExecError.Io { .. } => false
+        }
+        assert nz
+
+        let missing = try {
+            let _ = run_program_stdout("/this/path/really/should/not/exist/for/real", [])?
+            false
+        } catch {
+            ExecError.Io { .. } => true
+            ExecError.NonZero { .. } => false
+        }
+        assert missing
+    }
+}
