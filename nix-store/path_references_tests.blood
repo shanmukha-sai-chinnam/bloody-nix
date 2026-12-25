@@ -1,0 +1,48 @@
+namespace nix_store.path_references
+
+// Tests for `nix_store.path_references`.
+
+test "scan_bytes, scan_nar, and scan_deep locate store path hash references per file and symlink" {
+    let dep_a = nix_store.store_path.parse("11111111111111111111111111111111-depa")?
+    let dep_b = nix_store.store_path.parse("22222222222222222222222222222222-depb")?
+    let unused = nix_store.store_path.parse("33333333333333333333333333333333-unused")?
+    let cands = Vec.new<nix_store.store_path.StorePath>()
+    cands.push(dep_b.clone())
+    cands.push(dep_a.clone())
+    cands.push(unused)
+
+    let root = nix_util.nar.NarNode.Directory {
+        entries: [
+            nix_util.nar.NarEntry {
+                name: "bin",
+                node: nix_util.nar.NarNode.Regular {
+                    executable: true,
+                    contents: std.bytes.of_str("uses /nix/store/11111111111111111111111111111111-depa"),
+                },
+            },
+            nix_util.nar.NarEntry {
+                name: "clean",
+                node: nix_util.nar.NarNode.Regular {
+                    executable: false,
+                    contents: std.bytes.of_str("no refs here"),
+                },
+            },
+            nix_util.nar.NarEntry {
+                name: "link",
+                node: nix_util.nar.NarNode.Symlink {
+                    target: "/nix/store/22222222222222222222222222222222-depb/lib",
+                },
+            },
+        ],
+    }
+
+    let flat = scan_nar(root, cands)?
+    assert flat.len() == 2u64
+    assert flat[0] == dep_a
+    assert flat[1] == dep_b
+
+    let deep = scan_deep(root, cands)
+    assert deep.len() == 2u64
+    assert deep[0].path == "/bin" && deep[0].refs.len() == 1u64 && deep[0].refs[0] == dep_a
+    assert deep[1].path == "/link" && deep[1].refs.len() == 1u64 && deep[1].refs[0] == dep_b
+}

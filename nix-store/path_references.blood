@@ -1,0 +1,114 @@
+namespace nix_store.path_references
+
+// Zero-FFI port of `src/libstore/path-references.cc` (`145` lines) and
+// `src/libstore/include/nix/store/path-references.hh`.
+//
+// Scans raw bytes or in-memory `nix_util.nar.NarNode` trees for candidate
+// store-path 32-char Nix32 hash parts, returning deduplicated sorted results.
+
+priv fn contains_bytes(haystack: [u8], needle: [u8]) -> bool {
+    if needle.len() == 0u64 {
+        return true
+    }
+    if needle.len() > haystack.len() {
+        return false
+    }
+    let limit = haystack.len() - needle.len()
+    let i: u64 = 0u64
+    while i <= limit {
+        let ok = true
+        let j: u64 = 0u64
+        while j < needle.len() {
+            if haystack[i + j] != needle[j] {
+                ok = false
+                break
+            }
+            j += 1u64
+        }
+        if ok {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Scans `data` for any hash part belonging to `candidates`, returning the
+/// matching `StorePath`s sorted lexicographically (ports `PathRefScanSink`).
+pub fn scan_bytes(
+    data: [u8],
+    candidates: Vec<nix_store.store_path.StorePath>,
+) -> Vec<nix_store.store_path.StorePath> {
+    let found = std.BTreeMap.new<str, nix_store.store_path.StorePath>()
+    for i in 0..candidates.len() {
+        let sp = candidates[i]
+        let hash_part = sp.hash_part()
+        let hb = std.bytes.of_str(hash_part)
+        if contains_bytes(data, hb.view_of()) {
+            let _ = found.insert(sp.base_name.clone(), sp.clone())
+        }
+    }
+    let entries = found.entries_cloned()
+    let out = Vec.with_capacity<nix_store.store_path.StorePath>(entries.len())
+    for k in 0..entries.len() {
+        out.push(entries[k].1.clone())
+    }
+    out
+}
+
+/// Scans the canonical NAR serialization of `node` for candidate store path references
+/// (ports `scanForReferences`).
+pub fn scan_nar(
+    node: nix_util.nar.NarNode,
+    candidates: Vec<nix_store.store_path.StorePath>,
+) -> Vec<nix_store.store_path.StorePath> fails { nix_util.nar.BadArchive } {
+    let dumped = nix_util.nar.dump_node_archive(node)?
+    scan_bytes(dumped.view_of(), candidates)
+}
+
+/// File-level reference scan match (ports `FileRefScanResult`).
+@derive(Eq, Show)
+pub struct FileRefScanResult {
+    pub path: str
+    pub refs: Vec<nix_store.store_path.StorePath>
+}
+
+priv fn walk_node(
+    path: str,
+    node: nix_util.nar.NarNode,
+    candidates: Vec<nix_store.store_path.StorePath>,
+    mut out: Vec<FileRefScanResult>,
+) {
+    match node {
+        .Regular { contents, .. } => {
+            let hits = scan_bytes(contents.view_of(), candidates)
+            if hits.len() > 0u64 {
+                out.push(FileRefScanResult { path: path.clone(), refs: hits })
+            }
+        }
+        .Symlink { target } => {
+            let tb = std.bytes.of_str(target)
+            let hits = scan_bytes(tb.view_of(), candidates)
+            if hits.len() > 0u64 {
+                out.push(FileRefScanResult { path: path.clone(), refs: hits })
+            }
+        }
+        .Directory { entries } => {
+            for i in 0..entries.len() {
+                let child = nix_util.fs_nar.join_path(path, entries[i].name)
+                walk_node(child, entries[i].node, candidates, mut out)
+            }
+        }
+    }
+}
+
+/// Scans every regular file and symlink target beneath `node` independently
+/// (ports `scanForReferencesDeep`).
+pub fn scan_deep(
+    node: nix_util.nar.NarNode,
+    candidates: Vec<nix_store.store_path.StorePath>,
+) -> Vec<FileRefScanResult> {
+    let out = Vec.new<FileRefScanResult>()
+    walk_node("/", node, candidates, mut out)
+    out
+}
