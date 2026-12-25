@@ -1,0 +1,54 @@
+namespace nix_util.users
+
+// Tests for `nix_util.users` (isolated via `std.sys.Env.Test`).
+
+test "users resolves XDG defaults, NIX_* overrides, and tilde expansion" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/alice")
+        assert get_home()? == "/home/alice"
+        assert get_cache_dir()? == "/home/alice/.cache/nix"
+        assert get_config_dir()? == "/home/alice/.config/nix"
+        assert get_data_dir()? == "/home/alice/.local/share/nix"
+        assert get_state_dir()? == "/home/alice/.local/state/nix"
+
+        let dirs = get_config_dirs()?
+        assert dirs.len() == 2
+        assert dirs[0] == "/home/alice/.config/nix"
+        assert dirs[1] == "/etc/xdg/nix"
+
+        assert expand_tilde("~")? == "/home/alice"
+        assert expand_tilde("~/")? == "/home/alice"
+        assert expand_tilde("~/src/nix")? == "/home/alice/src/nix"
+        assert expand_tilde("/abs/path")? == "/abs/path"
+        assert expand_tilde("~bob/file")? == "~bob/file"
+    }
+
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/alice")
+        std.sys.Env.Test.set("XDG_CONFIG_DIRS", "/opt/xdg:/etc/xdg")
+        std.sys.Env.Test.set("NIX_CACHE_HOME", "/custom/cache")
+        std.sys.Env.Test.set("NIX_CONFIG_HOME", "/custom/cfg")
+        std.sys.Env.Test.set("NIX_DATA_HOME", "/custom/data")
+        std.sys.Env.Test.set("NIX_STATE_HOME", "/custom/state")
+        assert get_cache_dir()? == "/custom/cache"
+        assert get_config_dir()? == "/custom/cfg"
+        assert get_data_dir()? == "/custom/data"
+        assert get_state_dir()? == "/custom/state"
+        let dirs = get_config_dirs()?
+        assert dirs.len() == 3
+        assert dirs[0] == "/custom/cfg"
+        assert dirs[1] == "/opt/xdg/nix"
+        assert dirs[2] == "/etc/xdg/nix"
+    }
+
+    provide { std.sys.Env.Test } {
+        let missing = try {
+            let _ = get_home()?
+            false
+        } catch {
+            UsersError.NoHome => true
+            UsersError.Fs { .. } => false
+        }
+        assert missing
+    }
+}

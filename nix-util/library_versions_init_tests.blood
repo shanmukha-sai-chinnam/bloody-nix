@@ -1,0 +1,22 @@
+namespace nix_util.library_versions_init
+
+// Tests for `nix_util.library_versions_init`.
+
+test "default_registry registers pure-Blood zero-FFI components sorted lexicographically" {
+    let reg = default_registry()
+    assert reg.len() == 5
+    assert reg.contains("blood_blake3")
+    assert reg.contains("blood_crypto")
+    assert reg.contains("blood_gzip")
+    assert reg.contains("blood_zstd")
+    assert reg.contains("blood_tar")
+
+    let entries = reg.get_linked_library_versions()
+    assert entries.len() == 5
+    assert entries[0].0 == "blood_blake3"
+    assert entries[4].0 == "blood_zstd"
+
+    // Re-registering preserves first registration.
+    register_defaults(mut reg)
+    assert reg.len() == 5
+}

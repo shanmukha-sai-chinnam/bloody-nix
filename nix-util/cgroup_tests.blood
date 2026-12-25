@@ -1,0 +1,33 @@
+namespace nix_util.cgroup
+
+// Tests for `nix_util.cgroup`.
+
+test "parse_cgroup2_mount, parse_cgroups, parse_cgroup_stats, and parse_cpu_max" {
+    let mounts = "proc /proc proc rw 0 0\ncgroup2 /sys/fs/cgroup cgroup2 rw,nosuid 0 0\n"
+    assert parse_cgroup2_mount(mounts) == .Some("/sys/fs/cgroup")
+    assert parse_cgroup2_mount("proc /proc proc rw 0 0\n").is_none()
+
+    let cg = "12:name=systemd:/user.slice\n0::/user.slice/user-1000.slice\n"
+    let map = parse_cgroups(cg, "/proc/self/cgroup")?
+    assert map.get_cloned("systemd") == .Some("/user.slice")
+    assert map.get_cloned("") == .Some("/user.slice/user-1000.slice")
+
+    let bad = try {
+        let _ = parse_cgroups("not-a-cgroup-line\n", "test")?
+        false
+    } catch {
+        CgroupError.InvalidLine { .. } => true
+        CgroupError.Io { .. } => false
+        CgroupError.InvalidUtf8 => false
+    }
+    assert bad
+
+    let st = parse_cgroup_stats("usage_usec 999\nuser_usec 123\nsystem_usec 456\n")
+    assert st.cpu_user_usec == .Some(123u64)
+    assert st.cpu_system_usec == .Some(456u64)
+
+    assert parse_cpu_max("max 100000\n").is_none()
+    assert parse_cpu_max("250000 100000\n") == .Some(3u64)
+    assert parse_cpu_max("200000 100000\n") == .Some(2u64)
+    assert parse_cpu_max("100 0\n").is_none()
+}

@@ -1,0 +1,120 @@
+namespace nix_util.executable_path
+
+// Port of `src/libutil/executable-path.cc` (`100` lines) and
+// `src/libutil/include/nix/util/executable-path.hh` (zero C FFI).
+//
+// Differences:
+// - POSIX `:` separator; Windows `;` deferred.
+// - `find_name` takes a predicate `is_executable: |str| -> bool`, fails with
+//   `ExecutablePathError.ContainsSlash` instead of hitting `assert`, and returns
+//   `join_path(dir, exe)` without `lexically_normal()`.
+
+pub const SEPARATOR: u8 = ':'
+
+/// Errors raised by `ExecutablePath` lookup operations.
+@derive(Eq, Show)
+pub enum ExecutablePathError {
+    LookupFailed { exe: str }
+    ContainsSlash { exe: str }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn ExecutablePathError.message(err: ExecutablePathError) -> str {
+    match err {
+        .LookupFailed { exe } => "Could not find executable '${exe}'"
+        .ContainsSlash { exe } => "executable name '${exe}' must not contain '/'"
+    }
+}
+
+/// Parsed list of `PATH` search directories (ports `nix::ExecutablePath`).
+@derive(Eq, Show)
+pub struct ExecutablePath {
+    directories: Vec<str>
+}
+
+/// Creates an empty `ExecutablePath`.
+pub fn empty() -> ExecutablePath {
+    ExecutablePath { directories: Vec.new<str>() }
+}
+
+/// Parses a `:`-separated `PATH` string (empty entries normalize to `"."` per POSIX).
+pub fn parse(path: str) -> ExecutablePath {
+    let ep = empty()
+    ep.parse_append(path)
+    ep
+}
+
+/// Loads `PATH` from the environment via `std.sys.Env` (ports `ExecutablePath::load`).
+pub fn load() -> ExecutablePath needs { std.sys.Env } {
+    let raw = std.sys.Env.var("PATH") ?? ""
+    parse(raw)
+}
+
+/// Appends entries from a `:`-separated `PATH` string (ports `ExecutablePath::parseAppend`).
+pub fn ExecutablePath.parse_append(mut ep: ExecutablePath, path: str) {
+    if path.is_empty() {
+        return ()
+    }
+    let bytes = std.bytes.of_str(path)
+    let bv = bytes.view_of()
+    let start: u64 = 0
+    for i in 0..=bv.len() {
+        if i == bv.len() || bv[i] == SEPARATOR {
+            if i == start {
+                ep.directories.push(".")
+            } else {
+                ep.directories.push(path[start..i].clone())
+            }
+            start = i + 1
+        }
+    }
+}
+
+/// Renders the directory list back into a `:`-separated string (ports `ExecutablePath::render`).
+pub fn ExecutablePath.render(ep: ExecutablePath) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..ep.directories.len() {
+        if i > 0 {
+            out.push_byte(SEPARATOR)
+        }
+        out.push_str(ep.directories[i])
+    }
+    out.into_str_lossy()
+}
+
+/// Searches `ep.directories` for `exe`, returning the first candidate passing `is_executable`
+/// (ports `ExecutablePath::findName`).
+pub fn ExecutablePath.find_name(
+    ep: ExecutablePath,
+    exe: str,
+    is_executable: |str| -> bool,
+) -> Option<str> fails { ExecutablePathError } {
+    let eb = std.bytes.of_str(exe)
+    if nix_util.strings.contains_byte(eb.view_of(), '/') {
+        fail .ContainsSlash { exe: exe.clone() }
+    }
+    for i in 0..ep.directories.len() {
+        let candidate = nix_util.fs_nar.join_path(ep.directories[i], exe)
+        if is_executable(candidate) {
+            return .Some(candidate)
+        }
+    }
+    .None
+}
+
+/// Resolves `exe` against `ep` when it contains no `/`, otherwise returns `exe` unchanged
+/// (ports `ExecutablePath::findPath`).
+pub fn ExecutablePath.find_path(
+    ep: ExecutablePath,
+    exe: str,
+    is_executable: |str| -> bool,
+) -> str fails { ExecutablePathError } {
+    let eb = std.bytes.of_str(exe)
+    if nix_util.strings.contains_byte(eb.view_of(), '/') {
+        return exe.clone()
+    }
+    match ep.find_name(exe, is_executable)? {
+        .Some(found) => found
+        .None => { fail .LookupFailed { exe: exe.clone() } }
+    }
+}

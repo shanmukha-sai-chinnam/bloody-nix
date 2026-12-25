@@ -1,0 +1,58 @@
+namespace nix_util.executable_path
+
+// Ports all tests from `upstream/nix/src/libutil-tests/executable-path.cc`
+// plus find_name/find_path/load coverage.
+
+test "ExecutablePath round-trips empty, single, multiple, and colon-normalized PATHs" {
+    let v0 = parse("")
+    assert v0.directories.len() == 0
+    assert v0.render() == ""
+
+    let v1 = parse("/foo")
+    assert v1.directories.len() == 1 && v1.directories[0] == "/foo"
+    assert v1.render() == "/foo"
+
+    let v2 = parse("/foo:/bar")
+    assert v2.directories.len() == 2 && v2.directories[0] == "/foo" && v2.directories[1] == "/bar"
+    assert v2.render() == "/foo:/bar"
+
+    let v3 = parse("/foo:.:/bar")
+    assert v3.directories.len() == 3 && v3.directories[1] == "."
+    assert v3.render() == "/foo:.:/bar"
+
+    let v4 = parse(":::")
+    assert v4.directories.len() == 4
+    assert v4.render() == ".:.:.:."
+}
+
+test "ExecutablePath find_name, find_path, and load" {
+    let ep = parse("/bin:/usr/bin")
+    assert ep.find_name("git", |p| p == "/usr/bin/git")? == .Some("/usr/bin/git")
+    assert ep.find_name("missing", |_| false)?.is_none()
+    assert ep.find_path("./local", |_| false)? == "./local"
+    assert ep.find_path("git", |p| p == "/usr/bin/git")? == "/usr/bin/git"
+
+    let slash_err = try {
+        let _ = ep.find_name("a/b", |_| true)?
+        false
+    } catch {
+        ExecutablePathError.ContainsSlash { .. } => true
+        ExecutablePathError.LookupFailed { .. } => false
+    }
+    assert slash_err
+
+    let not_found = try {
+        let _ = ep.find_path("nope", |_| false)?
+        false
+    } catch {
+        ExecutablePathError.LookupFailed { .. } => true
+        ExecutablePathError.ContainsSlash { .. } => false
+    }
+    assert not_found
+
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("PATH", "/nix/bin:/usr/bin")
+        let loaded = load()
+        assert loaded.render() == "/nix/bin:/usr/bin"
+    }
+}

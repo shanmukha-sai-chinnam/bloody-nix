@@ -1,0 +1,24 @@
+namespace nix_util.library_versions_init
+
+// Port of `src/libutil/register-library-versions.cc` (`68` lines).
+//
+// `nix_util` is 100% zero C FFI, so none of upstream Nix's C/C++ libraries
+// (`libblake3`, `libcrypto`, `libarchive`, `libbrotli`, `libzstd`, `boost`,
+// `nlohmann_json`, `libcpuid`) are linked here. This module explicitly registers
+// the Blood stdlib equivalents used by `bloody-nix`.
+
+/// Registers `nix_util`'s pure-Blood runtime component versions in `reg`.
+pub fn register_defaults(mut reg: nix_util.library_versions.LibraryVersionRegistry) {
+    let _ = reg.register("blood_blake3", "std.hash.Blake3 (zero-FFI)")
+    let _ = reg.register("blood_crypto", "std.crypto (MD5/SHA-1/SHA-256/SHA-512/Ed25519)")
+    let _ = reg.register("blood_gzip", "std.compress.gzip (zero-FFI)")
+    let _ = reg.register("blood_zstd", "std.compress.zstd (zero-FFI)")
+    let _ = reg.register("blood_tar", "nix_util.tarfile (USTAR/PAX/GNU)")
+}
+
+/// Builds a fresh `LibraryVersionRegistry` pre-populated with `nix_util` defaults.
+pub fn default_registry() -> nix_util.library_versions.LibraryVersionRegistry {
+    let reg = nix_util.library_versions.new()
+    register_defaults(mut reg)
+    reg
+}

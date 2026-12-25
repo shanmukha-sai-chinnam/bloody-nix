@@ -1,0 +1,152 @@
+namespace nix_util.cgroup
+
+// Zero-FFI port of parsing and read-only cgroup2 helpers from
+// `src/libutil/linux/cgroup.cc` (`189` lines).
+//
+// Deferred to `nix_util_os` (Tier C, Phase 6.2):
+// - `destroyCgroup` (`kill(pid, SIGKILL)`, `rmdir`, backoff sleep).
+// - `getmntent` C wrapper (parsed directly from `/proc/mounts` text here).
+
+/// CPU accounting statistics read from a cgroup2 `cpu.stat` file
+/// (ports `nix::linux::CgroupStats`).
+@derive(Copy, Eq, Show)
+pub struct CgroupStats {
+    cpu_user_usec: Option<u64>
+    cpu_system_usec: Option<u64>
+}
+
+/// Errors raised while parsing `/proc/mounts`, `/proc/self/cgroup`, or `cpu.stat`.
+@derive(Eq, Show)
+pub enum CgroupError {
+    InvalidLine { source: str, line: str }
+    Io { op: str, err: std.sys.IoError }
+    InvalidUtf8
+}
+
+/// Parses `/proc/mounts` contents and returns the first `cgroup2` mount point,
+/// if present (ports `nix::linux::getCgroupFS`).
+pub fn parse_cgroup2_mount(mounts_text: str) -> Option<str> {
+    let rest = mounts_text.clone()
+    while !rest.is_empty() {
+        let (line, next) = nix_util.util.get_line(rest)
+        rest = next
+        if line.is_empty() {
+            continue
+        }
+        // Format: `<device> <mount_point> <fs_type> <opts> <dump> <pass>`
+        let fields = split_ascii_ws(line)
+        if fields.len() >= 3 && fields[2] == "cgroup2" {
+            return .Some(fields[1].clone())
+        }
+    }
+    .None
+}
+
+priv fn split_ascii_ws(s: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let bytes = std.bytes.of_str(s)
+    let bv = bytes.view_of()
+    let i: u64 = 0
+    while i < bv.len() {
+        while i < bv.len() && (bv[i] == 32u8 || bv[i] == 9u8) {
+            i += 1
+        }
+        let start = i
+        while i < bv.len() && bv[i] != 32u8 && bv[i] != 9u8 {
+            i += 1
+        }
+        if i > start {
+            out.push(s[start..i].clone())
+        }
+    }
+    out
+}
+
+/// Parses `/proc/self/cgroup` content (`<id>:<controllers>:<path>`), stripping
+/// leading `"name="` from controller keys (ports `nix::linux::getCgroups`).
+pub fn parse_cgroups(content: str, source: str) -> Map<str, str> fails { CgroupError } {
+    let out = Map.new<str, str>()
+    let rest = content.clone()
+    while !rest.is_empty() {
+        let (line, next) = nix_util.util.get_line(rest)
+        rest = next
+        if line.is_empty() {
+            continue
+        }
+        let .Some((id_str, after_id)) = nix_util.split.split_prefix_to(line, ':') else {
+            fail .InvalidLine { source: source.clone(), line: line.clone() }
+        }
+        if nix_util.util.string_to_u64(id_str).is_none() {
+            fail .InvalidLine { source: source.clone(), line: line.clone() }
+        }
+        let .Some((raw_ctrl, path)) = nix_util.split.split_prefix_to(after_id, ':') else {
+            fail .InvalidLine { source: source.clone(), line: line.clone() }
+        }
+        let name = nix_util.split.split_prefix(raw_ctrl, "name=") ?? raw_ctrl
+        let _ = out.insert(name, path)
+    }
+    out
+}
+
+/// Parses a cgroup2 `cpu.stat` file extracting `user_usec` and `system_usec`
+/// (ports `nix::linux::getCgroupStats`).
+pub fn parse_cgroup_stats(content: str) -> CgroupStats {
+    let user: Option<u64> = .None
+    let system: Option<u64> = .None
+    let rest = content.clone()
+    while !rest.is_empty() {
+        let (line, next) = nix_util.util.get_line(rest)
+        rest = next
+        if nix_util.split.split_prefix(line, "user_usec ") is .Some(val) {
+            let trimmed = nix_util.util.trim(val, " \t\r")
+            if nix_util.util.string_to_u64(trimmed) is .Some(n) {
+                user = .Some(n)
+            }
+        } else if nix_util.split.split_prefix(line, "system_usec ") is .Some(val) {
+            let trimmed = nix_util.util.trim(val, " \t\r")
+            if nix_util.util.string_to_u64(trimmed) is .Some(n) {
+                system = .Some(n)
+            }
+        }
+    }
+    CgroupStats { cpu_user_usec: user, cpu_system_usec: system }
+}
+
+/// Reads `cpu.stat` under `cgroup_dir` if present (ports `nix::linux::getCgroupStats`).
+pub fn get_cgroup_stats(cgroup_dir: str) -> CgroupStats needs { std.sys.Fs } fails { CgroupError } {
+    let stat_path = nix_util.fs_nar.join_path(cgroup_dir, "cpu.stat")
+    let raw = try {
+        std.sys.Fs.read(stat_path)?
+    } catch {
+        std.sys.IoError { kind, path } => {
+            if kind == .NotFound || kind == .NotDir {
+                return CgroupStats { cpu_user_usec: .None, cpu_system_usec: .None }
+            }
+            fail .Io { op: "reading cpu.stat", err: std.sys.IoError { kind: kind, path: path } }
+        }
+    }
+    let text = std.text.from_utf8_slice(raw.view_of()) catch {
+        _ => { fail .InvalidUtf8 }
+    }
+    parse_cgroup_stats(text)
+}
+
+/// Parses a cgroup2 `cpu.max` file (`"<quota|max> <period>"`), returning
+/// `ceil(quota / period)` or `.None` when unlimited (`"max"`).
+pub fn parse_cpu_max(content: str) -> Option<u64> {
+    let (line, _) = nix_util.util.get_line(content)
+    let fields = split_ascii_ws(line)
+    if fields.len() < 2 || fields[0] == "max" {
+        return .None
+    }
+    let .Some(quota) = nix_util.util.string_to_u64(fields[0]) else {
+        return .None
+    }
+    let .Some(period) = nix_util.util.string_to_u64(fields[1]) else {
+        return .None
+    }
+    if period == 0 || quota == 0 {
+        return .None
+    }
+    .Some(((quota - 1) / period) + 1)
+}

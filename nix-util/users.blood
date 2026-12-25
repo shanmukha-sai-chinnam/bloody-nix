@@ -1,0 +1,121 @@
+namespace nix_util.users
+
+// Zero-FFI port of `src/libutil/users.cc` (`93` lines) and
+// `src/libutil/unix/xdg-dirs.cc` (`58` lines).
+//
+// Deferred to `nix_util_os` (Tier C, Phase 6.2):
+// - `getHome()` `getpwuid_r` fallback when `HOME` is unset (returns `UsersError.NoHome` here).
+// - `getUserName`, `isRootUser` (`geteuid`, `getpwuid_r`, `getgrnam`).
+//
+// Differences:
+// - Uses `nix_util.environment_variables.get_env_non_empty` so empty `""` is treated as unset.
+
+/// Errors raised when resolving user or XDG directories.
+@derive(Eq, Show)
+pub enum UsersError {
+    NoHome
+    Fs { err: std.sys.IoError }
+}
+
+/// Returns `$HOME` via `std.sys.Env`, failing with `UsersError.NoHome` if unset or empty
+/// (zero-FFI subset of `nix::getHome`; `getpwuid_r` fallback deferred to `nix_util_os`).
+pub fn get_home() -> str needs { std.sys.Env } fails { UsersError } {
+    match nix_util.environment_variables.get_env_non_empty("HOME") {
+        .Some(h) => h
+        .None => { fail .NoHome }
+    }
+}
+
+/// Returns `$XDG_CACHE_HOME` or `$HOME/.cache` (ports `unix::xdg::getCacheHome`).
+pub fn xdg_cache_home() -> str needs { std.sys.Env } fails { UsersError } {
+    nix_util.environment_variables.get_env_non_empty("XDG_CACHE_HOME") ?? nix_util.fs_nar.join_path(get_home()?, ".cache")
+}
+
+/// Returns `$XDG_CONFIG_HOME` or `$HOME/.config` (ports `unix::xdg::getConfigHome`).
+pub fn xdg_config_home() -> str needs { std.sys.Env } fails { UsersError } {
+    nix_util.environment_variables.get_env_non_empty("XDG_CONFIG_HOME") ?? nix_util.fs_nar.join_path(get_home()?, ".config")
+}
+
+/// Returns `$XDG_DATA_HOME` or `$HOME/.local/share` (ports `unix::xdg::getDataHome`).
+pub fn xdg_data_home() -> str needs { std.sys.Env } fails { UsersError } {
+    nix_util.environment_variables.get_env_non_empty("XDG_DATA_HOME") ?? nix_util.fs_nar.join_path(get_home()?, ".local/share")
+}
+
+/// Returns `$XDG_STATE_HOME` or `$HOME/.local/state` (ports `unix::xdg::getStateHome`).
+pub fn xdg_state_home() -> str needs { std.sys.Env } fails { UsersError } {
+    nix_util.environment_variables.get_env_non_empty("XDG_STATE_HOME") ?? nix_util.fs_nar.join_path(get_home()?, ".local/state")
+}
+
+/// Splits `$XDG_CONFIG_DIRS` (default `"/etc/xdg"`) on `:` (ports `unix::xdg::getConfigDirs`).
+pub fn xdg_config_dirs() -> Vec<str> needs { std.sys.Env } {
+    let raw = nix_util.environment_variables.get_env_non_empty("XDG_CONFIG_DIRS") ?? "/etc/xdg"
+    let out = Vec.new<str>()
+    let bytes = std.bytes.of_str(raw)
+    let bv = bytes.view_of()
+    let start: u64 = 0
+    for i in 0..=bv.len() {
+        if i == bv.len() || bv[i] == ':' {
+            if i > start {
+                out.push(raw[start..i].clone())
+            }
+            start = i + 1
+        }
+    }
+    out
+}
+
+/// Returns `$NIX_CACHE_HOME` or `<xdg_cache_home>/nix` (ports `nix::getCacheDir`).
+pub fn get_cache_dir() -> str needs { std.sys.Env } fails { UsersError } {
+    nix_util.environment_variables.get_env_non_empty("NIX_CACHE_HOME") ?? nix_util.fs_nar.join_path(xdg_cache_home()?, "nix")
+}
+
+/// Returns `$NIX_CONFIG_HOME` or `<xdg_config_home>/nix` (ports `nix::getConfigDir`).
+pub fn get_config_dir() -> str needs { std.sys.Env } fails { UsersError } {
+    nix_util.environment_variables.get_env_non_empty("NIX_CONFIG_HOME") ?? nix_util.fs_nar.join_path(xdg_config_home()?, "nix")
+}
+
+/// Returns `[get_config_dir(), <dir>/nix for dir in xdg_config_dirs()]`
+/// (ports `nix::getConfigDirs`).
+pub fn get_config_dirs() -> Vec<str> needs { std.sys.Env } fails { UsersError } {
+    let out = Vec.new<str>()
+    out.push(get_config_dir()?)
+    let xdg = xdg_config_dirs()
+    for i in 0..xdg.len() {
+        out.push(nix_util.fs_nar.join_path(xdg[i], "nix"))
+    }
+    out
+}
+
+/// Returns `$NIX_DATA_HOME` or `<xdg_data_home>/nix` (ports `nix::getDataDir`).
+pub fn get_data_dir() -> str needs { std.sys.Env } fails { UsersError } {
+    nix_util.environment_variables.get_env_non_empty("NIX_DATA_HOME") ?? nix_util.fs_nar.join_path(xdg_data_home()?, "nix")
+}
+
+/// Returns `$NIX_STATE_HOME` or `<xdg_state_home>/nix` (ports `nix::getStateDir`).
+pub fn get_state_dir() -> str needs { std.sys.Env } fails { UsersError } {
+    nix_util.environment_variables.get_env_non_empty("NIX_STATE_HOME") ?? nix_util.fs_nar.join_path(xdg_state_home()?, "nix")
+}
+
+/// Ensures `get_state_dir()` exists and returns its path (ports `nix::createNixStateDir`).
+pub fn create_nix_state_dir() -> str needs { std.sys.Env, std.sys.Fs } fails { UsersError } {
+    let dir = get_state_dir()?
+    std.sys.Fs.make_dir_all(dir) catch {
+        err => { fail .Fs { err: err } }
+    }
+    dir
+}
+
+/// Expands leading `~` or `~/` using `get_home()` (ports `nix::expandTilde`).
+pub fn expand_tilde(path: str) -> str needs { std.sys.Env } fails { UsersError } {
+    if path == "~" {
+        return get_home()?
+    }
+    if path.starts_with("~/") {
+        let rest = path[2..path.len()].clone()
+        if rest.is_empty() {
+            return get_home()?
+        }
+        return nix_util.fs_nar.join_path(get_home()?, rest)
+    }
+    path.clone()
+}

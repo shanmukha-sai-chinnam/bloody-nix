@@ -42,6 +42,7 @@ bloody-nix/
     ├── base_nix32.blood
     ├── caching_source_accessor.blood
     ├── canon_path.blood
+    ├── cgroup.blood
     ├── checked_arithmetic.blood
     ├── chunked_vector.blood
     ├── compression.blood
@@ -54,6 +55,7 @@ bloody-nix/
     ├── english.blood
     ├── environment_variables.blood
     ├── error.blood
+    ├── executable_path.blood
     ├── exit.blood
     ├── experimental_features.blood
     ├── file_content_address.blood
@@ -67,6 +69,7 @@ bloody-nix/
     ├── hilite.blood
     ├── json_utils.blood
     ├── library_versions.blood
+    ├── library_versions_init.blood
     ├── logging.blood
     ├── lru_cache.blood
     ├── memo.blood
@@ -97,6 +100,7 @@ bloody-nix/
     ├── topo_sort.blood
     ├── union_source_accessor.blood
     ├── url.blood
+    ├── users.blood
     ├── util.blood
     ├── with_top.blood
     ├── xml_writer.blood
@@ -181,6 +185,10 @@ bloody-nix/
 | `pool` | `Sync<State>` mutex, `condition_variable` wait, RAII handle | Single-threaded pool with explicit `with_resource`/`release`/`is_quiescent` and `PoolError.Exhausted` (concurrency deferred to Phase 6.3) |
 | `exit` | `Exit` subclass of `std::exception` | Typed `@derive(Copy, Eq, Show) pub struct Exit { status: i32 }` |
 | `library_versions` | Global singleton / static constructor registration | Explicit `LibraryVersionRegistry` backed by `std.BTreeMap<str, str>` (`emplace` first-registration-wins) |
+| `executable_path` | Windows `;`, `assert` on `/`, `lexically_normal()` | POSIX `:` only, fails `ContainsSlash`, predicate `is_executable`, returns `join_path(dir, exe)` |
+| `library_versions_init` | Registers C/C++ libs (`libblake3`, `libcrypto`, `libarchive`, `boost`, etc.) | Registers pure-Blood zero-FFI equivalents (`blood_blake3`, `blood_crypto`, `blood_gzip`, `blood_zstd`, `blood_tar`) |
+| `users` / `xdg-dirs` | `getpwuid_r` fallback, `getUserName`, `isRootUser`, `getEnvOs` empty-present | Zero-FFI `std.sys.Env` subset using `get_env_non_empty` (empty treated as unset); POSIX lookups deferred to `nix_util_os` |
+| `cgroup` | `getmntent` wrapper, `destroyCgroup` (`kill`/`rmdir`/sleep) | Pure parsers (`parse_cgroup2_mount`, `parse_cgroups`, `parse_cgroup_stats`, `parse_cpu_max`) + `get_cgroup_stats`; `destroyCgroup` deferred to `nix_util_os` |
 
 ## Toolchain Notes
 
