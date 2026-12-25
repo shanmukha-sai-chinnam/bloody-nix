@@ -41,4 +41,13 @@ test "compare_versions matches nix builtins.compareVersions rules" {
     assert compare_versions("01", "1") == 0i32
     assert compare_versions("", "") == 0i32
     assert compare_versions("", "0") == -1i32
+
+    // Adversarial edge cases verified vs `nix 2.35.6` (`string2Int<int>` 32-bit range).
+    assert compare_versions("1.0", "1.0pre") == 1i32
+    assert compare_versions("1.0pre", "1.0alpha") == -1i32
+    assert compare_versions("1.0..2", "1.0.2") == 0i32
+    assert compare_versions("2147483647", "2") == 1i32
+    assert compare_versions("2147483648", "2") == -1i32
+    assert compare_versions("3000000000", "2") == -1i32
+    assert parse_drv_name("trailing-").version == ""
 }

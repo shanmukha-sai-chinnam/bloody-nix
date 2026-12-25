@@ -85,9 +85,20 @@ pub fn next_component(s: str, pos: u64) -> (str, u64) {
     (s[start..p].clone(), p)
 }
 
+priv fn parse_i32_opt(s: str) -> Option<i64> {
+    let .Some(v) = nix_util.util.string_to_i64(s) else {
+        return .None
+    }
+    // Match upstream C++ `string2Int<int>` (32-bit signed range).
+    if v < -2147483648i64 || v > 2147483647i64 {
+        return .None
+    }
+    .Some(v)
+}
+
 priv fn components_lt(c1: str, c2: str) -> bool {
-    let n1 = nix_util.util.string_to_i64(c1)
-    let n2 = nix_util.util.string_to_i64(c2)
+    let n1 = parse_i32_opt(c1)
+    let n2 = parse_i32_opt(c2)
     if n1 is .Some(a) && n2 is .Some(b) {
         return a < b
     }
