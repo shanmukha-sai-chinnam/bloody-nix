@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | Split into 6.1–6.6 (zero-FFI `nix_util` done · `nix_util_os` + `nix_store`) | In progress (220 / 220 tests) |
+| Phase 6 | 6.1–6.3 zero-FFI `nix_util` done (`78`) · `nix_util_os` (`1`) · `nix_store` (`10`) | In progress (221 / 221 tests) |
 
 ## Easy — Pure Logic (18 / 18 files · 3,136 C++ lines)
 
@@ -149,6 +149,7 @@ Remaining in 6.2 (deferred POSIX/`nix-util-os`):
 | `outputs-spec.cc` | `nix-store/outputs_spec.blood` | 182 | `outputs_spec_tests.blood` (`*`, sorted dedup names, union/subset, `^` caret syntax) |
 | `store-reference.cc` | `nix-store/store_reference.blood` | 202 | `store_reference_tests.blood` (`auto`/`daemon`/`local`/path/URL + query params) |
 | `downstream-placeholder.cc` | `nix-store/downstream_placeholder.blood` | 96 | `downstream_placeholder_tests.blood` (`unknown_ca_output`, `unknown_derivation`, `.drv` check) |
+| `realisation.cc` | `nix-store/realisation.blood` | 163 | `realisation_tests.blood` (`DrvOutput` parse/render, `Realisation`, `RealisedPath`) |
 
 ### 6.5 — `libexpr`
 - Lexer/parser, AST, value representation, core evaluator

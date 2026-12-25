@@ -1,0 +1,46 @@
+namespace nix_store.realisation
+
+// Tests for `nix_store.realisation`.
+
+test "DrvOutput parse, render, to_str, and RealisedPath.path" {
+    let store = nix_store.store_dir_config.default_config()
+    let raw = "/nix/store/00000000000000000000000000000000-foo.drv^out"
+    let d = parse_drv_output(store, raw)?
+    assert d.output_name == "out"
+    assert d.render(store) == raw
+    assert d.to_str() == "00000000000000000000000000000000-foo.drv^out"
+
+    let out_sp = nix_store.store_path.parse("11111111111111111111111111111111-foo")?
+    let rp_opaque = RealisedPath.Opaque { path: out_sp.clone() }
+    assert rp_opaque.path() == out_sp
+
+    let rp_built = RealisedPath.Built {
+        realisation: Realisation {
+            id: d,
+            out_path: out_sp.clone(),
+            signatures: [],
+            dependent_realisations: [],
+        },
+    }
+    assert rp_built.path() == out_sp
+
+    let missing_caret = try {
+        let _ = parse_drv_output(store, "/nix/store/00000000000000000000000000000000-foo.drv")?
+        false
+    } catch {
+        RealisationError.InvalidDrvOutputId { .. } => true
+        RealisationError.StoreDir { .. } => false
+        RealisationError.MissingRealisation { .. } => false
+    }
+    assert missing_caret
+
+    let empty_out = try {
+        let _ = parse_drv_output(store, "/nix/store/00000000000000000000000000000000-foo.drv^")?
+        false
+    } catch {
+        RealisationError.InvalidDrvOutputId { .. } => true
+        RealisationError.StoreDir { .. } => false
+        RealisationError.MissingRealisation { .. } => false
+    }
+    assert empty_out
+}

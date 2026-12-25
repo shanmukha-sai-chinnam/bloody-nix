@@ -1,0 +1,98 @@
+namespace nix_store.realisation
+
+// Zero-FFI port of `src/libstore/realisation.cc` (`163` lines) and
+// `src/libstore/include/nix/store/realisation.hh`.
+//
+// Deferred: JSON `fingerprint` / `sign` / `checkSignatures` (uses canonical
+// `std.json.Value.encode` once JSON serialization of `Realisation` is wired).
+
+/// Errors raised when parsing derivation output IDs.
+@derive(Eq, Show)
+pub enum RealisationError {
+    InvalidDrvOutputId { raw: str, reason: str }
+    StoreDir { err: nix_store.store_dir_config.StoreDirError }
+    MissingRealisation { drv_path: str, output_name: str }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn RealisationError.message(err: RealisationError) -> str {
+    match err {
+        .InvalidDrvOutputId { raw, reason } => "Invalid derivation output id '${raw}': ${reason}"
+        .StoreDir { err: s } => s.message()
+        .MissingRealisation { drv_path, output_name } => "cannot operate on output '${output_name}' of the unbuilt derivation '${drv_path}'"
+    }
+}
+
+/// Key identifying a specific output of a derivation (`<drv-path>^<output>`)
+/// (ports `nix::DrvOutput`).
+@derive(Eq, Ord, Hash, Show)
+pub struct DrvOutput {
+    pub drv_path: nix_store.store_path.StorePath
+    pub output_name: str
+}
+
+/// Parses `"<store-dir>/<drv>^<output>"` (ports `DrvOutput::parse`).
+pub fn parse_drv_output(
+    store: nix_store.store_dir_config.StoreDirConfig,
+    raw: str,
+) -> DrvOutput fails { RealisationError } {
+    let bytes = std.bytes.of_str(raw)
+    let bv = bytes.view_of()
+    let caret_opt: Option<u64> = .None
+    for i in 0..bv.len() {
+        if bv[i] == '^' {
+            caret_opt = .Some(i)
+        }
+    }
+    let .Some(pos) = caret_opt else {
+        fail .InvalidDrvOutputId { raw: raw.clone(), reason: "missing '^'" }
+    }
+    let drv_str = raw[0..pos].clone()
+    let out_name = raw[(pos + 1u64)..bv.len()].clone()
+    if out_name.is_empty() {
+        fail .InvalidDrvOutputId { raw: raw.clone(), reason: "empty output name" }
+    }
+    let sp = store.parse_store_path(drv_str) catch {
+        err => { fail .StoreDir { err: err } }
+    }
+    DrvOutput { drv_path: sp, output_name: out_name }
+}
+
+/// Renders `"<store-dir>/<drv>^<output>"` (ports `DrvOutput::render`).
+pub fn DrvOutput.render(
+    d: DrvOutput,
+    store: nix_store.store_dir_config.StoreDirConfig,
+) -> str {
+    "${store.print_store_path(d.drv_path)}^${d.output_name}"
+}
+
+/// Renders `"<drv-basename>^<output>"` (ports `DrvOutput::to_string`).
+pub fn DrvOutput.to_str(d: DrvOutput) -> str {
+    "${d.drv_path.base_name}^${d.output_name}"
+}
+
+/// Realisation mapping a `DrvOutput` to its built output store path
+/// (ports `nix::Realisation`).
+@derive(Eq, Show)
+pub struct Realisation {
+    pub id: DrvOutput
+    pub out_path: nix_store.store_path.StorePath
+    pub signatures: Vec<nix_store.path_info.NamedSignature>
+    pub dependent_realisations: Vec<(DrvOutput, nix_store.store_path.StorePath)>
+}
+
+/// Either an opaque store path or a realised derivation output
+/// (ports `nix::RealisedPath`).
+@derive(Eq, Show)
+pub enum RealisedPath {
+    Opaque { path: nix_store.store_path.StorePath }
+    Built { realisation: Realisation }
+}
+
+/// Returns the underlying store path (ports `RealisedPath::path`).
+pub fn RealisedPath.path(rp: RealisedPath) -> nix_store.store_path.StorePath {
+    match rp {
+        .Opaque { path } => path.clone()
+        .Built { realisation } => realisation.out_path.clone()
+    }
+}

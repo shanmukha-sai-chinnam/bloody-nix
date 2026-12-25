@@ -38,6 +38,7 @@ bloody-nix/
 │   ├── nar_info.blood
 │   ├── outputs_spec.blood
 │   ├── path_info.blood
+│   ├── realisation.blood
 │   ├── store_dir_config.blood
 │   ├── store_path.blood
 │   ├── store_reference.blood
@@ -231,6 +232,7 @@ bloody-nix/
 | `nix_store.outputs_spec` | nlohmann JSON serializers | `OutputsSpec` (`All`, sorted `Names`, `union_with`, `is_subset_of`) and `ExtendedOutputsSpec` (`^` caret parsing) |
 | `nix_store.store_reference` | Unbracketed IPv6 ZoneID shim, JSON serializers | `Auto`/`Daemon`/`Local`/`Specified` URI + query parsing reusing `nix_util.url` |
 | `nix_store.downstream_placeholder` | `DrvRef` JSON serializers | `DownstreamPlaceholder` (`unknown_ca_output`, `unknown_derivation`, `render`) |
+| `nix_store.realisation` | JSON `fingerprint`/`sign`/`checkSignatures` | `DrvOutput` (`parse`, `render`, `to_str`), `Realisation`, `RealisedPath` |
 
 ## Toolchain Notes
 
