@@ -1,0 +1,259 @@
+namespace nix_store.worker_protocol
+
+// Zero-FFI port of `src/libstore/include/nix/store/worker-protocol.hh` (`400` lines)
+// and handshake/op framing from `src/libstore/worker-protocol.cc`.
+//
+// Wire constants and codecs for talking to `nix-daemon` over Unix sockets
+// (`unix://`) or SSH (`ssh-ng://`). Actual socket I/O stays isolated in OS/CLI crates.
+
+pub const WORKER_MAGIC_1: u64 = 0x6e697863u64
+pub const WORKER_MAGIC_2: u64 = 0x6478696fu64
+
+pub const PROTOCOL_VERSION: u64 = (1u64 << 8u8) | 39u64
+pub const MINIMUM_PROTOCOL_VERSION: u64 = (1u64 << 8u8) | 18u64
+
+pub const STDERR_NEXT: u64 = 0x6f6c6d67u64
+pub const STDERR_READ: u64 = 0x64617461u64
+pub const STDERR_WRITE: u64 = 0x64617416u64
+pub const STDERR_LAST: u64 = 0x616c7473u64
+pub const STDERR_ERROR: u64 = 0x63787470u64
+pub const STDERR_START_ACTIVITY: u64 = 0x53545254u64
+pub const STDERR_STOP_ACTIVITY: u64 = 0x53544f50u64
+pub const STDERR_RESULT: u64 = 0x52534c54u64
+
+/// Extracts the major protocol version byte.
+pub fn protocol_major(wire: u64) -> u64 {
+    (wire & 0xff00u64) >> 8u8
+}
+
+/// Extracts the minor protocol version byte.
+pub fn protocol_minor(wire: u64) -> u64 {
+    wire & 0x00ffu64
+}
+
+/// Packs `(major, minor)` into the wire protocol version integer.
+pub fn protocol_version(major: u64, minor: u64) -> u64 {
+    ((major & 0xffu64) << 8u8) | (minor & 0xffu64)
+}
+
+/// Errors raised while negotiating or decoding the worker protocol.
+@derive(Eq, Show)
+pub enum WorkerProtoError {
+    BadMagic { got: u64 }
+    UnsupportedVersion { got: u64, min: u64 }
+    UnknownOp { raw: u64 }
+    Wire { err: nix_util.serialise.SerialiseError }
+    RemoteError { message: str }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn WorkerProtoError.message(err: WorkerProtoError) -> str {
+    match err {
+        .BadMagic { got } => "protocol mismatch: expected WORKER_MAGIC_2 (0x6478696f), got ${got}"
+        .UnsupportedVersion { got, min } => "unsupported daemon protocol version ${protocol_major(got)}.${protocol_minor(got)} (minimum ${protocol_major(min)}.${protocol_minor(min)})"
+        .UnknownOp { raw } => "unknown worker protocol op ${raw}"
+        .Wire { err: w } => "wire error: ${w}"
+        .RemoteError { message } => "nix-daemon error: ${message}"
+    }
+}
+
+/// Worker protocol operation codes (ports `WorkerProto::Op`).
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Op {
+    IsValidPath
+    QueryReferrers
+    AddToStore
+    AddTextToStore
+    BuildPaths
+    EnsurePath
+    AddTempRoot
+    AddIndirectRoot
+    SyncWithGC
+    FindRoots
+    QueryDeriver
+    SetOptions
+    CollectGarbage
+    QuerySubstitutablePathInfo
+    QueryDerivationOutputs
+    QueryAllValidPaths
+    QueryPathInfo
+    QueryDerivationOutputNames
+    QueryPathFromHashPart
+    QuerySubstitutablePathInfos
+    QueryValidPaths
+    QuerySubstitutablePaths
+    QueryValidDerivers
+    OptimiseStore
+    VerifyStore
+    BuildDerivation
+    AddSignatures
+    NarFromPath
+    AddToStoreNar
+    QueryMissing
+    QueryDerivationOutputMap
+    RegisterDrvOutput
+    QueryRealisation
+    AddMultipleToStore
+    AddBuildLog
+    BuildPathsWithResults
+    AddPermRoot
+    AddTempRoots
+    SubmitOutput
+    AddToStoreScanning
+}
+
+/// Encodes an `Op` to its exact upstream `uint64_t` wire value.
+pub fn Op.to_wire(op: Op) -> u64 {
+    match op {
+        .IsValidPath => 1u64
+        .QueryReferrers => 6u64
+        .AddToStore => 7u64
+        .AddTextToStore => 8u64
+        .BuildPaths => 9u64
+        .EnsurePath => 10u64
+        .AddTempRoot => 11u64
+        .AddIndirectRoot => 12u64
+        .SyncWithGC => 13u64
+        .FindRoots => 14u64
+        .QueryDeriver => 18u64
+        .SetOptions => 19u64
+        .CollectGarbage => 20u64
+        .QuerySubstitutablePathInfo => 21u64
+        .QueryDerivationOutputs => 22u64
+        .QueryAllValidPaths => 23u64
+        .QueryPathInfo => 26u64
+        .QueryDerivationOutputNames => 28u64
+        .QueryPathFromHashPart => 29u64
+        .QuerySubstitutablePathInfos => 30u64
+        .QueryValidPaths => 31u64
+        .QuerySubstitutablePaths => 32u64
+        .QueryValidDerivers => 33u64
+        .OptimiseStore => 34u64
+        .VerifyStore => 35u64
+        .BuildDerivation => 36u64
+        .AddSignatures => 37u64
+        .NarFromPath => 38u64
+        .AddToStoreNar => 39u64
+        .QueryMissing => 40u64
+        .QueryDerivationOutputMap => 41u64
+        .RegisterDrvOutput => 42u64
+        .QueryRealisation => 43u64
+        .AddMultipleToStore => 44u64
+        .AddBuildLog => 45u64
+        .BuildPathsWithResults => 46u64
+        .AddPermRoot => 47u64
+        .AddTempRoots => 49u64
+        .SubmitOutput => 1000u64
+        .AddToStoreScanning => 1001u64
+    }
+}
+
+/// Decodes a wire `uint64_t` into an `Op`.
+pub fn op_from_wire(raw: u64) -> Op fails { WorkerProtoError } {
+    if raw == 1u64 { return .IsValidPath }
+    if raw == 6u64 { return .QueryReferrers }
+    if raw == 7u64 { return .AddToStore }
+    if raw == 8u64 { return .AddTextToStore }
+    if raw == 9u64 { return .BuildPaths }
+    if raw == 10u64 { return .EnsurePath }
+    if raw == 11u64 { return .AddTempRoot }
+    if raw == 12u64 { return .AddIndirectRoot }
+    if raw == 13u64 { return .SyncWithGC }
+    if raw == 14u64 { return .FindRoots }
+    if raw == 18u64 { return .QueryDeriver }
+    if raw == 19u64 { return .SetOptions }
+    if raw == 20u64 { return .CollectGarbage }
+    if raw == 21u64 { return .QuerySubstitutablePathInfo }
+    if raw == 22u64 { return .QueryDerivationOutputs }
+    if raw == 23u64 { return .QueryAllValidPaths }
+    if raw == 26u64 { return .QueryPathInfo }
+    if raw == 28u64 { return .QueryDerivationOutputNames }
+    if raw == 29u64 { return .QueryPathFromHashPart }
+    if raw == 30u64 { return .QuerySubstitutablePathInfos }
+    if raw == 31u64 { return .QueryValidPaths }
+    if raw == 32u64 { return .QuerySubstitutablePaths }
+    if raw == 33u64 { return .QueryValidDerivers }
+    if raw == 34u64 { return .OptimiseStore }
+    if raw == 35u64 { return .VerifyStore }
+    if raw == 36u64 { return .BuildDerivation }
+    if raw == 37u64 { return .AddSignatures }
+    if raw == 38u64 { return .NarFromPath }
+    if raw == 39u64 { return .AddToStoreNar }
+    if raw == 40u64 { return .QueryMissing }
+    if raw == 41u64 { return .QueryDerivationOutputMap }
+    if raw == 42u64 { return .RegisterDrvOutput }
+    if raw == 43u64 { return .QueryRealisation }
+    if raw == 44u64 { return .AddMultipleToStore }
+    if raw == 45u64 { return .AddBuildLog }
+    if raw == 46u64 { return .BuildPathsWithResults }
+    if raw == 47u64 { return .AddPermRoot }
+    if raw == 49u64 { return .AddTempRoots }
+    if raw == 1000u64 { return .SubmitOutput }
+    if raw == 1001u64 { return .AddToStoreScanning }
+    fail .UnknownOp { raw: raw }
+}
+
+/// Encodes the initial client greeting (`WORKER_MAGIC_1`).
+pub fn encode_client_magic() -> Vec<u8> {
+    let w = nix_util.serialise.writer_with_capacity(8u64)
+    w.write_u64_le(WORKER_MAGIC_1)
+    w.into_vec()
+}
+
+/// Parses the daemon's `(WORKER_MAGIC_2, daemon_version)` greeting and returns
+/// the negotiated version (`min(PROTOCOL_VERSION, daemon_version)`).
+pub fn decode_daemon_greeting(data: [u8]) -> u64 fails { WorkerProtoError } {
+    let r = nix_util.serialise.reader_from_slice(data)
+    let magic = r.read_u64_le() catch {
+        err => { fail .Wire { err: err } }
+    }
+    if magic != WORKER_MAGIC_2 {
+        fail .BadMagic { got: magic }
+    }
+    let daemon_ver = r.read_u64_le() catch {
+        err => { fail .Wire { err: err } }
+    }
+    if daemon_ver < MINIMUM_PROTOCOL_VERSION {
+        fail .UnsupportedVersion { got: daemon_ver, min: MINIMUM_PROTOCOL_VERSION }
+    }
+    if daemon_ver < PROTOCOL_VERSION {
+        daemon_ver
+    } else {
+        PROTOCOL_VERSION
+    }
+}
+
+/// Encodes the client version reply and optional CPU affinity / reserve flags.
+pub fn encode_client_handshake_reply(version: u64, features: [str]) -> Vec<u8> {
+    let w = nix_util.serialise.writer()
+    w.write_u64_le(version)
+    if protocol_minor(version) >= 38u64 {
+        w.write_strings(features)
+    }
+    // Affinity (14+), reserve space (11+)
+    w.write_u64_le(0u64)
+    w.write_u64_le(0u64)
+    w.into_vec()
+}
+
+/// Encodes an `Op.IsValidPath` request frame for `store_path`.
+pub fn encode_is_valid_path_request(
+    store: nix_store.store_dir_config.StoreDirConfig,
+    sp: nix_store.store_path.StorePath,
+) -> Vec<u8> {
+    let w = nix_util.serialise.writer()
+    w.write_u64_le(Op.IsValidPath.to_wire())
+    nix_store.common_protocol.write_store_path(mut w, store, sp)
+    w.into_vec()
+}
+
+/// Encodes an `Op.QueryPathInfo` request frame for `store_path`.
+pub fn encode_query_path_info_request(
+    store: nix_store.store_dir_config.StoreDirConfig,
+    sp: nix_store.store_path.StorePath,
+) -> Vec<u8> {
+    let w = nix_util.serialise.writer()
+    w.write_u64_le(Op.QueryPathInfo.to_wire())
+    nix_store.common_protocol.write_store_path(mut w, store, sp)
+    w.into_vec()
+}

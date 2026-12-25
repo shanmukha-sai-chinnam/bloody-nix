@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`1`) · `nix_store` (`19`) · `nix_expr` (`15`) · `bloody-nix-eval` | 115 modules (277 / 277 tests) |
+| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`1`) · `nix_store` (`20`) · `nix_expr` (`15`) · `bloody-nix-eval` | 116 modules (280 / 280 tests) |
 | Phase A | Store engine, daemon RPC, SQLite DB & GC (`nix_store`, `nix_util_os`, `nix_store_os`) | Next |
 | Phase B | Full lazy evaluator (`${...}`, closures, thunks, contexts, `builtins.*`, `--file`) | Planned |
 | Phase C | Sandboxed Linux builder (`crates/nix-builder`, namespaces, FODs, build logs) | Planned |
@@ -166,6 +166,7 @@ Remaining in 6.2 (deferred POSIX/`nix-util-os`):
 | `common-protocol.cc` | `crates/nix-store/common_protocol.blood` | 153 | `common_protocol_tests.blood` (wire round-trips, `0..=14` status table, `HashMismatch`→`5`) |
 | `export-import.cc` | `crates/nix-store/export_import.blood` | 97 | `export_import_tests.blood` (multi-NAR export/import stream, `EXPORT_MAGIC`, hash-change & bad-tag guards) |
 | `make-content-addressed.cc` | `crates/nix-store/make_content_addressed.blood` | 84 | `make_content_addressed_tests.blood` (dependency remap, self-ref masking, deterministic CA hash) |
+| `worker-protocol.hh` | `crates/nix-store/worker_protocol.blood` | 400 | `worker_protocol_tests.blood` (`WORKER_MAGIC_1/2`, `Op` table, handshake negotiation, request frames) |
 
 ### 6.5 — `libexpr` *(zero-FFI `nix_expr` crate started)*
 

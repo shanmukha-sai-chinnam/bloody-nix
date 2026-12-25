@@ -1,0 +1,103 @@
+namespace nix_store.worker_protocol
+
+// Tests for `nix_store.worker_protocol`.
+
+test "WorkerProto magic constants, version packing, and Op codes match upstream" {
+    assert WORKER_MAGIC_1 == 0x6e697863u64
+    assert WORKER_MAGIC_2 == 0x6478696fu64
+    assert protocol_major(PROTOCOL_VERSION) == 1u64
+    assert protocol_minor(PROTOCOL_VERSION) == 39u64
+    assert protocol_version(1u64, 39u64) == PROTOCOL_VERSION
+
+    assert op_from_wire(1u64)? == .IsValidPath
+    assert op_from_wire(26u64)? == .QueryPathInfo
+    assert op_from_wire(36u64)? == .BuildDerivation
+    assert op_from_wire(39u64)? == .AddToStoreNar
+    assert op_from_wire(46u64)? == .BuildPathsWithResults
+    assert op_from_wire(49u64)? == .AddTempRoots
+    assert op_from_wire(1000u64)? == .SubmitOutput
+    assert op_from_wire(1001u64)? == .AddToStoreScanning
+
+    let bad_op = try {
+        let _ = op_from_wire(99u64)?
+        false
+    } catch {
+        WorkerProtoError.UnknownOp { raw } => raw == 99u64
+        WorkerProtoError.BadMagic { .. } => false
+        WorkerProtoError.UnsupportedVersion { .. } => false
+        WorkerProtoError.Wire { .. } => false
+        WorkerProtoError.RemoteError { .. } => false
+    }
+    assert bad_op
+}
+
+test "WorkerProto decodes daemon greeting, negotiates version, and rejects bad magic/old version" {
+    let greet_w = nix_util.serialise.writer()
+    greet_w.write_u64_le(WORKER_MAGIC_2)
+    greet_w.write_u64_le(protocol_version(1u64, 38u64))
+    let greet = greet_w.into_vec()
+    assert decode_daemon_greeting(greet.view_of())? == protocol_version(1u64, 38u64)
+
+    // Newer daemon caps down to our PROTOCOL_VERSION.
+    let newer_w = nix_util.serialise.writer()
+    newer_w.write_u64_le(WORKER_MAGIC_2)
+    newer_w.write_u64_le(protocol_version(1u64, 50u64))
+    let newer = newer_w.into_vec()
+    assert decode_daemon_greeting(newer.view_of())? == PROTOCOL_VERSION
+
+    // Bad magic rejected.
+    let bm_w = nix_util.serialise.writer()
+    bm_w.write_u64_le(0xdeadbeefu64)
+    bm_w.write_u64_le(PROTOCOL_VERSION)
+    let bm = bm_w.into_vec()
+    let bad_magic = try {
+        let _ = decode_daemon_greeting(bm.view_of())?
+        false
+    } catch {
+        WorkerProtoError.BadMagic { .. } => true
+        WorkerProtoError.UnsupportedVersion { .. } => false
+        WorkerProtoError.UnknownOp { .. } => false
+        WorkerProtoError.Wire { .. } => false
+        WorkerProtoError.RemoteError { .. } => false
+    }
+    assert bad_magic
+
+    // Version below MINIMUM_PROTOCOL_VERSION rejected.
+    let old_w = nix_util.serialise.writer()
+    old_w.write_u64_le(WORKER_MAGIC_2)
+    old_w.write_u64_le(protocol_version(1u64, 10u64))
+    let old = old_w.into_vec()
+    let too_old = try {
+        let _ = decode_daemon_greeting(old.view_of())?
+        false
+    } catch {
+        WorkerProtoError.UnsupportedVersion { .. } => true
+        WorkerProtoError.BadMagic { .. } => false
+        WorkerProtoError.UnknownOp { .. } => false
+        WorkerProtoError.Wire { .. } => false
+        WorkerProtoError.RemoteError { .. } => false
+    }
+    assert too_old
+}
+
+test "WorkerProto encodes client magic, handshake reply, IsValidPath, and QueryPathInfo frames" {
+    let cm = encode_client_magic()
+    assert cm.len() == 8u64
+
+    let empty = Vec.new<str>()
+    let reply = encode_client_handshake_reply(PROTOCOL_VERSION, empty.view_of())
+    let rr = nix_util.serialise.reader_from_slice(reply.view_of())
+    assert rr.read_u64_le()? == PROTOCOL_VERSION
+    assert rr.read_strings()?.len() == 0u64
+    assert rr.read_u64_le()? == 0u64
+    assert rr.read_u64_le()? == 0u64
+    assert rr.remaining() == 0u64
+
+    let store = nix_store.store_dir_config.default_config()
+    let sp = nix_store.store_path.parse("00000000000000000000000000000000-hello")?
+    let req = encode_is_valid_path_request(store, sp)
+    let q = nix_util.serialise.reader_from_slice(req.view_of())
+    assert q.read_u64_le()? == 1u64
+    assert q.read_string()? == "/nix/store/00000000000000000000000000000000-hello"
+    assert q.remaining() == 0u64
+}

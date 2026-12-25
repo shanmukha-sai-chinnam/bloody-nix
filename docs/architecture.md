@@ -89,6 +89,7 @@ bloody-nix/
     │   ├── store_dir_config.blood
     │   ├── store_path.blood
     │   ├── store_reference.blood
+    │   ├── worker_protocol.blood
     │   ├── fuzz_tests.blood
     │   └── *_tests.blood
     ├── nix-util-os/
