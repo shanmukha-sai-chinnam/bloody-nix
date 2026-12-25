@@ -1,0 +1,76 @@
+namespace nix_util.unix_domain_socket
+
+// Tests for `nix_util.unix_domain_socket` (zero-FFI via `std.sys.Unix` + `std.sys.Fs`).
+
+test "validate_socket_path rejects empty and >107 byte paths" {
+    validate_socket_path("/tmp/ok.sock")?
+
+    let empty_err = try {
+        validate_socket_path("")?
+        false
+    } catch {
+        SocketError.EmptyPath => true
+        SocketError.PathTooLong { .. } => false
+        SocketError.Io { .. } => false
+    }
+    assert empty_err
+
+    let long_buf = std.bytes.Bytes.with_capacity(110u64)
+    long_buf.push_byte('/')
+    for _ in 0..108 {
+        long_buf.push_byte('a')
+    }
+    let long_path = long_buf.into_str_lossy()
+    let long_err = try {
+        validate_socket_path(long_path)?
+        false
+    } catch {
+        SocketError.PathTooLong { len, .. } => len == 109u64
+        SocketError.EmptyPath => false
+        SocketError.Io { .. } => false
+    }
+    assert long_err
+}
+
+test "Unix domain socket pair and listen/connect/accept/peer round-trip" {
+    provide { std.sys.Unix.Live, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        // 1. Socket pair round-trip
+        let (a, b) = pair()?
+        defer std.sys.Fs.close_quiet(move a)
+        defer std.sys.Fs.close_quiet(move b)
+
+        let payload = std.bytes.of_str("ping")
+        std.sys.Fs.write_all(a, payload.view_of())?
+        let buf = std.bytes.Bytes.with_capacity(16u64)
+        let n = std.sys.Fs.read_some(b, mut buf)?
+        assert n == 4u64
+        assert std.text.from_utf8_slice(buf.view_of())? == "ping"
+
+        let creds = peer_credentials(b)?
+        assert creds.uid() >= 0u32
+
+        // 2. Listen / connect / accept round-trip
+        let tmp = nix_util.file_system.default_temp_dir()
+        let dir = nix_util.fs_nar.join_path(tmp, "bloody_nix_uds_${nix_util.current_process.get_pid()}")
+        nix_util.file_system.delete_path(dir)?
+        nix_util.file_system.create_dir(dir, 0o700u32)?
+        defer {
+            let _ = try { nix_util.file_system.delete_path(dir)? } catch { e => { let _ = e } }
+        }
+        let sock_path = nix_util.fs_nar.join_path(dir, "s.sock")
+        let listener = create_listening_socket(sock_path, 0o600u32)?
+        defer std.sys.Fs.close_quiet(move listener)
+
+        let client = connect(sock_path)?
+        defer std.sys.Fs.close_quiet(move client)
+        let server = accept(listener)?
+        defer std.sys.Fs.close_quiet(move server)
+
+        let msg = std.bytes.of_str("hello-uds")
+        std.sys.Fs.write_all(client, msg.view_of())?
+        let rbuf = std.bytes.Bytes.with_capacity(32u64)
+        let rn = std.sys.Fs.read_some(server, mut rbuf)?
+        assert rn == 9u64
+        assert std.text.from_utf8_slice(rbuf.view_of())? == "hello-uds"
+    }
+}

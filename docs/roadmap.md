@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | Split into 6.1–6.6 (6.1: 13 `.cc` + 11 `.hh` · 6.2: 4 zero-FFI subsets) | In progress (198 / 198 tests) |
+| Phase 6 | Split into 6.1–6.6 (6.1: 14 `.cc` + 11 `.hh` · 6.2: 5 zero-FFI subsets) | In progress (201 / 201 tests) |
 
 ## Easy — Pure Logic (18 / 18 files · 3,136 C++ lines)
 
@@ -73,9 +73,9 @@ OS FD and Boost.Coroutine2 stream classes from `serialise.cc` are deferred to Me
 
 ## Phase 6 — Subphases & Exhaustive Gap Inventory
 
-Ground truth against `upstream/nix/src/libutil`: **`64` top-level `.cc` files** (`60` covered by Blood modules; `4` remaining below, plus partial POSIX parts of `users.cc`, `signals.cc`, `processes.cc`), **`42` header-only `.hh` files**, and **`8` source subdirs** (`async/`, `linux/`, `unix/`, `darwin/`, `freebsd/`, `windows/`, `memory-source-accessor/`, `widecharwidth/`).
+Ground truth against `upstream/nix/src/libutil`: **`64` top-level `.cc` files** (`62` covered by Blood modules; `2` remaining below, plus deferred POSIX parts in `nix_util_os`), **`42` header-only `.hh` files**, and **`8` source subdirs** (`async/`, `linux/`, `unix/`, `darwin/`, `freebsd/`, `windows/`, `memory-source-accessor/`, `widecharwidth/`).
 
-### 6.1 — Remaining `libutil` helpers, accessors & header-only utilities *(in progress · 13 `.cc` + 11 `.hh` done)*
+### 6.1 — Remaining `libutil` helpers, accessors & header-only utilities *(in progress · 14 `.cc` + 11 `.hh` done)*
 
 | Upstream File | Blood Module | C++ Lines | Tests / Verification |
 |---|---|---:|---|
@@ -92,6 +92,7 @@ Ground truth against `upstream/nix/src/libutil`: **`64` top-level `.cc` files** 
 | `library-versions.cc` | `nix-util/library_versions.blood` | 31 | `library_versions_tests.blood` (`LibraryVersionRegistry` backed by `std.BTreeMap`) |
 | `executable-path.cc` | `nix-util/executable_path.blood` | 100 | `executable_path_tests.blood` (`parse`/`render`/`find_name`/`find_path`/`load`) |
 | `register-library-versions.cc` | `nix-util/library_versions_init.blood` | 68 | `library_versions_init_tests.blood` (pure-Blood zero-FFI component versions) |
+| `current-process.cc` *(zero-FFI subset)* | `nix-util/current_process.blood` | 139 | `current_process_tests.blood` (`get_pid`, `get_self_exe`, `get_max_cpu` via `cgroup`) |
 | `alignment.hh` | `nix-util/alignment.blood` | 28 | `alignment_tests.blood` (`u8`/`u32`/`u64`, non-power-of-two, overflow) |
 | `split.hh` | `nix-util/split.blood` | 38 | `split_tests.blood` (`split_prefix_to`, `split_prefix`) |
 | `repair-flag.hh` | `nix-util/repair_flag.blood` | 9 | type-only (`NoRepair` / `Repair`) |
@@ -104,15 +105,15 @@ Ground truth against `upstream/nix/src/libutil`: **`64` top-level `.cc` files** 
 | `pool.hh` | `nix-util/pool.blood` | 226 | `pool_tests.blood` (single-threaded pool, `with_resource`/`release`, `is_quiescent`) |
 | `pos-idx.hh` | `nix-util/pos_idx.blood` | 65 | `pos_idx_tests.blood` (`NO_POS`, `is_valid`, `Ord`, `Eq`, `hash_u64`) |
 
-Remaining top-level `.cc` in 6.1 (**2 files**):
-- `bump-memory-resource.cc` (`130`), `current-process.cc` (`139`)
+Remaining top-level `.cc` in 6.1 (**1 file**, Tier C `nix_util_os`):
+- `bump-memory-resource.cc` (`130` — `mmap`/`munmap`/`madvise`/`getrlimit`)
 
 Remaining pure-logic header-only utilities in 6.1:
 - `file-system-at.hh` (`270` lines + `file-system-at.cc` test — `*at` FDs, Phase 6.2)
 - `widecharwidth/` (`1` file, `419` lines — compact subset currently in `terminal.blood`)
 - `memory-source-accessor/` (`1` file, `171` lines — verify parity against `memory_source_accessor.blood`)
 
-### 6.2 — OS & IPC primitives (Linux-first · Batches 1–2 zero-FFI done; 1 `.cc` + 2 subdirs remaining)
+### 6.2 — OS & IPC primitives (Linux-first · all 4 top-level `.cc` zero-FFI subsets done)
 
 | Upstream File | Blood Module | C++ Lines | Tests / Verification |
 |---|---|---:|---|
@@ -120,10 +121,10 @@ Remaining pure-logic header-only utilities in 6.1:
 | `linux/cgroup.cc` *(read-only/parsers)* | `nix-util/cgroup.blood` | 189 | `cgroup_tests.blood` (`parse_cgroup2_mount`, `parse_cgroups`, `parse_cgroup_stats`, `parse_cpu_max`) |
 | `signals.cc` *(zero-FFI subset)* | `nix-util/signals.blood` | 154 | `signals_tests.blood` (`InterruptState`, token callbacks, `std.sys.Signals.Test`) |
 | `processes.cc` *(zero-FFI subset)* | `nix-util/processes.blood` | 99 | `processes_tests.blood` (`status_ok`, `status_to_string`, `run_program`, `run_program_stdout`) |
+| `unix-domain-socket.cc` *(zero-FFI subset)* | `nix-util/unix_domain_socket.blood` | 355 | `unix_domain_socket_tests.blood` (`sun_path` guard, `pair`, `listen`/`connect`/`accept`/`peer`) |
 
-Remaining in 6.2 (**1 top-level `.cc`** + deferred POSIX/`nix-util-os`):
-- `unix-domain-socket.cc` (`355`)
-- Deferred POSIX parts of `users.cc` (`getpwuid_r` fallback, `getUserName`, `isRootUser`), `linux/cgroup.cc` (`destroyCgroup`, `getmntent`), `signals.cc` (`startSignalHandlerThread`, `sigprocmask`), and `processes.cc` (`Pid`, `startProcess`, `killUser`, `spawnProgram` `uid`/`gid`/`FdRedirection`)
+Remaining in 6.2 (deferred POSIX/`nix-util-os`):
+- Deferred POSIX parts of `users.cc`, `linux/cgroup.cc`, `signals.cc`, `processes.cc`, `current-process.cc`, and `unix-domain-socket.cc` (`SCM_RIGHTS`, long-path fallback)
 - `unix/` (`14` files, `2,276` lines; `xdg-dirs.cc` done), `linux/` (`6` files, `905` lines; `cgroup.cc` read-only done), `file-system-at.hh` (`270`)
 - Deferred platform backends: `darwin/` (`140`), `freebsd/` (`125`), `windows/` (`1,805`)
 - Deferred POSIX parts of `file-descriptor.cc` (`retryOnBlock`/`poll`, `fcntl`, `Pipe`/`SelfPipe`, `dupDescriptor`, `closeExtraFDs`, `pty` `EIO`) and `file-system.cc` (`chmod`/`chown`, `setWriteTime`, `O_TMPFILE`/`mkstemp`)

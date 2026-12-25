@@ -1,0 +1,109 @@
+namespace nix_util.unix_domain_socket
+
+// Zero-FFI port of `src/libutil/unix-domain-socket.cc` (`355` lines) and
+// `src/libutil/include/nix/util/unix-domain-socket.hh` (`97` lines) via
+// `std.sys.Unix` and `std.sys.Fs`.
+//
+// Deferred to `nix_util_os` (Tier C, Phase 6.2):
+// - Paths exceeding Linux `sun_path` (`> 107` bytes): `/proc/self/fd/<N>/<base>`,
+//   `bindat`/`connectat`, and `fork`+`chdir` fallback (rejected here with
+//   `SocketError.PathTooLong`).
+// - Ancillary FD passing (`sendMessageWithFds` / `receiveMessageWithFds` via `SCM_RIGHTS`).
+
+/// Maximum byte length of a Linux `sockaddr_un.sun_path` (excluding trailing NUL).
+pub const MAX_SUN_PATH: u64 = 107u64
+
+/// Default listen backlog used by `nix::createUnixDomainSocket(path, mode)`.
+pub const DEFAULT_BACKLOG: i32 = 100
+
+/// Errors raised by Unix domain socket operations.
+@derive(Eq, Show)
+pub enum SocketError {
+    EmptyPath
+    PathTooLong { path: str, len: u64 }
+    Io { op: str, err: std.sys.IoError }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn SocketError.message(err: SocketError) -> str {
+    match err {
+        .EmptyPath => "Unix domain socket path must not be empty"
+        .PathTooLong { path, len } => "Unix domain socket path '${path}' (${len} bytes) exceeds sun_path limit (${MAX_SUN_PATH})"
+        .Io { op, err: io } => "${op} (${nix_util.error.io_kind_label(io.kind)}): ${io.path}"
+    }
+}
+
+/// Validates that `path` is non-empty and fits within Linux `sun_path` (`<= 107` bytes).
+pub fn validate_socket_path(path: str) fails { SocketError } {
+    if path.is_empty() {
+        fail .EmptyPath
+    }
+    let bytes = std.bytes.of_str(path)
+    if bytes.len() > MAX_SUN_PATH {
+        fail .PathTooLong { path: path.clone(), len: bytes.len() }
+    }
+}
+
+/// Creates a listening Unix domain socket at `path`, removing any stale socket file
+/// first and applying `mode` (ports `nix::createUnixDomainSocket(path, mode)`).
+pub fn create_listening_socket(
+    path: str,
+    mode: u32,
+    backlog: i32 = DEFAULT_BACKLOG,
+) -> std.os.Fd needs { std.sys.Unix, std.sys.Fs } fails { SocketError } {
+    validate_socket_path(path)?
+    nix_util.file_system.unlink_if_exists(path) catch {
+        err => {
+            match err {
+                nix_util.file_system.FsError.Io { err: io, .. } => {
+                    fail .Io { op: "unlinking stale socket", err: io }
+                }
+                _ => {
+                    fail .Io {
+                        op: "unlinking stale socket",
+                        err: std.sys.IoError { kind: .Other { code: 0 }, path: path.clone() },
+                    }
+                }
+            }
+        }
+    }
+    std.sys.Unix.listen_with_mode(path, backlog, mode) catch {
+        err => { fail .Io { op: "listening on socket", err: err } }
+    }
+}
+
+/// Connects to an existing Unix domain socket at `path` (ports `nix::connect(path)`).
+pub fn connect(path: str) -> std.os.Fd needs { std.sys.Unix } fails { SocketError } {
+    validate_socket_path(path)?
+    std.sys.Unix.connect(path) catch {
+        err => { fail .Io { op: "connecting to socket", err: err } }
+    }
+}
+
+/// Accepts an incoming connection on `listener`.
+pub fn accept(listener: std.os.Fd) -> std.os.Fd needs { std.sys.Unix } fails { SocketError } {
+    std.sys.Unix.accept(listener) catch {
+        err => { fail .Io { op: "accepting socket connection", err: err } }
+    }
+}
+
+/// Creates a connected pair of Unix domain stream sockets.
+pub fn pair() -> (std.os.Fd, std.os.Fd) needs { std.sys.Unix } fails { SocketError } {
+    std.sys.Unix.pair() catch {
+        err => { fail .Io { op: "creating socket pair", err: err } }
+    }
+}
+
+/// Creates a connected non-blocking pair of Unix domain stream sockets.
+pub fn pair_nonblocking() -> (std.os.Fd, std.os.Fd) needs { std.sys.Unix } fails { SocketError } {
+    std.sys.Unix.pair_nonblocking() catch {
+        err => { fail .Io { op: "creating nonblocking socket pair", err: err } }
+    }
+}
+
+/// Returns peer credentials (`pid`, `uid`, `gid`) for a connected Unix domain socket.
+pub fn peer_credentials(fd: std.os.Fd) -> std.os.UnixPeer needs { std.sys.Unix } fails { SocketError } {
+    std.sys.Unix.peer(fd) catch {
+        err => { fail .Io { op: "reading peer credentials", err: err } }
+    }
+}

@@ -52,6 +52,7 @@ bloody-nix/
     ├── config_global.blood
     ├── configuration.blood
     ├── crypto.blood
+    ├── current_process.blood
     ├── english.blood
     ├── environment_variables.blood
     ├── error.blood
@@ -102,6 +103,7 @@ bloody-nix/
     ├── terminal.blood
     ├── topo_sort.blood
     ├── union_source_accessor.blood
+    ├── unix_domain_socket.blood
     ├── url.blood
     ├── users.blood
     ├── util.blood
@@ -195,6 +197,8 @@ bloody-nix/
 | `pos_idx` | `PosIdx` friend classes + `std::hash<PosIdx>` | `@derive(Copy, Eq, Ord, Hash, Show) pub struct PosIdx { pub id: u32 }` with `NO_POS`, `is_valid`, `hash_u64` |
 | `signals` | Global `_isInterrupted`, `startSignalHandlerThread`, `sigprocmask` | Explicit `InterruptState` token table + `std.sys.Signals` watcher helpers (tested via `std.sys.Signals.Test`); signal thread/`sigprocmask` deferred to `nix_util_os` |
 | `processes` | `Pid` (`killpg`/`killTimeout`), `startProcess` (`fork`/`clone`), `killUser`, `FdRedirection`, `uid`/`gid` | Zero-FFI `std.sys.Process` runner (`sh_program`, `status_ok`, `status_to_string`, `run_program`, `run_program_stdout`, typed `ExecError`); POSIX `Pid`/`fork` deferred to `nix_util_os` |
+| `unix_domain_socket` | `SCM_RIGHTS` FD passing, `/proc/self/fd`/fork+chdir long-path fallback | Zero-FFI `std.sys.Unix` (`create_listening_socket`, `connect`, `accept`, `pair`, `pair_nonblocking`, `peer_credentials`) with `MAX_SUN_PATH = 107` check |
+| `current_process` | `restoreProcessContext` (`restoreSignals`, `restoreMountNamespace`, `setrlimit`) | Zero-FFI `std.sys.Process` (`get_pid`, `get_self_exe`) and `get_max_cpu` reusing `nix_util.cgroup` parsers |
 
 ## Toolchain Notes
 

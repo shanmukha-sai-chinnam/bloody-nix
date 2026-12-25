@@ -1,0 +1,87 @@
+namespace nix_util.current_process
+
+// Zero-FFI port of `src/libutil/current-process.cc` (`139` lines) and
+// `src/libutil/include/nix/util/current-process.hh`.
+//
+// Deferred to `nix_util_os` (Tier C, Phase 6.2):
+// - `restoreProcessContext` (`restoreSignals`, `restoreMountNamespace`, `setrlimit(RLIMIT_STACK)`).
+
+/// Returns the path of the currently executing binary via `std.sys.Process.self_path`,
+/// or `.None` if unavailable (ports `nix::getSelfExe`).
+pub fn get_self_exe() -> Option<str> needs { std.sys.Process } {
+    let res: Result<str, std.sys.IoError> = try {
+        .Ok(std.sys.Process.self_path()?)
+    } catch {
+        err => .Err(err)
+    }
+    match res {
+        .Ok(p) => .Some(p)
+        .Err(_) => .None
+    }
+}
+
+/// Returns the current process ID via `std.sys.Process.pid`.
+pub fn get_pid() -> u32 needs { std.sys.Process } {
+    std.sys.Process.pid()
+}
+
+priv fn read_text_opt(path: str) -> Option<str> needs { std.sys.Fs } {
+    let raw: Result<Vec<u8>, std.sys.IoError> = try {
+        .Ok(std.sys.Fs.read(path)?)
+    } catch {
+        err => .Err(err)
+    }
+    match raw {
+        .Ok(bytes) => {
+            let txt: Result<str, std.Malformed> = try {
+                .Ok(std.text.from_utf8_slice(bytes.view_of())?)
+            } catch {
+                err => .Err(err)
+            }
+            match txt {
+                .Ok(s) => .Some(s)
+                .Err(_) => .None
+            }
+        }
+        .Err(_) => .None
+    }
+}
+
+/// Computes the cgroup2 CPU quota ceiling (`ceil(quota / period)`) for the current
+/// process, returning `0` when unlimited or unavailable (ports `nix::getMaxCPU`).
+pub fn get_max_cpu() -> u64 needs { std.sys.Fs } {
+    let .Some(mounts) = read_text_opt("/proc/mounts") else {
+        return 0u64
+    }
+    let .Some(cgroup_fs) = nix_util.cgroup.parse_cgroup2_mount(mounts) else {
+        return 0u64
+    }
+    let .Some(self_cg) = read_text_opt("/proc/self/cgroup") else {
+        return 0u64
+    }
+    let parsed: Result<Map<str, str>, nix_util.cgroup.CgroupError> = try {
+        .Ok(nix_util.cgroup.parse_cgroups(self_cg, "/proc/self/cgroup")?)
+    } catch {
+        err => .Err(err)
+    }
+    let rel = match parsed {
+        .Ok(map) => {
+            match map.get_cloned("") {
+                .Some(p) => p
+                .None => { return 0u64 }
+            }
+        }
+        .Err(_) => { return 0u64 }
+    }
+    let stripped = nix_util.split.split_prefix(rel, "/") ?? rel
+    let cg_dir = if stripped.is_empty() {
+        cgroup_fs
+    } else {
+        nix_util.fs_nar.join_path(cgroup_fs, stripped)
+    }
+    let cpu_max_path = nix_util.fs_nar.join_path(cg_dir, "cpu.max")
+    let .Some(cpu_max) = read_text_opt(cpu_max_path) else {
+        return 0u64
+    }
+    nix_util.cgroup.parse_cpu_max(cpu_max) ?? 0u64
+}

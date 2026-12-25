@@ -1,0 +1,20 @@
+namespace nix_util.current_process
+
+// Tests for `nix_util.current_process`.
+
+test "get_pid, get_self_exe, and get_max_cpu" {
+    provide { std.sys.SystemProcess, std.sys.SystemFs } {
+        let pid = get_pid()
+        assert pid > 0u32
+
+        let self_exe = get_self_exe()
+        match self_exe {
+            .Some(p) => assert !p.is_empty()
+            .None => assert false
+        }
+
+        // Returns 0 when unlimited/unavailable or a positive core ceiling.
+        let _max_cpu = get_max_cpu()
+        assert _max_cpu >= 0u64
+    }
+}
