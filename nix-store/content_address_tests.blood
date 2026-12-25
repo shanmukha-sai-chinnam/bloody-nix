@@ -1,0 +1,82 @@
+namespace nix_store.content_address
+
+// Tests for `nix_store.content_address`.
+
+test "ContentAddress parse, render, opt, and method helpers round-trip" {
+    let h = nix_util.hash.hash_str(.SHA256, "hello")
+    let ca_nar = ContentAddress { method: .NixArchive, hash: h.clone() }
+    let rendered = ca_nar.render()
+    assert rendered.starts_with("fixed:r:sha256:")
+    assert parse(rendered)? == ca_nar
+    assert render_opt(.Some(ca_nar.clone())) == rendered
+    assert render_opt(.None) == ""
+    assert parse_opt("")?.is_none()
+    assert parse_opt(rendered)? == .Some(ca_nar)
+
+    let ca_text = ContentAddress { method: .Text, hash: h.clone() }
+    assert ca_text.render().starts_with("text:sha256:")
+    assert parse(ca_text.render())? == ca_text
+    assert ca_text.print_method_algo() == "text:sha256"
+
+    let ca_flat = ContentAddress { method: .Flat, hash: h.clone() }
+    assert ca_flat.render().starts_with("fixed:sha256:")
+    assert parse(ca_flat.render())? == ca_flat
+    assert ca_flat.print_method_algo() == "sha256"
+
+    let ca_git = ContentAddress { method: .Git, hash: h }
+    assert ca_git.render().starts_with("fixed:git:sha256:")
+    assert parse(ca_git.render())? == ca_git
+
+    let (m, algo) = parse_method_with_algo("fixed:r:sha256")?
+    assert m == .NixArchive && algo == .SHA256
+    assert parse_method("text")? == .Text
+    assert parse_method("nar")? == .NixArchive
+    assert parse_method("flat")? == .Flat
+    assert parse_method("git")? == .Git
+
+    let (pm, rest) = parse_prefix("r:abc")
+    assert pm == .NixArchive && rest == "abc"
+    let (pm2, rest2) = parse_prefix("plain")
+    assert pm2 == .Flat && rest2 == "plain"
+}
+
+test "ContentAddress rejects unknown prefix, missing colon, and text self-reference" {
+    let bad_prefix = try {
+        let _ = parse("bogus:sha256:0000")?
+        false
+    } catch {
+        ContentAddressError.UnknownPrefix { prefix } => prefix == "bogus"
+        ContentAddressError.BadFormat { .. } => false
+        ContentAddressError.BadHash { .. } => false
+        ContentAddressError.BadIngestionMethod { .. } => false
+        ContentAddressError.SelfRefInText => false
+    }
+    assert bad_prefix
+
+    let no_colon = try {
+        let _ = parse("nocolon")?
+        false
+    } catch {
+        ContentAddressError.BadFormat { .. } => true
+        ContentAddressError.UnknownPrefix { .. } => false
+        ContentAddressError.BadHash { .. } => false
+        ContentAddressError.BadIngestionMethod { .. } => false
+        ContentAddressError.SelfRefInText => false
+    }
+    assert no_colon
+
+    let self_ref = StoreReferences { others: [], self_ref: true }
+    assert !self_ref.is_empty() && self_ref.size() == 1u64
+    let h = nix_util.hash.hash_str(.SHA256, "x")
+    let rejected = try {
+        let _ = from_parts(.Text, h, self_ref)?
+        false
+    } catch {
+        ContentAddressError.SelfRefInText => true
+        ContentAddressError.BadFormat { .. } => false
+        ContentAddressError.UnknownPrefix { .. } => false
+        ContentAddressError.BadHash { .. } => false
+        ContentAddressError.BadIngestionMethod { .. } => false
+    }
+    assert rejected
+}

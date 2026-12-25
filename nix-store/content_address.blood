@@ -1,0 +1,318 @@
+namespace nix_store.content_address
+
+// Zero-FFI port of `src/libstore/content-address.cc` (`350` lines) and
+// `src/libstore/include/nix/store/content-address.hh`.
+
+/// Errors raised when parsing or validating content addresses.
+@derive(Eq, Show)
+pub enum ContentAddressError {
+    BadFormat { message: str }
+    UnknownPrefix { prefix: str }
+    BadHash { err: nix_util.hash.BadHash }
+    BadIngestionMethod { message: str }
+    SelfRefInText
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn ContentAddressError.message(err: ContentAddressError) -> str {
+    match err {
+        .BadFormat { message } => message.clone()
+        .UnknownPrefix { prefix } => "content address prefix '${prefix}' is unrecognized (expected 'text' or 'fixed')"
+        .BadHash { err: h } => "invalid content address hash: ${h}"
+        .BadIngestionMethod { message } => message.clone()
+        .SelfRefInText => "self-reference not allowed with text hashing"
+    }
+}
+
+/// Content-addressing method (ports `nix::ContentAddressMethod`).
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum ContentAddressMethod {
+    Text
+    Flat
+    NixArchive
+    Git
+}
+
+/// Prefix used inside `fixed:<prefix>` / `text:` (ports `makeFileIngestionPrefix`).
+pub fn make_file_ingestion_prefix(m: nix_util.file_content_address.FileIngestionMethod) -> str {
+    match m {
+        .Flat => ""
+        .NixArchive => "r:"
+        .Git => "git:"
+    }
+}
+
+/// Converts a `FileIngestionMethod` to its non-text `ContentAddressMethod`.
+pub fn from_ingestion_method(m: nix_util.file_content_address.FileIngestionMethod) -> ContentAddressMethod {
+    match m {
+        .Flat => .Flat
+        .NixArchive => .NixArchive
+        .Git => .Git
+    }
+}
+
+/// Returns the underlying `FileIngestionMethod` (ports `getFileIngestionMethod`).
+pub fn ContentAddressMethod.ingestion_method(m: ContentAddressMethod) -> nix_util.file_content_address.FileIngestionMethod {
+    match m {
+        .Flat => .Flat
+        .Text => .Flat
+        .NixArchive => .NixArchive
+        .Git => .Git
+    }
+}
+
+/// Returns the underlying `FileSerialisationMethod` (ports `getFileSerialisationMethod`).
+pub fn ContentAddressMethod.serialisation_method(m: ContentAddressMethod) -> nix_util.file_content_address.FileSerialisationMethod {
+    match m {
+        .Flat => .Flat
+        .Text => .Flat
+        .NixArchive => .NixArchive
+        .Git => .NixArchive
+    }
+}
+
+/// Renders the method name (`"text"`, `"flat"`, `"nar"`, `"git"`) (ports `render`).
+pub fn ContentAddressMethod.render(m: ContentAddressMethod) -> str {
+    match m {
+        .Text => "text"
+        .Flat => nix_util.file_content_address.render_ingestion_method(.Flat)
+        .NixArchive => nix_util.file_content_address.render_ingestion_method(.NixArchive)
+        .Git => nix_util.file_content_address.render_ingestion_method(.Git)
+    }
+}
+
+/// Parses `"text"`, `"flat"`, `"nar"`, or `"git"` (ports `ContentAddressMethod::parse`).
+pub fn parse_method(s: str) -> ContentAddressMethod fails { ContentAddressError } {
+    if s == "text" {
+        return .Text
+    }
+    let fim = nix_util.file_content_address.parse_ingestion_method(s) catch {
+        _ => { fail .BadIngestionMethod { message: "unknown content address method '${s}'" } }
+    }
+    from_ingestion_method(fim)
+}
+
+/// Renders the legacy prefix (`"text:"`, `""`, `"r:"`, `"git:"`) (ports `renderPrefix`).
+pub fn ContentAddressMethod.render_prefix(m: ContentAddressMethod) -> str {
+    match m {
+        .Text => "text:"
+        .Flat => ""
+        .NixArchive => "r:"
+        .Git => "git:"
+    }
+}
+
+/// Renders the modern prefix (`"text:"`, `"fixed:"`, `"fixed:r:"`, `"fixed:git:"`).
+pub fn ContentAddressMethod.render_prefix_modern(m: ContentAddressMethod) -> str {
+    match m {
+        .Text => "text:"
+        .Flat => "fixed:"
+        .NixArchive => "fixed:r:"
+        .Git => "fixed:git:"
+    }
+}
+
+/// Renders `<modern-prefix><algo>` (ports `renderWithAlgo`).
+pub fn ContentAddressMethod.render_with_algo(m: ContentAddressMethod, algo: nix_util.hash.HashAlgorithm) -> str {
+    "${m.render_prefix_modern()}${nix_util.hash.print_hash_algo(algo)}"
+}
+
+/// Parses and consumes a leading `"r:"`, `"git:"`, or `"text:"` prefix, defaulting to `.Flat`
+/// (ports `ContentAddressMethod::parsePrefix`).
+pub fn parse_prefix(s: str) -> (ContentAddressMethod, str) {
+    if nix_util.split.split_prefix(s, "r:") is .Some(rest) {
+        return (.NixArchive, rest)
+    }
+    if nix_util.split.split_prefix(s, "git:") is .Some(rest) {
+        return (.Git, rest)
+    }
+    if nix_util.split.split_prefix(s, "text:") is .Some(rest) {
+        return (.Text, rest)
+    }
+    (.Flat, s.clone())
+}
+
+/// Content address pairing a hashing method and expected digest (ports `nix::ContentAddress`).
+@derive(Eq, Show)
+pub struct ContentAddress {
+    pub method: ContentAddressMethod
+    pub hash: nix_util.hash.Hash
+}
+
+/// Renders a content address using modern prefix and Nix32 hash format
+/// (ports `ContentAddress::render`).
+pub fn ContentAddress.render(ca: ContentAddress) -> str {
+    "${ca.method.render_prefix_modern()}${ca.hash.to_str(.Nix32, true)}"
+}
+
+/// Renders `<legacy-prefix><algo>` (ports `ContentAddress::printMethodAlgo`).
+pub fn ContentAddress.print_method_algo(ca: ContentAddress) -> str {
+    "${ca.method.render_prefix()}${nix_util.hash.print_hash_algo(ca.hash.algo)}"
+}
+
+/// Renders an optional content address (`""` when `.None`) (ports `renderContentAddress`).
+pub fn render_opt(ca: Option<ContentAddress>) -> str {
+    match ca {
+        .Some(v) => v.render()
+        .None => ""
+    }
+}
+
+priv fn parse_method_prefix(raw: str) -> (ContentAddressMethod, nix_util.hash.HashAlgorithm, str) fails { ContentAddressError } {
+    let .Some((prefix, after_prefix)) = nix_util.split.split_prefix_to(raw, ':') else {
+        fail .BadFormat {
+            message: "not a content address because it is not in the form '<prefix>:<rest>': ${raw}",
+        }
+    }
+    if prefix == "text" {
+        let .Some((algo_raw, rest)) = nix_util.split.split_prefix_to(after_prefix, ':') else {
+            fail .BadFormat {
+                message: "content address hash must be in form '<algo>:<hash>', but found: ${raw}",
+            }
+        }
+        let algo = nix_util.hash.parse_hash_algo(algo_raw) catch {
+            err => { fail .BadHash { err: err } }
+        }
+        return (.Text, algo, rest)
+    }
+    if prefix == "fixed" {
+        let method = ContentAddressMethod.Flat
+        let rem = after_prefix.clone()
+        if nix_util.split.split_prefix(after_prefix, "r:") is .Some(r) {
+            method = .NixArchive
+            rem = r
+        } else if nix_util.split.split_prefix(after_prefix, "git:") is .Some(r) {
+            method = .Git
+            rem = r
+        }
+        let .Some((algo_raw, rest)) = nix_util.split.split_prefix_to(rem, ':') else {
+            fail .BadFormat {
+                message: "content address hash must be in form '<algo>:<hash>', but found: ${raw}",
+            }
+        }
+        let algo = nix_util.hash.parse_hash_algo(algo_raw) catch {
+            err => { fail .BadHash { err: err } }
+        }
+        return (method, algo, rest)
+    }
+    fail .UnknownPrefix { prefix: prefix }
+}
+
+/// Parses `<prefix>:<algo>:<hash>` (ports `ContentAddress::parse`).
+pub fn parse(raw: str) -> ContentAddress fails { ContentAddressError } {
+    let (method, algo, rest) = parse_method_prefix(raw)?
+    let (h, _) = nix_util.hash.parse_non_sri_unprefixed(rest, algo) catch {
+        err => { fail .BadHash { err: err } }
+    }
+    ContentAddress { method: method, hash: h }
+}
+
+/// Parses `<prefix>:<algo>` without a trailing hash (ports `ContentAddressMethod::parseWithAlgo`).
+pub fn parse_method_with_algo(raw: str) -> (ContentAddressMethod, nix_util.hash.HashAlgorithm) fails { ContentAddressError } {
+    let (method, algo, _) = parse_method_prefix("${raw}:")?
+    (method, algo)
+}
+
+/// Parses an optional content address (`""` -> `.None`) (ports `ContentAddress::parseOpt`).
+pub fn parse_opt(raw: str) -> Option<ContentAddress> fails { ContentAddressError } {
+    if raw.is_empty() {
+        return .None
+    }
+    .Some(parse(raw)?)
+}
+
+/// Store path references of a content-addressed store object (ports `nix::StoreReferences`).
+@derive(Eq, Show)
+pub struct StoreReferences {
+    pub others: Vec<nix_store.store_path.StorePath>
+    pub self_ref: bool
+}
+
+/// Returns an empty `StoreReferences`.
+pub fn empty_refs() -> StoreReferences {
+    StoreReferences { others: Vec.new<nix_store.store_path.StorePath>(), self_ref: false }
+}
+
+/// Returns `true` when there are neither self nor other references.
+pub fn StoreReferences.is_empty(r: StoreReferences) -> bool {
+    !r.self_ref && r.others.len() == 0u64
+}
+
+/// Returns total reference count (self + others).
+pub fn StoreReferences.size(r: StoreReferences) -> u64 {
+    (if r.self_ref { 1u64 } else { 0u64 }) + r.others.len()
+}
+
+/// Content address paired with its reference set (ports `nix::ContentAddressWithReferences`).
+@derive(Eq, Show)
+pub enum ContentAddressWithReferences {
+    Text { hash: nix_util.hash.Hash, references: Vec<nix_store.store_path.StorePath> }
+    FixedOutput {
+        method: nix_util.file_content_address.FileIngestionMethod
+        hash: nix_util.hash.Hash
+        references: StoreReferences
+    }
+}
+
+/// Builds a `ContentAddressWithReferences` with no references (ports `withoutRefs`).
+pub fn without_refs(ca: ContentAddress) -> ContentAddressWithReferences {
+    match ca.method {
+        .Text => .Text {
+            hash: ca.hash.clone(),
+            references: Vec.new<nix_store.store_path.StorePath>(),
+        }
+        .Flat => .FixedOutput {
+            method: .Flat,
+            hash: ca.hash.clone(),
+            references: empty_refs(),
+        }
+        .NixArchive => .FixedOutput {
+            method: .NixArchive,
+            hash: ca.hash.clone(),
+            references: empty_refs(),
+        }
+        .Git => .FixedOutput {
+            method: .Git,
+            hash: ca.hash.clone(),
+            references: empty_refs(),
+        }
+    }
+}
+
+/// Builds a `ContentAddressWithReferences`, rejecting self-references for `.Text`
+/// (ports `fromParts`).
+pub fn from_parts(
+    method: ContentAddressMethod,
+    hash: nix_util.hash.Hash,
+    refs: StoreReferences,
+) -> ContentAddressWithReferences fails { ContentAddressError } {
+    match method {
+        .Text => {
+            if refs.self_ref {
+                fail .SelfRefInText
+            }
+            .Text { hash: hash.clone(), references: refs.others.clone() }
+        }
+        _ => .FixedOutput {
+            method: method.ingestion_method(),
+            hash: hash.clone(),
+            references: refs.clone(),
+        }
+    }
+}
+
+/// Returns the `ContentAddressMethod` for `ca`.
+pub fn ContentAddressWithReferences.method(ca: ContentAddressWithReferences) -> ContentAddressMethod {
+    match ca {
+        .Text { .. } => .Text
+        .FixedOutput { method, .. } => from_ingestion_method(method)
+    }
+}
+
+/// Returns the `Hash` for `ca`.
+pub fn ContentAddressWithReferences.hash(ca: ContentAddressWithReferences) -> nix_util.hash.Hash {
+    match ca {
+        .Text { hash, .. } => hash.clone()
+        .FixedOutput { hash, .. } => hash.clone()
+    }
+}
