@@ -77,6 +77,7 @@ bloody-nix/
     ├── lru_cache.blood
     ├── memo.blood
     ├── memory_source_accessor.blood
+    ├── memory_source_accessor_json.blood
     ├── merkle_files.blood
     ├── mounted_source_accessor.blood
     ├── nar.blood
@@ -203,6 +204,7 @@ bloody-nix/
 | `current_process` | `restoreProcessContext` (`restoreSignals`, `restoreMountNamespace`, `setrlimit`) | Zero-FFI `std.sys.Process` (`get_pid`, `get_self_exe`) and `get_max_cpu` reusing `nix_util.cgroup` parsers |
 | `closure` | Boost.Asio coroutines/strands (`maxConcurrent = 1024`) | Synchronous iterative BFS worklist + `std.BTreeMap<str, bool>` returning sorted reachable closure (`compute_closure<E>`, `compute_closure_map`) |
 | `async_util` | `std::exception_ptr` + Boost.Asio `error_code` | Typed `AsyncErrorKind` (`OperationAborted`, `ChannelCancelled`, `Interrupted`, `Cancelled`, `Other`) + `classify_signal_error` |
+| `memory_source_accessor_json` | `nlohmann::adl_serializer` specializations | Explicit `nar_node_*`, `nar_listing_*`, `shallow_nar_listing_*` JSON codecs reusing `json_utils` + `filename.parse`; collapses `narOffset: 0` to `None` |
 
 ## Toolchain Notes
 

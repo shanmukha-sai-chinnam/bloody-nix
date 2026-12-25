@@ -1,0 +1,80 @@
+namespace nix_util.memory_source_accessor_json
+
+// Tests for `nix_util.memory_source_accessor_json`.
+
+test "NarNode JSON round-trip and validation" {
+    let f_bytes = std.bytes.of_str("echo hi")
+    let root = nix_util.nar.NarNode.Directory {
+        entries: [
+            nix_util.nar.NarEntry {
+                name: "link",
+                node: nix_util.nar.NarNode.Symlink { target: "run.sh" },
+            },
+            nix_util.nar.NarEntry {
+                name: "run.sh",
+                node: nix_util.nar.NarNode.Regular {
+                    executable: true,
+                    contents: f_bytes,
+                },
+            },
+        ],
+    }
+
+    let encoded = nar_node_to_json_str(root)?
+    let decoded = nar_node_from_json_str(encoded)?
+    assert decoded == root
+
+    let bad_type = try {
+        let _ = nar_node_from_json_str("{\"type\":\"socket\"}")?
+        false
+    } catch {
+        AccessorJsonError.UnknownFileType { file_type } => file_type == "socket"
+        AccessorJsonError.Json { .. } => false
+        AccessorJsonError.InvalidFilename { .. } => false
+        AccessorJsonError.InvalidUtf8 => false
+        AccessorJsonError.Parse { .. } => false
+    }
+    assert bad_type
+
+    let bad_name = try {
+        let _ = nar_node_from_json_str("{\"type\":\"directory\",\"entries\":{\"a/b\":{\"type\":\"symlink\",\"target\":\"x\"}}}")?
+        false
+    } catch {
+        AccessorJsonError.InvalidFilename { name } => name == "a/b"
+        AccessorJsonError.Json { .. } => false
+        AccessorJsonError.UnknownFileType { .. } => false
+        AccessorJsonError.InvalidUtf8 => false
+        AccessorJsonError.Parse { .. } => false
+    }
+    assert bad_name
+}
+
+test "NarListing and ShallowNarListing JSON round-trip including zero narOffset omission" {
+    let reg = nix_util.nar_listing.NarListing.Regular {
+        executable: false,
+        contents: nix_util.nar_listing.NarListingRegularFile {
+            file_size: .Some(12u64),
+            nar_offset: .Some(64u64),
+        },
+    }
+    let j = nar_listing_to_json(reg)
+    let back = nar_listing_from_json(j)?
+    assert back == reg
+
+    // narOffset == 0 collapses to None per upstream memory-source-accessor/json.cc.
+    let zero_off = parse_json("{\"type\":\"regular\",\"size\":5,\"narOffset\":0}")?
+    let parsed_zero = nar_listing_from_json(zero_off)?
+    assert parsed_zero == nix_util.nar_listing.NarListing.Regular {
+        executable: false,
+        contents: nix_util.nar_listing.NarListingRegularFile {
+            file_size: .Some(5u64),
+            nar_offset: .None,
+        },
+    }
+
+    let shallow = nix_util.nar_listing.ShallowNarListing.Directory {
+        entry_names: ["a", "b"],
+    }
+    let sj = shallow_nar_listing_to_json(shallow)
+    assert shallow_nar_listing_from_json(sj)? == shallow
+}

@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | Split into 6.1–6.6 (6.1: 14 `.cc` + 11 `.hh` · 6.2: 5 zero-FFI · 6.3: `closure`, `async_util`) | In progress (203 / 203 tests) |
+| Phase 6 | Split into 6.1–6.6 (all zero-FFI `nix_util` done · 78 modules) | In progress (205 / 205 tests) |
 
 ## Easy — Pure Logic (18 / 18 files · 3,136 C++ lines)
 
@@ -104,6 +104,7 @@ Ground truth against `upstream/nix/src/libutil`: **`64` top-level `.cc` files** 
 | `chunked-vector.hh` | `nix-util/chunked_vector.blood` | 147 | `chunked_vector_tests.blood` (single-threaded chunked storage, bounds/capacity checks) |
 | `pool.hh` | `nix-util/pool.blood` | 226 | `pool_tests.blood` (single-threaded pool, `with_resource`/`release`, `is_quiescent`) |
 | `pos-idx.hh` | `nix-util/pos_idx.blood` | 65 | `pos_idx_tests.blood` (`NO_POS`, `is_valid`, `Ord`, `Eq`, `hash_u64`) |
+| `memory-source-accessor/json.cc` | `nix-util/memory_source_accessor_json.blood` | 171 | `memory_source_accessor_json_tests.blood` (`NarNode`/`NarListing`/`ShallowNarListing` JSON + validation) |
 
 Remaining top-level `.cc` in 6.1 (**1 file**, Tier C `nix_util_os`):
 - `bump-memory-resource.cc` (`130` — `mmap`/`munmap`/`madvise`/`getrlimit`)
@@ -111,7 +112,6 @@ Remaining top-level `.cc` in 6.1 (**1 file**, Tier C `nix_util_os`):
 Remaining pure-logic header-only utilities in 6.1:
 - `file-system-at.hh` (`270` lines + `file-system-at.cc` test — `*at` FDs, Phase 6.2)
 - `widecharwidth/` (`1` file, `419` lines — compact subset currently in `terminal.blood`)
-- `memory-source-accessor/` (`1` file, `171` lines — verify parity against `memory_source_accessor.blood`)
 
 ### 6.2 — OS & IPC primitives (Linux-first · all 4 top-level `.cc` zero-FFI subsets done)
 

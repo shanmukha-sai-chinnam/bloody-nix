@@ -1,0 +1,367 @@
+namespace nix_util.memory_source_accessor_json
+
+// Zero-FFI port of `src/libutil/memory-source-accessor/json.cc` (`171` lines).
+//
+// Encodes and decodes:
+// - `nix_util.nar.NarNode` (`MemorySourceAccessor::File` JSON format)
+// - `nix_util.nar_listing.NarListing` (`NarListing` JSON format)
+// - `nix_util.nar_listing.ShallowNarListing` (`ShallowNarListing` JSON format)
+//
+// Validates directory entry names with `nix_util.filename.parse` and rejects
+// unknown `"type"` tags or invalid UTF-8 file contents with typed errors.
+
+/// Errors raised while encoding or decoding accessor / listing JSON.
+@derive(Eq, Show)
+pub enum AccessorJsonError {
+    Json { err: nix_util.json_utils.JsonError }
+    UnknownFileType { file_type: str }
+    InvalidFilename { name: str }
+    InvalidUtf8
+    Parse { message: str }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn AccessorJsonError.message(err: AccessorJsonError) -> str {
+    match err {
+        .Json { err: j } => "JSON error: ${j}"
+        .UnknownFileType { file_type } => "unknown type of file '${file_type}'"
+        .InvalidFilename { name } => "invalid directory entry name '${name}'"
+        .InvalidUtf8 => "regular file contents are not valid UTF-8 for JSON serialization"
+        .Parse { message } => "JSON parse error: ${message}"
+    }
+}
+
+priv fn make_obj(keys: Vec<str>, values: Vec<std.json.Value>) -> std.json.Value {
+    let kb = std.buf.new<str>()
+    let vb = std.buf.new<std.json.Value>()
+    for i in 0..keys.len() {
+        std.buf.push(mut kb, keys[i].clone())
+        std.buf.push(mut vb, values[i].clone())
+    }
+    std.json.Value.Object { keys: kb, values: vb }
+}
+
+priv fn check_filename(name: str) fails { AccessorJsonError } {
+    let _ = nix_util.filename.parse(name) catch {
+        _ => { fail .InvalidFilename { name: name.clone() } }
+    }
+}
+
+priv fn val_at(obj: std.json.Value, key: str) -> std.json.Value fails { AccessorJsonError } {
+    nix_util.json_utils.value_at(obj, key) catch {
+        err => { fail .Json { err: err } }
+    }
+}
+
+priv fn opt_val_at(obj: std.json.Value, key: str) -> Option<std.json.Value> fails { AccessorJsonError } {
+    nix_util.json_utils.optional_value_at(obj, key) catch {
+        err => { fail .Json { err: err } }
+    }
+}
+
+priv fn get_obj(v: std.json.Value) -> std.json.Value fails { AccessorJsonError } {
+    nix_util.json_utils.get_object(v) catch {
+        err => { fail .Json { err: err } }
+    }
+}
+
+priv fn get_str(v: std.json.Value) -> str fails { AccessorJsonError } {
+    nix_util.json_utils.get_string(v) catch {
+        err => { fail .Json { err: err } }
+    }
+}
+
+priv fn get_bool_v(v: std.json.Value) -> bool fails { AccessorJsonError } {
+    nix_util.json_utils.get_bool(v) catch {
+        err => { fail .Json { err: err } }
+    }
+}
+
+priv fn get_u64_v(v: std.json.Value) -> u64 fails { AccessorJsonError } {
+    nix_util.json_utils.get_unsigned(v) catch {
+        err => { fail .Json { err: err } }
+    }
+}
+
+priv fn parse_json(text: str) -> std.json.Value fails { AccessorJsonError } {
+    std.json.Value.parse(text) catch {
+        err => { fail .Parse { message: "${err}" } }
+    }
+}
+
+/// Encodes a `NarNode` to `MemorySourceAccessor::File` JSON.
+pub fn nar_node_to_json(node: nix_util.nar.NarNode) -> std.json.Value fails { AccessorJsonError } {
+    match node {
+        .Regular { executable, contents } => {
+            let text = std.text.from_utf8_slice(contents.view_of()) catch {
+                _ => { fail .InvalidUtf8 }
+            }
+            make_obj(
+                ["type", "executable", "contents"],
+                [
+                    std.json.Value.Str { value: "regular" },
+                    std.json.Value.Bool { value: executable },
+                    std.json.Value.Str { value: text },
+                ],
+            )
+        }
+        .Symlink { target } => {
+            make_obj(
+                ["type", "target"],
+                [
+                    std.json.Value.Str { value: "symlink" },
+                    std.json.Value.Str { value: target.clone() },
+                ],
+            )
+        }
+        .Directory { entries } => {
+            let ekeys = Vec.with_capacity<str>(entries.len())
+            let evals = Vec.with_capacity<std.json.Value>(entries.len())
+            for i in 0..entries.len() {
+                ekeys.push(entries[i].name.clone())
+                evals.push(nar_node_to_json(entries[i].node)?)
+            }
+            make_obj(
+                ["type", "entries"],
+                [
+                    std.json.Value.Str { value: "directory" },
+                    make_obj(ekeys, evals),
+                ],
+            )
+        }
+    }
+}
+
+/// Decodes a `NarNode` from `MemorySourceAccessor::File` JSON.
+pub fn nar_node_from_json(v: std.json.Value) -> nix_util.nar.NarNode fails { AccessorJsonError } {
+    let obj = get_obj(v)?
+    let ftype = get_str(val_at(obj, "type")?)?
+    if ftype == "regular" {
+        let executable = get_bool_v(val_at(obj, "executable")?)?
+        let contents = get_str(val_at(obj, "contents")?)?
+        return nix_util.nar.NarNode.Regular {
+            executable: executable,
+            contents: std.bytes.of_str(contents),
+        }
+    }
+    if ftype == "symlink" {
+        let target = get_str(val_at(obj, "target")?)?
+        return nix_util.nar.NarNode.Symlink { target: target }
+    }
+    if ftype == "directory" {
+        let entries_val = get_obj(val_at(obj, "entries")?)?
+        match entries_val {
+            .Object { keys, values } => {
+                let out = Vec.with_capacity<nix_util.nar.NarEntry>(keys.len())
+                for i in 0..keys.len() {
+                    check_filename(keys[i])?
+                    out.push(nix_util.nar.NarEntry {
+                        name: keys[i].clone(),
+                        node: nar_node_from_json(values[i])?,
+                    })
+                }
+                return nix_util.nar.NarNode.Directory { entries: out }
+            }
+            _ => {
+                fail .Json {
+                    err: nix_util.json_utils.JsonError.TypeMismatch { expected: "object", got: "non-object" },
+                }
+            }
+        }
+    }
+    fail .UnknownFileType { file_type: ftype }
+}
+
+/// Encodes a `NarNode` to a JSON string.
+pub fn nar_node_to_json_str(node: nix_util.nar.NarNode) -> str fails { AccessorJsonError } {
+    std.json.Value.encode(nar_node_to_json(node)?)
+}
+
+/// Parses a `NarNode` from a JSON string.
+pub fn nar_node_from_json_str(text: str) -> nix_util.nar.NarNode fails { AccessorJsonError } {
+    nar_node_from_json(parse_json(text)?)?
+}
+
+priv fn regular_listing_to_json(
+    executable: bool,
+    contents: nix_util.nar_listing.NarListingRegularFile,
+) -> std.json.Value {
+    let keys = Vec.new<str>()
+    let vals = Vec.new<std.json.Value>()
+    keys.push("type")
+    vals.push(std.json.Value.Str { value: "regular" })
+    if contents.file_size is .Some(sz) {
+        keys.push("size")
+        vals.push(std.json.Value.from_u64(sz))
+    }
+    keys.push("executable")
+    vals.push(std.json.Value.Bool { value: executable })
+    if contents.nar_offset is .Some(off) {
+        keys.push("narOffset")
+        vals.push(std.json.Value.from_u64(off))
+    }
+    make_obj(keys, vals)
+}
+
+priv fn regular_listing_from_json(
+    obj: std.json.Value,
+) -> (bool, nix_util.nar_listing.NarListingRegularFile) fails { AccessorJsonError } {
+    let exec_val = opt_val_at(obj, "executable")?
+    let executable = if exec_val is .Some(ev) { get_bool_v(ev)? } else { false }
+    let size_val = opt_val_at(obj, "size")?
+    let file_size: Option<u64> = if size_val is .Some(sv) { .Some(get_u64_v(sv)?) } else { .None }
+    let off_val = opt_val_at(obj, "narOffset")?
+    // Match upstream `and_then([](auto v) { return v != 0 ? optional{v} : nullopt; })`.
+    let nar_offset: Option<u64> = if off_val is .Some(ov) {
+        let n = get_u64_v(ov)?
+        if n == 0u64 { .None } else { .Some(n) }
+    } else {
+        .None
+    }
+    (
+        executable,
+        nix_util.nar_listing.NarListingRegularFile {
+            file_size: file_size,
+            nar_offset: nar_offset,
+        },
+    )
+}
+
+/// Encodes a deep `NarListing` to JSON.
+pub fn nar_listing_to_json(listing: nix_util.nar_listing.NarListing) -> std.json.Value {
+    match listing {
+        .Regular { executable, contents } => regular_listing_to_json(executable, contents)
+        .Symlink { target } => {
+            make_obj(
+                ["type", "target"],
+                [
+                    std.json.Value.Str { value: "symlink" },
+                    std.json.Value.Str { value: target.clone() },
+                ],
+            )
+        }
+        .Directory { entries } => {
+            let ekeys = Vec.with_capacity<str>(entries.len())
+            let evals = Vec.with_capacity<std.json.Value>(entries.len())
+            for i in 0..entries.len() {
+                ekeys.push(entries[i].name.clone())
+                evals.push(nar_listing_to_json(entries[i].node))
+            }
+            make_obj(
+                ["type", "entries"],
+                [
+                    std.json.Value.Str { value: "directory" },
+                    make_obj(ekeys, evals),
+                ],
+            )
+        }
+    }
+}
+
+/// Decodes a deep `NarListing` from JSON.
+pub fn nar_listing_from_json(v: std.json.Value) -> nix_util.nar_listing.NarListing fails { AccessorJsonError } {
+    let obj = get_obj(v)?
+    let ftype = get_str(val_at(obj, "type")?)?
+    if ftype == "regular" {
+        let (executable, contents) = regular_listing_from_json(obj)?
+        return nix_util.nar_listing.NarListing.Regular {
+            executable: executable,
+            contents: contents,
+        }
+    }
+    if ftype == "symlink" {
+        let target = get_str(val_at(obj, "target")?)?
+        return nix_util.nar_listing.NarListing.Symlink { target: target }
+    }
+    if ftype == "directory" {
+        let entries_val = get_obj(val_at(obj, "entries")?)?
+        match entries_val {
+            .Object { keys, values } => {
+                let out = Vec.with_capacity<nix_util.nar_listing.NarListingEntry>(keys.len())
+                for i in 0..keys.len() {
+                    check_filename(keys[i])?
+                    out.push(nix_util.nar_listing.NarListingEntry {
+                        name: keys[i].clone(),
+                        node: nar_listing_from_json(values[i])?,
+                    })
+                }
+                return nix_util.nar_listing.NarListing.Directory { entries: out }
+            }
+            _ => {
+                fail .Json {
+                    err: nix_util.json_utils.JsonError.TypeMismatch { expected: "object", got: "non-object" },
+                }
+            }
+        }
+    }
+    fail .UnknownFileType { file_type: ftype }
+}
+
+/// Encodes a `ShallowNarListing` to JSON (directory entries map to `{}`).
+pub fn shallow_nar_listing_to_json(listing: nix_util.nar_listing.ShallowNarListing) -> std.json.Value {
+    match listing {
+        .Regular { executable, contents } => regular_listing_to_json(executable, contents)
+        .Symlink { target } => {
+            make_obj(
+                ["type", "target"],
+                [
+                    std.json.Value.Str { value: "symlink" },
+                    std.json.Value.Str { value: target.clone() },
+                ],
+            )
+        }
+        .Directory { entry_names } => {
+            let ekeys = Vec.with_capacity<str>(entry_names.len())
+            let evals = Vec.with_capacity<std.json.Value>(entry_names.len())
+            for i in 0..entry_names.len() {
+                ekeys.push(entry_names[i].clone())
+                evals.push(make_obj([], []))
+            }
+            make_obj(
+                ["type", "entries"],
+                [
+                    std.json.Value.Str { value: "directory" },
+                    make_obj(ekeys, evals),
+                ],
+            )
+        }
+    }
+}
+
+/// Decodes a `ShallowNarListing` from JSON.
+pub fn shallow_nar_listing_from_json(
+    v: std.json.Value,
+) -> nix_util.nar_listing.ShallowNarListing fails { AccessorJsonError } {
+    let obj = get_obj(v)?
+    let ftype = get_str(val_at(obj, "type")?)?
+    if ftype == "regular" {
+        let (executable, contents) = regular_listing_from_json(obj)?
+        return nix_util.nar_listing.ShallowNarListing.Regular {
+            executable: executable,
+            contents: contents,
+        }
+    }
+    if ftype == "symlink" {
+        let target = get_str(val_at(obj, "target")?)?
+        return nix_util.nar_listing.ShallowNarListing.Symlink { target: target }
+    }
+    if ftype == "directory" {
+        let entries_val = get_obj(val_at(obj, "entries")?)?
+        match entries_val {
+            .Object { keys, .. } => {
+                let names = Vec.with_capacity<str>(keys.len())
+                for i in 0..keys.len() {
+                    check_filename(keys[i])?
+                    names.push(keys[i].clone())
+                }
+                return nix_util.nar_listing.ShallowNarListing.Directory { entry_names: names }
+            }
+            _ => {
+                fail .Json {
+                    err: nix_util.json_utils.JsonError.TypeMismatch { expected: "object", got: "non-object" },
+                }
+            }
+        }
+    }
+    fail .UnknownFileType { file_type: ftype }
+}
