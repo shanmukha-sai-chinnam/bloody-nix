@@ -41,15 +41,15 @@ pub enum BadHash {
 /// Concrete hash digest paired with its algorithm.
 @derive(Eq, std.Hash, Show)
 pub struct Hash {
-    algo: HashAlgorithm
-    bytes: Vec<u8>
+    pub algo: HashAlgorithm
+    pub bytes: Vec<u8>
 }
 
 /// Final hash and number of bytes digested.
 @derive(Eq, Show)
 pub struct HashResult {
-    hash: Hash
-    num_bytes_digested: u64
+    pub hash: Hash
+    pub num_bytes_digested: u64
 }
 
 /// Returns the digest size in bytes for `algo`.

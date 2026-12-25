@@ -14,13 +14,13 @@ pub enum WithTop<T> {
 /// Returns `true` iff `w` holds a finite value (ports `WithTop::has_value`).
 pub fn WithTop.has_value<T>(w: WithTop<T>) -> bool {
     match w {
-        .Value { .. } => true
+        .Value => true
         .Top => false
     }
 }
 
 /// Maps the inner value with `f`, preserving `.Top` (ports `WithTop::transform`).
-pub fn WithTop.transform<T, U>(w: WithTop<T>, f: |T| -> U) -> WithTop<U> {
+pub fn WithTop.transform<T, U>(w: WithTop<T>, f: T -> U) -> WithTop<U> {
     match w {
         .Value { v } => .Value { v: f(v) }
         .Top => .Top
@@ -31,8 +31,8 @@ pub fn WithTop.transform<T, U>(w: WithTop<T>, f: |T| -> U) -> WithTop<U> {
 pub fn cmp_i64(a: WithTop<i64>, b: WithTop<i64>) -> std.Ordering {
     match (a, b) {
         (.Value { v: x }, .Value { v: y }) => x.cmp(y)
-        (.Value { .. }, .Top) => .Less
-        (.Top, .Value { .. }) => .Greater
+        (.Value, .Top) => .Less
+        (.Top, .Value) => .Greater
         (.Top, .Top) => .Equal
     }
 }
@@ -46,8 +46,8 @@ pub fn min_i64(a: WithTop<i64>, b: WithTop<i64>) -> WithTop<i64> {
 pub fn cmp_u64(a: WithTop<u64>, b: WithTop<u64>) -> std.Ordering {
     match (a, b) {
         (.Value { v: x }, .Value { v: y }) => x.cmp(y)
-        (.Value { .. }, .Top) => .Less
-        (.Top, .Value { .. }) => .Greater
+        (.Value, .Top) => .Less
+        (.Top, .Value) => .Greater
         (.Top, .Top) => .Equal
     }
 }

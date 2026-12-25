@@ -11,8 +11,8 @@ namespace nix_util.cgroup
 /// (ports `nix::linux::CgroupStats`).
 @derive(Copy, Eq, Show)
 pub struct CgroupStats {
-    cpu_user_usec: Option<u64>
-    cpu_system_usec: Option<u64>
+    pub cpu_user_usec: Option<u64>
+    pub cpu_system_usec: Option<u64>
 }
 
 /// Errors raised while parsing `/proc/mounts`, `/proc/self/cgroup`, or `cpu.stat`.

@@ -165,8 +165,8 @@ pub fn expand_compound_flags(args: [str]) -> Vec<str> {
 /// Completion entry (ports `nix::Completion`).
 @derive(Eq, Show)
 pub struct Completion {
-    completion: str
-    description: str
+    pub completion: str
+    pub description: str
 }
 
 impl std.Ord for Completion {

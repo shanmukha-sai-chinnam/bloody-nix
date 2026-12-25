@@ -32,23 +32,23 @@ pub enum ExperimentalFeature {
 /// Metadata for a single experimental feature (matches `ExperimentalFeatureDetails`).
 @derive(Eq, Show)
 pub struct FeatureDetails {
-    tag: ExperimentalFeature
-    name: str
-    description: str
-    tracking_url: str
+    pub tag: ExperimentalFeature
+    pub name: str
+    pub description: str
+    pub tracking_url: str
 }
 
 /// Error raised when a required experimental feature is disabled.
 @derive(Eq, Show)
 pub struct MissingExperimentalFeature {
-    missing_feature: ExperimentalFeature
-    reason: str
+    pub missing_feature: ExperimentalFeature
+    pub reason: str
 }
 
 /// Error raised when parsing an unknown experimental feature from JSON.
 @derive(Eq, Show)
 pub struct UnknownExperimentalFeature {
-    name: str
+    pub name: str
 }
 
 /// All 19 experimental features in exact upstream enum order.

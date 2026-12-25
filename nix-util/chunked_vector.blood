@@ -33,10 +33,10 @@ pub enum ChunkedVectorError {
 /// Allocates elements in fixed-capacity chunks of `chunk_size` elements, up to
 /// `max_chunks` chunks, avoiding contiguous full-vector reallocations on growth.
 pub struct ChunkedVector<T> {
-    chunk_size: u64
-    max_chunks: u64
-    len: u64
-    chunks: Vec<Vec<T>>
+    pub chunk_size: u64
+    pub max_chunks: u64
+    pub len: u64
+    pub chunks: Vec<Vec<T>>
 }
 
 /// Creates an empty `ChunkedVector<T>` with the given chunk geometry.
@@ -131,7 +131,7 @@ pub fn ChunkedVector.get_opt<T: std.Clone>(v: ChunkedVector<T>, idx: u64) -> Opt
 }
 
 /// Calls `f` for every element in insertion order (ports `ChunkedVector::forEach`).
-pub fn ChunkedVector.for_each<T>(v: ChunkedVector<T>, f: |T| -> ()) {
+pub fn ChunkedVector.for_each<T>(v: ChunkedVector<T>, f: T -> ()) {
     let remaining = v.len
     let active = v.num_active_chunks()
     for c in 0..active {

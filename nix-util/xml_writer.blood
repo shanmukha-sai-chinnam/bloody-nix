@@ -14,8 +14,8 @@ pub enum XmlError {
 /// Single XML attribute key/value pair.
 @derive(Eq, Show)
 pub struct XmlAttr {
-    key: str
-    value: str
+    pub key: str
+    pub value: str
 }
 
 /// Streaming XML writer matching `nix::XMLWriter`.

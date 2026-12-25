@@ -17,24 +17,24 @@ pub enum Origin {
 /// Surrounding source lines for diagnostic display.
 @derive(Eq, Show)
 pub struct LinesOfCode {
-    prev_line: Option<str>
-    err_line: Option<str>
-    next_line: Option<str>
+    pub prev_line: Option<str>
+    pub err_line: Option<str>
+    pub next_line: Option<str>
 }
 
 /// Byte span of a single line within source text (excludes line ending).
 @derive(Copy, Eq, Show)
 pub struct LineSpan {
-    start: u64
-    end: u64
+    pub start: u64
+    pub end: u64
 }
 
 /// 1-based line/column position with an `Origin`. `line == 0` means no position.
 @derive(Eq, Show)
 pub struct Pos {
-    line: u64
-    column: u64
-    origin: Origin
+    pub line: u64
+    pub column: u64
+    pub origin: Origin
 }
 
 /// Splits source text into line spans, treating `\n`, `\r\n`, and bare `\r` identically
@@ -73,8 +73,8 @@ pub fn Pos.get_source_path(p: Pos) -> Option<str> {
     match p.origin {
         .File { path, .. } => .Some(path.clone())
         .None => .None
-        .Stdin { .. } => .None
-        .String { .. } => .None
+        .Stdin => .None
+        .String => .None
     }
 }
 
@@ -94,8 +94,8 @@ pub fn Pos.format(p: Pos, show_origin: bool) -> str {
     if show_origin {
         match p.origin {
             .None => out.push_str("«none»")
-            .Stdin { .. } => out.push_str("«stdin»")
-            .String { .. } => out.push_str("«string»")
+            .Stdin => out.push_str("«stdin»")
+            .String => out.push_str("«string»")
             .File { path, .. } => out.push_str(path)
         }
         out.push_byte(':')

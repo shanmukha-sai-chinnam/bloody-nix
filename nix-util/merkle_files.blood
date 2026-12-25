@@ -45,6 +45,6 @@ pub fn decode_mode(raw: u32) -> Option<Mode> {
 /// An entry in a Merkle/Git directory tree.
 @derive(Eq, Show)
 pub struct TreeEntry {
-    mode: Mode
-    hash: nix_util.hash.Hash
+    pub mode: Mode
+    pub hash: nix_util.hash.Hash
 }

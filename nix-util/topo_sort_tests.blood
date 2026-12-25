@@ -67,7 +67,7 @@ test "topo_sort handles empty, single, chains, DAGs, missing refs, and self-loop
             assert items.len() == 8
             assert is_valid_order(items.view_of(), g_dag)
         }
-        .CycleDetected { .. } => { assert false }
+        .CycleDetected => { assert false }
     }
 }
 
@@ -80,7 +80,7 @@ test "topo_sort detects two-node, three-node, and branched cycles" {
             assert (cycle.path == "A" && cycle.parent == "B")
                 || (cycle.path == "B" && cycle.parent == "A")
         }
-        .Sorted { .. } => { assert false }
+        .Sorted => { assert false }
     }
 
     let g3 = Map.new<str, Vec<str>>()
@@ -92,6 +92,6 @@ test "topo_sort detects two-node, three-node, and branched cycles" {
         .CycleDetected { cycle } => {
             assert cycle.path != "D" && cycle.parent != "D"
         }
-        .Sorted { .. } => { assert false }
+        .Sorted => { assert false }
     }
 }

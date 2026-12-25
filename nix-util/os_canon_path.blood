@@ -18,7 +18,7 @@ pub enum OsCanonPathError {
 /// Relative canonical OS path (ports `nix::OsCanonPath`).
 @derive(Eq, Show)
 pub struct OsCanonPath {
-    parts: Vec<str>
+    pub parts: Vec<str>
 }
 
 /// Returns an empty `OsCanonPath`.

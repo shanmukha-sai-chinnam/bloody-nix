@@ -30,8 +30,8 @@ pub fn describe(problem: Problem) -> str {
 /// Error returned when constructing an invalid `Filename`.
 @derive(Eq, Show)
 pub struct BadFilename {
-    name: str
-    problem: Problem
+    pub name: str
+    pub problem: Problem
 }
 
 /// Returns `.Some(problem)` if `s` is not a valid portable Nix filename, else `.None`.

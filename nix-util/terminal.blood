@@ -72,7 +72,7 @@ pub fn get_window_size(fd: std.os.Fd) -> (u16, u16) needs { std.sys.Tty } fails 
     (ws.rows, ws.cols)
 }
 
-fn is_combining_or_zero_width(cp: u64) -> bool {
+pub fn is_combining_or_zero_width(cp: u64) -> bool {
     // Non-printing / format controls
     if cp <= 0x001F || (cp >= 0x007F && cp <= 0x009F) || cp == 0x00AD {
         return true
@@ -108,7 +108,7 @@ fn is_combining_or_zero_width(cp: u64) -> bool {
     false
 }
 
-fn is_wide_char(cp: u64) -> bool {
+pub fn is_wide_char(cp: u64) -> bool {
     // Doublewide (CJK, Hangul, fullwidth, extended pictographs) + widened_in_9 emoji
     if (cp >= 0x1100 && cp <= 0x115F)
         || cp == 0x2329 || cp == 0x232A
@@ -195,7 +195,7 @@ pub fn char_width_utf8(bytes: [u8], pos: u64) -> (u64, u64) {
 
 /// Consumes a single ANSI escape sequence starting at `pos` (where `bytes[pos] == 0x1B`)
 /// and returns the new index immediately past the sequence (ports `eatEscape`).
-fn eat_escape(bytes: [u8], pos: u64) -> u64 {
+pub fn eat_escape(bytes: [u8], pos: u64) -> u64 {
     let n = bytes.len()
     let i = pos + 1
     if i < n && bytes[i] == '[' {

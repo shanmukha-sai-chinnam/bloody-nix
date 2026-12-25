@@ -22,8 +22,8 @@ pub enum CompressionError {
 pub fn CompressionError.message(err: CompressionError) -> str {
     match err {
         .UnsupportedAlgo { algo } => "unsupported compression algorithm '${nix_util.compression_algo.show_algo(algo)}'"
-        .Gzip { .. } => "gzip decompression failed"
-        .Zstd { .. } => "zstd decompression failed"
+        .Gzip => "gzip decompression failed"
+        .Zstd => "zstd decompression failed"
         .OutputTooLarge => "decompressed output exceeds maximum allowed size"
     }
 }

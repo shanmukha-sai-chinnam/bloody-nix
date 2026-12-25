@@ -11,14 +11,14 @@ namespace nix_util.lru_cache
 
 /// Single entry in `LruCache<V>`.
 pub struct LruEntry<V> {
-    key: str
-    value: V
+    pub key: str
+    pub value: V
 }
 
 /// Least-recently-used cache mapping `str` keys to `V` values (ports `nix::LRUCache`).
 pub struct LruCache<V> {
-    capacity: u64
-    entries: Vec<LruEntry<V>>
+    pub capacity: u64
+    pub entries: Vec<LruEntry<V>>
 }
 
 /// Creates a new `LruCache<V>` with maximum entry count `capacity`.

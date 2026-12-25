@@ -23,8 +23,8 @@ pub enum OverflowKind {
 /// Result of a checked arithmetic operation holding the wrapped value and status.
 @derive(Copy, Eq, Show)
 pub struct CheckedResult<T: Copy> {
-    value: T
-    kind: OverflowKind
+    pub value: T
+    pub kind: OverflowKind
 }
 
 /// Returns `Some(value)` if no overflow or division by zero occurred.

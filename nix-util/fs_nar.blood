@@ -16,7 +16,7 @@ pub fn FsNarError.message(err: FsNarError) -> str {
     match err {
         .Io { err: io_err } => "I/O error on '${io_err.path}'"
         .UnsupportedFileType { path } => "unsupported file type at '${path}' (expected regular file, directory, or symlink)"
-        .Archive { .. } => "invalid archive node"
+        .Archive => "invalid archive node"
     }
 }
 

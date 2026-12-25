@@ -57,7 +57,7 @@ blood build bloody_nix_hash.main --release -o dist/bloody-nix-hash
 - [Roadmap](docs/roadmap.md) — phase plan, C++ line counts, and remaining modules
 - [Architecture](docs/architecture.md) — layout, conventions, and intentional C++ differences
 - [Benchmarks](docs/benchmarks.md) — `BaseNix32`, SHA-256, and NAR performance vs C++/OpenSSL
-- [AGENTS.md](AGENTS.md) — porting rules, Blood `0.0.19` gotchas, and `.agents/` skills/hooks
+- [AGENTS.md](AGENTS.md) — porting rules, Blood `0.0.23` gotchas, and `.agents/` skills/hooks
 
 ## License
 

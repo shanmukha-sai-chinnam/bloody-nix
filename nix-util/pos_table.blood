@@ -7,7 +7,7 @@ namespace nix_util.pos_table
 /// Opaque index into a `PosTable`. `id == 0` represents "no position".
 @derive(Copy, Eq, Hash, Show)
 pub struct PosIdx {
-    id: u64
+    pub id: u64
 }
 
 /// Returns the empty `PosIdx`.
@@ -18,9 +18,9 @@ pub fn no_pos() -> PosIdx {
 /// Registered origin slice in a `PosTable`'s virtual address space.
 @derive(Eq, Show)
 pub struct OriginEntry {
-    offset: u64
-    size: u64
-    origin: nix_util.position.Origin
+    pub offset: u64
+    pub size: u64
+    pub origin: nix_util.position.Origin
 }
 
 /// Maps compact `PosIdx` handles back to 1-based line/column `Pos` values,

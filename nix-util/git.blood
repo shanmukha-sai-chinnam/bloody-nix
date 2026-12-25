@@ -14,8 +14,8 @@ pub enum ObjectType {
 /// Parsed entry from a raw Git tree object.
 @derive(Eq, Show)
 pub struct ParsedTreeEntry {
-    name: str
-    entry: nix_util.merkle_files.TreeEntry
+    pub name: str
+    pub entry: nix_util.merkle_files.TreeEntry
 }
 
 /// Kind of ref line emitted by `git ls-remote --symref`.
@@ -28,9 +28,9 @@ pub enum LsRemoteKind {
 /// Parsed line from `git ls-remote --symref`.
 @derive(Eq, Show)
 pub struct LsRemoteRefLine {
-    kind: LsRemoteKind
-    target: str
-    reference: Option<str>
+    pub kind: LsRemoteKind
+    pub target: str
+    pub reference: Option<str>
 }
 
 /// Errors raised while parsing or dumping Git objects.

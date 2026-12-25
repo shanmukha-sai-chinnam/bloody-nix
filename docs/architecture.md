@@ -192,5 +192,5 @@ bloody-nix/
 
 ## Toolchain Notes
 
-- Verified with Blood `0.0.19 (#5e13f0cd)` on NixOS-WSL (`nix 2.35.6`, `clang 21.1.8`, `glibc 2.44`, `binutils 2.46`).
+- Verified with Blood `0.0.23 (#304e45c1)` on NixOS-WSL (`nix 2.35.6`, `clang 21.1.8`, `glibc 2.44`, `binutils 2.46`).
 - Run `./scripts/check.sh` before finishing any change (`blood check && blood lint && BLOOD_TEST_VM=1 blood test --release && blood test --engine native --release`).

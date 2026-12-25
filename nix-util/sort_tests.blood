@@ -2,7 +2,7 @@ namespace nix_util.sort
 
 // Ports core tests from `upstream/nix/src/libutil-tests/sort.cc`.
 
-priv fn is_sorted_i64(xs: [i64], less: |i64, i64| -> bool) -> bool {
+priv fn is_sorted_i64(xs: [i64], less: (i64, i64) -> bool) -> bool {
     if xs.len() <= 1 {
         return true
     }

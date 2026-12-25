@@ -12,7 +12,7 @@ pub fn strictly_decreasing_prefix<T>(
     items: [T],
     begin: u64,
     end: u64,
-    less: |T, T| -> bool,
+    less: (T, T) -> bool,
 ) -> u64 {
     if begin >= end {
         return begin
@@ -29,7 +29,7 @@ pub fn strictly_decreasing_suffix<T>(
     items: [T],
     begin: u64,
     end: u64,
-    less: |T, T| -> bool,
+    less: (T, T) -> bool,
 ) -> u64 {
     if begin >= end {
         return end
@@ -46,7 +46,7 @@ pub fn weakly_increasing_prefix<T>(
     items: [T],
     begin: u64,
     end: u64,
-    less: |T, T| -> bool,
+    less: (T, T) -> bool,
 ) -> u64 {
     if begin >= end {
         return begin
@@ -63,7 +63,7 @@ pub fn weakly_increasing_suffix<T>(
     items: [T],
     begin: u64,
     end: u64,
-    less: |T, T| -> bool,
+    less: (T, T) -> bool,
 ) -> u64 {
     if begin >= end {
         return end
@@ -95,7 +95,7 @@ pub fn insertion_sort_range<T: std.Clone>(
     mut items: Vec<T>,
     begin: u64,
     end: u64,
-    less: |T, T| -> bool,
+    less: (T, T) -> bool,
 ) {
     if end <= begin + 1 {
         return ()
@@ -112,7 +112,7 @@ pub fn insertion_sort_range<T: std.Clone>(
 }
 
 /// Convenience wrapper sorting an entire `Vec<T>` with insertion sort.
-pub fn insertion_sort<T: std.Clone>(mut items: Vec<T>, less: |T, T| -> bool) {
+pub fn insertion_sort<T: std.Clone>(mut items: Vec<T>, less: (T, T) -> bool) {
     let n = items.len()
     insertion_sort_range(mut items, 0, n, less)
 }
@@ -123,7 +123,7 @@ priv fn merge_sorted_runs<T: std.Clone>(
     middle: u64,
     end: u64,
     mut buf: Vec<T>,
-    less: |T, T| -> bool,
+    less: (T, T) -> bool,
 ) {
     let len = end - begin
     if len == 0 {
@@ -166,7 +166,7 @@ priv fn peeksort_impl<T: std.Clone>(
     left_run_end: u64,
     right_run_begin: u64,
     mut buf: Vec<T>,
-    less: |T, T| -> bool,
+    less: (T, T) -> bool,
 ) {
     if left_run_end == end || right_run_begin == begin {
         return ()
@@ -217,7 +217,7 @@ priv fn peeksort_impl<T: std.Clone>(
 
 /// Stable, Ord-safe natural mergesort (ports `nix::peeksort`).
 /// Even for non-transitive / broken comparators, output is always a permutation of input.
-pub fn peeksort<T: std.Clone>(mut items: Vec<T>, less: |T, T| -> bool) {
+pub fn peeksort<T: std.Clone>(mut items: Vec<T>, less: (T, T) -> bool) {
     let n = items.len()
     if n <= 1 {
         return ()

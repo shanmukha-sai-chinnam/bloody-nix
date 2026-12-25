@@ -33,10 +33,10 @@ pub enum FileType {
 /// Metadata returned by `lstat` / `maybe_lstat` (ports `nix::SourceAccessor::Stat`).
 @derive(Copy, Eq, Show)
 pub struct Stat {
-    file_type: FileType
-    file_size: Option<u64>
-    is_executable: bool
-    nar_offset: Option<u64>
+    pub file_type: FileType
+    pub file_size: Option<u64>
+    pub is_executable: bool
+    pub nar_offset: Option<u64>
 }
 
 /// Returns true if this node type cannot be serialised into a NAR
@@ -62,8 +62,8 @@ pub fn Stat.type_string(st: Stat) -> str {
 /// Single entry returned by `read_directory`.
 @derive(Eq, Show)
 pub struct DirEntry {
-    name: nix_util.filename.Filename
-    entry_type: Option<FileType>
+    pub name: nix_util.filename.Filename
+    pub entry_type: Option<FileType>
 }
 
 /// Typed errors raised by source accessors (ports `SourceAccessorError` hierarchy).
@@ -136,8 +136,8 @@ pub fn AccessorError.message(err: AccessorError) -> str {
 /// Display prefix/suffix pair used by `SourceAccessor::showPath`.
 @derive(Eq, Show)
 pub struct PathDisplay {
-    prefix: str
-    suffix: str
+    pub prefix: str
+    pub suffix: str
 }
 
 /// Returns the default `PathDisplay` matching `SourceAccessor()` (`«unknown»`).
@@ -163,13 +163,13 @@ pub fn nar_node_stat(node: nix_util.nar.NarNode) -> Stat {
             is_executable: executable,
             nar_offset: .None,
         }
-        .Directory { .. } => Stat {
+        .Directory => Stat {
             file_type: .Directory,
             file_size: .None,
             is_executable: false,
             nar_offset: .None,
         }
-        .Symlink { .. } => Stat {
+        .Symlink => Stat {
             file_type: .Symlink,
             file_size: .None,
             is_executable: false,

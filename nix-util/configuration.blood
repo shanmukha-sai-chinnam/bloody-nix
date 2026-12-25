@@ -272,9 +272,9 @@ pub enum SettingValue {
 /// Returns true if this setting supports `extra-<name>` appending.
 pub fn SettingValue.is_appendable(v: SettingValue) -> bool {
     match v {
-        .List { .. } => true
-        .Set { .. } => true
-        .Map { .. } => true
+        .List => true
+        .Set => true
+        .Map => true
         _ => false
     }
 }
@@ -309,29 +309,29 @@ pub fn SettingValue.to_str(v: SettingValue) -> str {
 /// Registered setting definition and current value.
 @derive(Eq, Show)
 pub struct SettingEntry {
-    name: str
-    description: str
-    aliases: Vec<str>
-    value: SettingValue
-    overridden: bool
-    excluded_from_full_serialisation: bool
-    experimental_feature: Option<nix_util.experimental_features.ExperimentalFeature>
+    pub name: str
+    pub description: str
+    pub aliases: Vec<str>
+    pub value: SettingValue
+    pub overridden: bool
+    pub excluded_from_full_serialisation: bool
+    pub experimental_feature: Option<nix_util.experimental_features.ExperimentalFeature>
 }
 
 /// Summary returned by `Config.get_settings`.
 @derive(Eq, Show)
 pub struct SettingInfo {
-    name: str
-    value: str
-    description: str
-    excluded_from_full_serialisation: bool
+    pub name: str
+    pub value: str
+    pub description: str
+    pub excluded_from_full_serialisation: bool
 }
 
 /// Nix configuration container (ports `nix::Config` / `nix::AbstractConfig`).
 @derive(Eq, Show)
 pub struct Config {
-    settings: Vec<SettingEntry>
-    unknown_settings: Vec<(str, str)>
+    pub settings: Vec<SettingEntry>
+    pub unknown_settings: Vec<(str, str)>
 }
 
 /// Creates an empty `Config`.
@@ -365,14 +365,14 @@ priv fn find_setting_idx(settings: [SettingEntry], name: str) -> Option<u64> {
 
 priv fn apply_setting_raw(mut entry: SettingEntry, raw: str, append: bool) fails { ConfigError } {
     match entry.value {
-        .Str { .. } => {
+        .Str => {
             entry.value = .Str { value: raw.clone() }
         }
-        .OptStr { .. } => {
+        .OptStr => {
             let opt: Option<str> = if raw.len() == 0 { .None } else { .Some(raw.clone()) }
             entry.value = .OptStr { value: opt }
         }
-        .Bool { .. } => {
+        .Bool => {
             entry.value = .Bool { value: parse_bool(entry.name, raw)? }
         }
         .List { value } => {
@@ -413,7 +413,7 @@ priv fn apply_setting_raw(mut entry: SettingEntry, raw: str, append: bool) fails
                 entry.value = .Map { value: next }
             }
         }
-        .AbsPath { .. } => {
+        .AbsPath => {
             entry.value = .AbsPath { value: parse_absolute_path(entry.name, raw)? }
         }
     }

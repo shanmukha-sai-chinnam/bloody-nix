@@ -22,7 +22,7 @@ Follow every step in order. Do not skip reading upstream files or updating docs.
    - Reuse `nix_util.nar.{read_u64_at, read_pad_at, read_bytes_at, read_str_at, expect_tag_at, validate_symlink_target}`
    - Reuse `nix_util.serialise.{WireWriter, WireReader}`
    - Reuse `nix_util.base16`, `base64`, `base_nix32`, `hash` (all 5 algos incl. BLAKE3, infallible), `filename`, `canon_path`, `strings`, `suggestions`, `ansicolor`, `terminal`, `position`, `source_accessor`
-   - Check Blood stdlib signatures in `~/.blood/toolchains/v0.0.19/share/skill/std.sig` before inventing utilities.
+   - Check Blood stdlib signatures in `~/.blood/toolchains/v0.0.23/share/skill/std.sig` before inventing utilities.
 
 3. **Account for every public declaration**
    - Port every public function, overload (add named helper if needed), enum variant (exact order), and error condition.

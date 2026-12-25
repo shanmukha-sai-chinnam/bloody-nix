@@ -11,9 +11,9 @@ namespace nix_util.nar_accessor
 /// (ports `nix::NarAccessor` / `NarAccessorImpl`).
 @derive(Eq, Show)
 pub struct NarAccessor {
-    listing: nix_util.nar_listing.NarListing
-    nar_bytes: Option<Vec<u8>>
-    display: nix_util.source_accessor.PathDisplay
+    pub listing: nix_util.nar_listing.NarListing
+    pub nar_bytes: Option<Vec<u8>>
+    pub display: nix_util.source_accessor.PathDisplay
 }
 
 /// Parses a raw `nix-archive-1` byte slice into a full `NarAccessor`
@@ -113,13 +113,13 @@ pub fn NarAccessor.maybe_lstat(
                 is_executable: executable,
                 nar_offset: contents.nar_offset,
             })
-            .Directory { .. } => .Some(nix_util.source_accessor.Stat {
+            .Directory => .Some(nix_util.source_accessor.Stat {
                 file_type: .Directory,
                 file_size: .None,
                 is_executable: false,
                 nar_offset: .None,
             })
-            .Symlink { .. } => .Some(nix_util.source_accessor.Stat {
+            .Symlink => .Some(nix_util.source_accessor.Stat {
                 file_type: .Symlink,
                 file_size: .None,
                 is_executable: false,

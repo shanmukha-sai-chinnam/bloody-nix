@@ -73,23 +73,23 @@ pub enum TracePrint {
 /// A single error trace entry (ports `nix::Trace`).
 @derive(Eq, Show)
 pub struct Trace {
-    pos: Option<nix_util.position.Pos>
-    hint: str
-    print: TracePrint
+    pub pos: Option<nix_util.position.Pos>
+    pub hint: str
+    pub print: TracePrint
 }
 
-fn cmp_origin(a: nix_util.position.Origin, b: nix_util.position.Origin) -> std.Ordering {
+pub fn cmp_origin(a: nix_util.position.Origin, b: nix_util.position.Origin) -> std.Ordering {
     let tag_a: u64 = match a {
         .None => 0
-        .Stdin { .. } => 1
-        .String { .. } => 2
-        .File { .. } => 3
+        .Stdin => 1
+        .String => 2
+        .File => 3
     }
     let tag_b: u64 = match b {
         .None => 0
-        .Stdin { .. } => 1
-        .String { .. } => 2
-        .File { .. } => 3
+        .Stdin => 1
+        .String => 2
+        .File => 3
     }
     if tag_a < tag_b { return .Less }
     if tag_a > tag_b { return .Greater }
@@ -110,7 +110,7 @@ fn cmp_origin(a: nix_util.position.Origin, b: nix_util.position.Origin) -> std.O
     }
 }
 
-fn cmp_pos(a: nix_util.position.Pos, b: nix_util.position.Pos) -> std.Ordering {
+pub fn cmp_pos(a: nix_util.position.Pos, b: nix_util.position.Pos) -> std.Ordering {
     let oc = cmp_origin(a.origin, b.origin)
     if oc != .Equal { return oc }
     if a.line < b.line { return .Less }
@@ -147,14 +147,14 @@ impl std.Ord for Trace {
 /// Structured diagnostic payload (ports `nix::ErrorInfo`).
 @derive(Eq, Show)
 pub struct ErrorInfo {
-    level: Verbosity
-    msg: str
-    pos: Option<nix_util.position.Pos>
-    traces: Vec<Trace>
-    is_from_expr: bool
-    no_indent: bool
-    status: u64
-    suggestions: nix_util.suggestions.Suggestions
+    pub level: Verbosity
+    pub msg: str
+    pub pos: Option<nix_util.position.Pos>
+    pub traces: Vec<Trace>
+    pub is_from_expr: bool
+    pub no_indent: bool
+    pub status: u64
+    pub suggestions: nix_util.suggestions.Suggestions
 }
 
 /// Constructs an `ErrorInfo` with defaults matching upstream (`status = 1`, empty traces/suggestions).
@@ -222,8 +222,8 @@ pub enum ErrorKind {
 /// Portable OS error wrapper (ports `nix::SystemError`).
 @derive(Eq, Show)
 pub struct SystemError {
-    kind: std.sys.IoKind
-    msg: str
+    pub kind: std.sys.IoKind
+    pub msg: str
 }
 
 /// Returns a short human-readable label for a portable `std.sys.IoKind`.
@@ -240,7 +240,7 @@ pub fn io_kind_label(kind: std.sys.IoKind) -> str {
         .BrokenPipe => "broken pipe"
         .UnexpectedEof => "unexpected EOF"
         .WouldBlock => "would block"
-        .Other { .. } => "system error"
+        .Other => "system error"
     }
 }
 
@@ -264,7 +264,7 @@ pub fn SystemError.is_any(err: SystemError, targets: [std.sys.IoKind]) -> bool {
     false
 }
 
-fn push_line_num_5(mut out: std.bytes.Bytes, n: u64) {
+pub fn push_line_num_5(mut out: std.bytes.Bytes, n: u64) {
     let digits = std.bytes.Bytes.new()
     digits.push_u64(n)
     if digits.len() < 5 {
@@ -332,7 +332,7 @@ pub fn print_code_lines(
     }
 }
 
-fn chomp_trailing_nl(s: str) -> str {
+pub fn chomp_trailing_nl(s: str) -> str {
     let bytes: [u8] = s
     let end = bytes.len()
     while end > 0 && bytes[end - 1] == '\n' {
@@ -344,7 +344,7 @@ fn chomp_trailing_nl(s: str) -> str {
     s[0..end].clone()
 }
 
-fn indent_lines(indent_first: str, indent_rest: str, s: str) -> str {
+pub fn indent_lines(indent_first: str, indent_rest: str, s: str) -> str {
     let bytes: [u8] = s
     let n = bytes.len()
     let out = std.bytes.Bytes.new()
@@ -374,7 +374,7 @@ fn indent_lines(indent_first: str, indent_rest: str, s: str) -> str {
     out.into_str_lossy()
 }
 
-fn print_pos_maybe(
+pub fn print_pos_maybe(
     mut out: std.bytes.Bytes,
     indent: str,
     pos: Option<nix_util.position.Pos>,
@@ -415,7 +415,7 @@ fn print_pos_maybe(
     false
 }
 
-fn contains_trace(seen: [Trace], target: Trace) -> bool {
+pub fn contains_trace(seen: [Trace], target: Trace) -> bool {
     for i in 0..seen.len() {
         if seen[i] == target {
             return true
@@ -424,7 +424,7 @@ fn contains_trace(seen: [Trace], target: Trace) -> bool {
     false
 }
 
-fn print_trace(
+pub fn print_trace(
     mut out: std.bytes.Bytes,
     indent: str,
     trace: Trace,
@@ -436,7 +436,7 @@ fn print_trace(
     print_pos_maybe(mut out, indent, trace.pos, show_unknown)
 }
 
-fn print_skipped_traces_maybe(
+pub fn print_skipped_traces_maybe(
     mut out: std.bytes.Bytes,
     indent: str,
     mut count: u64,
@@ -468,8 +468,8 @@ fn print_skipped_traces_maybe(
 /// Options controlling `show_error_info_with_opts`.
 @derive(Copy, Eq, Show)
 pub struct ErrorFormatOpts {
-    show_trace: bool
-    show_unknown_locations: bool
+    pub show_trace: bool
+    pub show_unknown_locations: bool
 }
 
 /// Formats an `ErrorInfo` diagnostic with explicit `ErrorFormatOpts`

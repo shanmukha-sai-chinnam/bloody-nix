@@ -4,7 +4,7 @@ namespace nix_util.pool
 // Single-threaded, capability-safe resource pool.
 //
 // C++-only / adapted:
-// - Blood 0.0.19 closures are borrow-scoped (non-escaping), so `factory` and
+// - Blood closures are borrow-scoped (non-escaping), so `factory` and
 //   `validator` are passed explicitly to `get` / `with_resource` / `flush_bad`
 //   instead of stored as member fields.
 // - Blood has no RAII destructors (`~Handle`, `~Pool`): use `Pool.with_resource`
@@ -35,8 +35,8 @@ pub enum PoolError {
 /// Declared `linear` so every checked-out handle must be consumed exactly once
 /// via `Pool.release`, preventing leaks and double-releases at compile time.
 pub linear struct PoolHandle<R> {
-    value: Option<R>
-    bad: bool
+    pub value: Option<R>
+    pub bad: bool
 }
 
 /// Marks this handle's resource as unusable so it is discarded on release
@@ -59,7 +59,7 @@ pub fn PoolHandle.get<R: std.Clone>(h: PoolHandle<R>) -> Option<R> {
 }
 
 /// Mutates the held resource in place if still active.
-pub fn PoolHandle.update<R>(mut h: PoolHandle<R>, f: |mut R| -> ()) {
+pub fn PoolHandle.update<R>(mut h: PoolHandle<R>, f: (mut R) -> ()) {
     let PoolHandle { value, bad } = move h
     match move value {
         .Some(v) => {
@@ -74,9 +74,9 @@ pub fn PoolHandle.update<R>(mut h: PoolHandle<R>, f: |mut R| -> ()) {
 
 /// Single-threaded resource pool (ports `nix::Pool<R>`).
 pub struct Pool<R> {
-    in_use: u64
-    max: u64
-    idle: Vec<R>
+    pub in_use: u64
+    pub max: u64
+    pub idle: Vec<R>
 }
 
 /// Creates a new `Pool<R>` with initial capacity `max` (ports `Pool::Pool`).
@@ -139,8 +139,8 @@ pub fn Pool.is_quiescent<R>(p: Pool<R>) -> bool {
 /// Pair every successful `get` with `Pool.release`, or prefer `Pool.with_resource`.
 pub fn Pool.get<R>(
     mut p: Pool<R>,
-    factory: || -> R,
-    validator: |R| -> bool,
+    factory: () -> R,
+    validator: R -> bool,
 ) -> PoolHandle<R> fails { PoolError } {
     if p.idle.len() == 0 && p.in_use >= p.max {
         fail PoolError.Exhausted
@@ -171,7 +171,7 @@ pub fn Pool.get<R>(
 
 /// Checks out a resource assuming all idle instances remain valid
 /// (matches upstream default `Validator`).
-pub fn Pool.get_default<R>(mut p: Pool<R>, factory: || -> R) -> PoolHandle<R> fails { PoolError } {
+pub fn Pool.get_default<R>(mut p: Pool<R>, factory: () -> R) -> PoolHandle<R> fails { PoolError } {
     p.get(factory, |_| true)?
 }
 
@@ -193,9 +193,9 @@ pub fn Pool.release<R>(mut p: Pool<R>, move h: PoolHandle<R>) {
 /// and always releases the handle back into `p` afterward.
 pub fn Pool.with_resource<R, U>(
     mut p: Pool<R>,
-    factory: || -> R,
-    validator: |R| -> bool,
-    body: |mut PoolHandle<R>| -> U,
+    factory: () -> R,
+    validator: R -> bool,
+    body: (mut PoolHandle<R>) -> U,
 ) -> U fails { PoolError } {
     let h = p.get(factory, validator)?
     let out = body(mut h)
@@ -206,7 +206,7 @@ pub fn Pool.with_resource<R, U>(
 /// Drops all idle resources for which `validator` returns `false`, preserving
 /// order of surviving entries without requiring `std.Clone`
 /// (ports `Pool::flushBad`).
-pub fn Pool.flush_bad<R>(mut p: Pool<R>, validator: |R| -> bool) {
+pub fn Pool.flush_bad<R>(mut p: Pool<R>, validator: R -> bool) {
     let rev = Vec.with_capacity<R>(p.idle.len())
     while p.idle.len() > 0 {
         let item = p.idle.pop() catch {

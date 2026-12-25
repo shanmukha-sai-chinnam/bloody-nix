@@ -6,7 +6,7 @@ Incremental port of [Nix](https://github.com/NixOS/nix) (C++) to [Blood](https:/
 - **Live page:** `https://shanmukha-sai-chinnam.github.io/bloody-nix/`
 - **Workspace:** `workspace.blood` (`nix-util`, `bloody-nix-hash`)
 - **Reference C++ checkout (git-ignored):** `upstream/nix` at commit `1e58ec10a440517a3ff81decac8d501f369ac3d6` (sparse: `src/libutil`, `src/libutil-tests`)
-- **Toolchain:** Blood `0.0.19` (`~/.blood/bin/blood`), Nix `2.35.6`, Clang `21.1.8`, glibc `2.44`, binutils `2.46` (`ld.bfd`)
+- **Toolchain:** Blood `0.0.23` (`~/.blood/bin/blood`), Nix `2.35.6`, Clang `21.1.8`, glibc `2.44`, binutils `2.46` (`ld.bfd`)
 - **Porting environment:** [Antigravity 2.x](https://antigravity.google/) with Helium
 
 ## Verification
@@ -35,7 +35,7 @@ It runs `blood check`, `blood lint`, `BLOOD_TEST_VM=1 blood test --release` (VM 
 
 1. **Read the full upstream trio first:** `.hh`, `.cc`, and `src/libutil-tests/*.cc` (plus `*-inline.hh` / `*-shared.cc`).
 2. **Account for every public declaration:** port every function, overload, default helper, enum variant, and error condition — or record omitted/deferred/C++-only items in the module header and `docs/architecture.md`.
-3. **Reuse existing `nix_util` modules and Blood stdlib** (`std.sig` in `~/.blood/toolchains/v0.0.19/share/skill/std.sig`) instead of duplicating helpers.
+3. **Reuse existing `nix_util` modules and Blood stdlib** (`std.sig` in `~/.blood/toolchains/v0.0.23/share/skill/std.sig`) instead of duplicating helpers.
 4. **Safety & complexity:**
    - Guard unsigned underflow, `u8` shift-by-8 traps, and `start + len` overflow (`len > total - start`).
    - Return typed errors instead of `assert`/panic; preserve C++ error-check precedence.
@@ -44,7 +44,7 @@ It runs `blood check`, `blood lint`, `BLOOD_TEST_VM=1 blood test --release` (VM 
 5. **Tests & parity:** port upstream tests plus empty, boundary, invalid-input, trailing-byte, and `nix 2.35.6` / `git` / RFC cross-checks.
 6. **Docs:** update `README.md`, `docs/roadmap.md` (with C++ line counts), `docs/architecture.md`, and `docs/index.html` stats when counts change.
 
-## Blood 0.0.19 Gotchas
+## Blood 0.0.23 Gotchas
 
 - Inherent methods: `pub fn Type.method(p: Type, ...)` (no `impl Type`, no `self` parameter name).
 - Mutability goes before the parameter name: `mut x: T` (not `x: mut T`); write `mut x` at call sites.

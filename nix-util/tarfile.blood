@@ -72,19 +72,19 @@ pub enum TarEntryKind {
 /// Single parsed tar archive entry.
 @derive(Eq, Show)
 pub struct TarEntry {
-    path: nix_util.canon_path.CanonPath
-    kind: TarEntryKind
-    executable: bool
-    mtime: u64
-    contents: Vec<u8>
-    link_target: str
+    pub path: nix_util.canon_path.CanonPath
+    pub kind: TarEntryKind
+    pub executable: bool
+    pub mtime: u64
+    pub contents: Vec<u8>
+    pub link_target: str
 }
 
 /// Parsed tar archive containing entries and maximum mtime.
 @derive(Eq, Show)
 pub struct TarContents {
-    entries: Vec<TarEntry>
-    last_modified: u64
+    pub entries: Vec<TarEntry>
+    pub last_modified: u64
 }
 
 priv fn is_zero_block(block: [u8]) -> bool {

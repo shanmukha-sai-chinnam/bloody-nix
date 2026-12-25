@@ -8,7 +8,7 @@ namespace nix_util.canon_path
 /// Error raised when constructing or manipulating an invalid `CanonPath`.
 @derive(Copy, Eq, Show)
 pub struct BadCanonPath {
-    kind: BadCanonPathKind
+    pub kind: BadCanonPathKind
 }
 
 /// Specific reason a `BadCanonPath` was raised.

@@ -35,8 +35,8 @@ pub fn FdError.message(err: FdError) -> str {
 /// Options for `drain_fd` (ports `nix::DrainFdOpts`).
 @derive(Copy, Eq, Show)
 pub struct DrainFdOpts {
-    size: u64
-    expected: bool
+    pub size: u64
+    pub expected: bool
 }
 
 pub fn default_drain_opts() -> DrainFdOpts {

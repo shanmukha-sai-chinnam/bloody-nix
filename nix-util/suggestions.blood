@@ -39,8 +39,8 @@ pub fn levenshtein_distance(first: str, second: str) -> u64 {
 /// A single candidate suggestion ranked by edit distance (smaller is better).
 @derive(Eq, Show)
 pub struct Suggestion {
-    distance: u64
-    suggestion: str
+    pub distance: u64
+    pub suggestion: str
 }
 
 impl std.Ord for Suggestion {
@@ -74,7 +74,7 @@ pub fn Suggestion.format_ansi(s: Suggestion) -> str {
 /// A sorted, deduplicated set of suggestions.
 @derive(Eq, Show)
 pub struct Suggestions {
-    items: Vec<Suggestion>
+    pub items: Vec<Suggestion>
 }
 
 /// Returns an empty `Suggestions` list.
@@ -215,13 +215,13 @@ pub fn or_failed_empty<T>() -> OrSuggestions<T> {
 
 /// Returns true if `o` holds a resolved value.
 pub fn OrSuggestions.is_ok<T>(o: OrSuggestions<T>) -> bool {
-    o is .Value { .. }
+    o is .Value
 }
 
 /// Returns the suggestions if failed, or an empty `Suggestions` if `o` holds a value.
 pub fn OrSuggestions.get_suggestions<T>(o: OrSuggestions<T>) -> Suggestions {
     match o {
-        .Value { .. } => empty()
+        .Value => empty()
         .Failed { suggestions } => suggestions.clone()
     }
 }

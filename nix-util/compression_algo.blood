@@ -24,8 +24,8 @@ pub enum CompressionAlgo {
 /// Error returned when parsing an unknown compression method name.
 @derive(Eq, Show)
 pub struct UnknownCompressionMethod {
-    method: str
-    suggestions: nix_util.suggestions.Suggestions
+    pub method: str
+    pub suggestions: nix_util.suggestions.Suggestions
 }
 
 /// All canonical compression algorithm names matching `NIX_FOR_EACH_COMPRESSION_ALGO`.

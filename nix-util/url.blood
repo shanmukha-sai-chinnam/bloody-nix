@@ -33,7 +33,7 @@ pub enum BadUrlKind {
 /// Error returned on malformed URLs (ports `nix::BadURL`).
 @derive(Eq, Show)
 pub struct BadURL {
-    kind: BadUrlKind
+    pub kind: BadUrlKind
 }
 
 /// RFC 3986 host classification.
@@ -48,28 +48,28 @@ pub enum HostType {
 /// Parsed URL authority (user, optional password, host, optional port).
 @derive(Eq, Show)
 pub struct Authority {
-    host_type: HostType
-    host: str
-    user: Option<str>
-    password: Option<str>
-    port: Option<u16>
+    pub host_type: HostType
+    pub host: str
+    pub user: Option<str>
+    pub password: Option<str>
+    pub port: Option<u16>
 }
 
 /// Parsed RFC 3986 URL (all fields percent-decoded except query/path separation).
 @derive(Eq, Show)
 pub struct ParsedURL {
-    scheme: str
-    authority: Option<Authority>
-    path: Vec<str>
-    query: std.Map<str, str>
-    fragment: str
+    pub scheme: str
+    pub authority: Option<Authority>
+    pub path: Vec<str>
+    pub query: std.Map<str, str>
+    pub fragment: str
 }
 
 /// Split representation of `application+transport` URL schemes.
 @derive(Eq, Show)
 pub struct ParsedUrlScheme {
-    application: Option<str>
-    transport: str
+    pub application: Option<str>
+    pub transport: str
 }
 
 /// Either a verbatim URL string or an already-parsed URL (ports `nix::VerbatimURL`).
@@ -1055,7 +1055,7 @@ pub fn VerbatimURL.last_path_segment(v: VerbatimURL) -> Option<str> {
     }
     let raw = match v {
         .Raw { url } => url.clone()
-        .Parsed { .. } => ""
+        .Parsed => ""
     }
     let rb: [u8] = raw
     let i = rb.len()

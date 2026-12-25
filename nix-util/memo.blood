@@ -7,7 +7,7 @@ namespace nix_util.memo
 /// Lazily computes and caches a single value of type `T`.
 @derive(Copy)
 pub struct Memo<T> {
-    cached: Option<T>
+    pub cached: Option<T>
 }
 
 /// Creates an empty `Memo<T>`.
@@ -16,7 +16,7 @@ pub fn new<T>() -> Memo<T> {
 }
 
 /// Returns the cached value, computing and storing `compute()` on first access.
-pub fn Memo.get_or_init<T: std.Clone>(mut m: Memo<T>, compute: || -> T) -> T {
+pub fn Memo.get_or_init<T: std.Clone>(mut m: Memo<T>, compute: () -> T) -> T {
     if m.cached is .Some(v) {
         return v.clone()
     }

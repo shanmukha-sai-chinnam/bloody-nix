@@ -14,11 +14,11 @@ pub enum JsonError {
 priv fn kind_name(v: std.json.Value) -> str {
     match v {
         .Null => "null"
-        .Bool { .. } => "boolean"
-        .Number { .. } => "number"
-        .Str { .. } => "string"
-        .List { .. } => "array"
-        .Object { .. } => "object"
+        .Bool => "boolean"
+        .Number => "number"
+        .Str => "string"
+        .List => "array"
+        .Object => "object"
     }
 }
 

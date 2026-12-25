@@ -29,7 +29,7 @@ pub fn ExecutablePathError.message(err: ExecutablePathError) -> str {
 /// Parsed list of `PATH` search directories (ports `nix::ExecutablePath`).
 @derive(Eq, Show)
 pub struct ExecutablePath {
-    directories: Vec<str>
+    pub directories: Vec<str>
 }
 
 /// Creates an empty `ExecutablePath`.
@@ -87,7 +87,7 @@ pub fn ExecutablePath.render(ep: ExecutablePath) -> str {
 pub fn ExecutablePath.find_name(
     ep: ExecutablePath,
     exe: str,
-    is_executable: |str| -> bool,
+    is_executable: str -> bool,
 ) -> Option<str> fails { ExecutablePathError } {
     let eb = std.bytes.of_str(exe)
     if nix_util.strings.contains_byte(eb.view_of(), '/') {
@@ -107,7 +107,7 @@ pub fn ExecutablePath.find_name(
 pub fn ExecutablePath.find_path(
     ep: ExecutablePath,
     exe: str,
-    is_executable: |str| -> bool,
+    is_executable: str -> bool,
 ) -> str fails { ExecutablePathError } {
     let eb = std.bytes.of_str(exe)
     if nix_util.strings.contains_byte(eb.view_of(), '/') {

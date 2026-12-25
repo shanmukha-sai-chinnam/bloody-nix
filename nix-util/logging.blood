@@ -214,11 +214,11 @@ pub fn format_json_result(act: u64, kind: ResultType, fields: [LogField], includ
 /// In-memory logger capturing structured events above/at `max_verbosity` (for tests & teeing).
 @derive(Eq, Show)
 pub struct MemoryLogger {
-    max_verbosity: nix_util.error.Verbosity
-    print_build_logs: bool
-    paused: bool
-    stopped: bool
-    events: Vec<LogEvent>
+    pub max_verbosity: nix_util.error.Verbosity
+    pub print_build_logs: bool
+    pub paused: bool
+    pub stopped: bool
+    pub events: Vec<LogEvent>
 }
 
 /// Creates a `MemoryLogger` filtering messages with verbosity `<= max_verbosity`.
@@ -294,7 +294,7 @@ pub fn MemoryLogger.write_stdout(mut l: MemoryLogger, text: str) {
 /// exclusively to the first logger (exact port of `src/libutil/tee-logger.cc`).
 @derive(Eq, Show)
 pub struct TeeLogger {
-    loggers: Vec<MemoryLogger>
+    pub loggers: Vec<MemoryLogger>
 }
 
 /// Creates a `TeeLogger` wrapping `main_logger` and `extra_loggers`.

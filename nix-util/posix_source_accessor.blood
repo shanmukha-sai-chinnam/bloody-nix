@@ -31,8 +31,8 @@ pub enum RootKind {
 /// Filesystem-backed `SourceAccessor` rooted at `root`.
 @derive(Eq, Show)
 pub struct PosixSourceAccessor {
-    root: str
-    kind: RootKind
+    pub root: str
+    pub kind: RootKind
 }
 
 priv fn stat_to_accessor_stat(st: std.sys.Stat) -> nix_util.source_accessor.Stat {
@@ -75,8 +75,8 @@ pub fn make_fs_source_accessor(
                     }
                     fail .Other { msg: err.message() }
                 }
-                .EmptyPath | .NotAbsolute { .. } | .SymlinkResolutionTooDeep { .. }
-                | .UnsupportedFileType { .. } | .InvalidUtf8 | .Fd { .. } => {
+                .EmptyPath | .NotAbsolute | .SymlinkResolutionTooDeep
+                | .UnsupportedFileType | .InvalidUtf8 | .Fd => {
                     fail .Other { msg: err.message() }
                 }
             }

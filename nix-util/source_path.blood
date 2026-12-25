@@ -9,8 +9,8 @@ namespace nix_util.source_path
 /// Pairs a `PosixSourceAccessor` with a canonical virtual path (ports `nix::SourcePath`).
 @derive(Eq, Show)
 pub struct SourcePath {
-    accessor: nix_util.posix_source_accessor.PosixSourceAccessor
-    path: nix_util.canon_path.CanonPath
+    pub accessor: nix_util.posix_source_accessor.PosixSourceAccessor
+    pub path: nix_util.canon_path.CanonPath
 }
 
 /// Constructs a `SourcePath` from an accessor and `CanonPath`.

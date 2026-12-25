@@ -9,15 +9,15 @@ namespace nix_util.mounted_source_accessor
 
 /// A single `(mount_point, accessor)` entry.
 pub struct MountEntry {
-    mount_point: nix_util.canon_path.CanonPath
-    accessor: nix_util.memory_source_accessor.MemorySourceAccessor
+    pub mount_point: nix_util.canon_path.CanonPath
+    pub accessor: nix_util.memory_source_accessor.MemorySourceAccessor
 }
 
 /// Dispatches operations to the nearest ancestor mount point.
 pub struct MountedSourceAccessor {
-    mounts: Vec<MountEntry>
-    display_prefix: str
-    display_suffix: str
+    pub mounts: Vec<MountEntry>
+    pub display_prefix: str
+    pub display_suffix: str
 }
 
 /// Constructs a `MountedSourceAccessor`; requires a root (`/`) mount.

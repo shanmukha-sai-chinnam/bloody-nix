@@ -18,7 +18,7 @@ test "url percent_encode and percent_decode" {
         let _ = nix_util.url.percent_decode("%1")?
         false
     } catch {
-        nix_util.url.BadURL { kind } => kind is .InvalidPercentEncoding { .. }
+        nix_util.url.BadURL { kind } => kind is .InvalidPercentEncoding
     }
     assert bad
 }
@@ -62,7 +62,7 @@ test "url parse_url round trips standard, ipv4, ipv6, file, and lenient urls" {
         let _ = nix_util.url.parse_url("file://www.example.org/video.mp4", false)?
         false
     } catch {
-        nix_util.url.BadURL { kind } => kind is .UnexpectedFileAuthority { .. }
+        nix_util.url.BadURL { kind } => kind is .UnexpectedFileAuthority
     }
     assert bad_file
 
@@ -156,7 +156,7 @@ test "url VerbatimURL and path conversion" {
         let _ = nix_util.url.url_path_to_path(bad_comp.view_of())?
         false
     } catch {
-        nix_util.url.BadURL { kind } => kind is .InvalidPathComponent { .. }
+        nix_util.url.BadURL { kind } => kind is .InvalidPathComponent
     }
     assert comp_rejected
 }

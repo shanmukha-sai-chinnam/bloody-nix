@@ -8,8 +8,8 @@ namespace nix_util.topo_sort
 /// Cycle detected during topological sorting (ports `nix::Cycle<T>`).
 @derive(Eq, Show)
 pub struct Cycle {
-    path: str
-    parent: str
+    pub path: str
+    pub parent: str
 }
 
 /// Result of `topo_sort` (ports `nix::TopoSortResult<T>`).

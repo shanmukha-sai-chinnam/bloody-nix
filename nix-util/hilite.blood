@@ -6,8 +6,8 @@ namespace nix_util.hilite
 /// Half-open byte range `[start, start + len)` within a source string.
 @derive(Copy, Eq, Show)
 pub struct Span {
-    start: u64
-    len: u64
+    pub start: u64
+    pub len: u64
 }
 
 /// Wraps matched spans in `s` between `prefix` and `postfix`.

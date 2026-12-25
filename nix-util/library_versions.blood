@@ -13,7 +13,7 @@ namespace nix_util.library_versions
 // - Preserves `std::map::emplace` first-registration-wins semantics:
 //   registering an already-present library name leaves the existing entry
 //   unchanged and returns `false`.
-// - Blood 0.0.19 closures are borrow-scoped (non-escaping), so
+// - Blood closures are borrow-scoped (non-escaping), so
 //   `register_lazy` invokes `get_version` only when `name` is absent rather
 //   than storing the closure for deferred execution in
 //   `get_linked_library_versions()`.
@@ -21,7 +21,7 @@ namespace nix_util.library_versions
 /// Explicit registry of linked third-party library versions
 /// (ports `nix::RegisterLibraryVersion` and `nix::getLinkedLibraryVersions`).
 pub struct LibraryVersionRegistry {
-    versions: std.BTreeMap<str, str>
+    pub versions: std.BTreeMap<str, str>
 }
 
 /// Creates an empty `LibraryVersionRegistry`.
@@ -51,7 +51,7 @@ pub fn LibraryVersionRegistry.register(
 pub fn LibraryVersionRegistry.register_lazy(
     mut r: LibraryVersionRegistry,
     name: str,
-    get_version: || -> str,
+    get_version: () -> str,
 ) -> bool {
     if r.versions.contains(name) {
         return false

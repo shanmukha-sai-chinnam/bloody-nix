@@ -7,15 +7,15 @@ namespace nix_util.nar_listing
 /// Metadata for a regular file in a NAR listing.
 @derive(Copy, Eq, Show)
 pub struct NarListingRegularFile {
-    file_size: Option<u64>
-    nar_offset: Option<u64>
+    pub file_size: Option<u64>
+    pub nar_offset: Option<u64>
 }
 
 /// Named entry inside a deep `NarListing` directory.
 @derive(Eq, Show)
 pub struct NarListingEntry {
-    name: str
-    node: NarListing
+    pub name: str
+    pub node: NarListing
 }
 
 /// Deep NAR listing capturing structure, sizes, and byte offsets (no file contents).

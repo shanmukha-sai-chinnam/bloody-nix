@@ -10,9 +10,9 @@ namespace nix_util.caching_source_accessor
 
 /// Caches positive `lstat` and `read_link` lookups over a `PosixSourceAccessor`.
 pub struct CachingSourceAccessor {
-    inner: nix_util.posix_source_accessor.PosixSourceAccessor
-    lstat_cache: Map<str, nix_util.source_accessor.Stat>
-    read_link_cache: Map<str, str>
+    pub inner: nix_util.posix_source_accessor.PosixSourceAccessor
+    pub lstat_cache: Map<str, nix_util.source_accessor.Stat>
+    pub read_link_cache: Map<str, str>
 }
 
 pub fn make_caching_source_accessor(

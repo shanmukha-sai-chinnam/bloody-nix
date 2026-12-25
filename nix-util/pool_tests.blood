@@ -4,10 +4,10 @@ namespace nix_util.pool
 // mark_bad, exhaustion, capacity overflow/underflow, and clear tests.
 
 @derive(Copy, Eq, Show)
-struct TestResource {
-    dummy_value: i64
-    good: bool
-    num: i64
+pub struct TestResource {
+    pub dummy_value: i64
+    pub good: bool
+    pub num: i64
 }
 
 test "Pool freshPoolHasZeroCountAndSpecifiedCapacity" {

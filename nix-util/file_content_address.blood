@@ -79,8 +79,8 @@ pub fn dump_node(node: nix_util.nar.NarNode, method: FileSerialisationMethod) ->
     match method {
         .Flat => match node {
             .Regular { contents, .. } => contents.clone()
-            .Symlink { .. } => { fail ContentAddressError.FlatRequiresRegularFile }
-            .Directory { .. } => { fail ContentAddressError.FlatRequiresRegularFile }
+            .Symlink => { fail ContentAddressError.FlatRequiresRegularFile }
+            .Directory => { fail ContentAddressError.FlatRequiresRegularFile }
         }
         .NixArchive => nix_util.nar.dump_node_archive(node) catch {
             err => { fail ContentAddressError.Archive { err: err } }

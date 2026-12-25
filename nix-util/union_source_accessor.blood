@@ -10,7 +10,7 @@ namespace nix_util.union_source_accessor
 
 /// Layered overlay of `MemorySourceAccessor`s (earlier layers shadow later layers).
 pub struct UnionSourceAccessor {
-    accessors: Vec<nix_util.memory_source_accessor.MemorySourceAccessor>
+    pub accessors: Vec<nix_util.memory_source_accessor.MemorySourceAccessor>
 }
 
 pub fn make_union_source_accessor(

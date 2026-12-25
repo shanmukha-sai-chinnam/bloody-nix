@@ -38,7 +38,7 @@ pub fn SinkError.message(err: SinkError) -> str {
         .UnsupportedFileType { path, type_name } => "file '${path}' has an unsupported type of ${type_name}"
         .Accessor { err: aerr } => aerr.message()
         .Io { op, err: io_err } => "${op} '${io_err.path}': ${nix_util.error.io_kind_label(io_err.kind)}"
-        .Archive { .. } => "invalid archive while restoring"
+        .Archive => "invalid archive while restoring"
     }
 }
 
@@ -61,8 +61,8 @@ pub fn NullFileSystemObjectSink.create_regular_file(
 /// Captures a single top-level regular file (ports `nix::RegularFileSink`).
 /// For a directory or symlink, sets `regular = false` and leaves `contents` empty.
 pub struct RegularFileSink {
-    regular: bool
-    contents: Vec<u8>
+    pub regular: bool
+    pub contents: Vec<u8>
 }
 
 pub fn regular_file_sink() -> RegularFileSink {
@@ -94,7 +94,7 @@ priv fn child_canon_path(
     let seg = nix_util.canon_path.from_filename(name) catch {
         err => {
             let msg = match err.kind {
-                .NullByte { .. } => "contains null byte"
+                .NullByte => "contains null byte"
                 .InvalidFilename => "invalid filename"
                 .NotWithin => "path is not within base"
                 .IsRoot => "unexpected root path"
@@ -263,10 +263,10 @@ pub fn restore_nar_to_memory(nar_bytes: [u8]) -> nix_util.memory_source_accessor
 /// Parsed destination components for `RestoreSink.for_path`.
 @derive(Eq, Show)
 pub struct RestoreTarget {
-    parent_path: str
-    name: str
-    must_be_directory: bool
-    display_path: str
+    pub parent_path: str
+    pub name: str
+    pub must_be_directory: bool
+    pub display_path: str
 }
 
 /// Parses a destination path matching `RestoreSink::forPath` rules:

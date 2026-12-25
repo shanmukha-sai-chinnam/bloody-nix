@@ -23,8 +23,8 @@ pub enum GlobalConfigError {
 /// Multi-config registry (ports `nix::GlobalConfig`).
 @derive(Eq, Show)
 pub struct GlobalConfig {
-    configs: Vec<nix_util.configuration.Config>
-    unknown_settings: Vec<(str, str)>
+    pub configs: Vec<nix_util.configuration.Config>
+    pub unknown_settings: Vec<(str, str)>
 }
 
 /// Creates an empty `GlobalConfig` registry.

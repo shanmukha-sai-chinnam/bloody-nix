@@ -23,9 +23,9 @@ pub enum SerialiseError {
 /// Deserialised Nix wire `Error` record.
 @derive(Eq, Show)
 pub struct WireError {
-    level: u64
-    message: str
-    traces: Vec<str>
+    pub level: u64
+    pub message: str
+    pub traces: Vec<str>
 }
 
 /// In-memory Nix wire writer (ports `StringSink` + `writePadding` + `writeString` + `operator<<`).

@@ -37,15 +37,15 @@ pub fn CryptoError.message(err: CryptoError) -> str {
         .MismatchedKeyPair => "secret key is not valid: its public key part does not match its seed"
         .InvalidSignature => "signature is not valid"
         .InvalidNamedFormat { raw } => "invalid key/signature format (expected 'name:base64'): ${raw}"
-        .Base64 { .. } => "invalid base64 encoding"
-        .KeygenFailed { .. } => "failed to generate Ed25519 key"
+        .Base64 => "invalid base64 encoding"
+        .KeygenFailed => "failed to generate Ed25519 key"
     }
 }
 
 /// Detached cryptographic signature bytes (ports `nix::crypto::Signature`).
 @derive(Eq, Show)
 pub struct Signature {
-    bytes: Vec<u8>
+    pub bytes: Vec<u8>
 }
 
 /// Constructs a `Signature` from raw bytes (unchecked; malformed signatures fail verification).
@@ -71,7 +71,7 @@ pub fn signature_from_base64(encoded: str) -> Signature fails { CryptoError } {
 /// An Ed25519 public key (ports `nix::crypto::PublicKey`).
 @derive(Copy, Eq, Show)
 pub struct PublicKey {
-    bytes: [u8; 32]
+    pub bytes: [u8; 32]
 }
 
 /// Constructs a `PublicKey` from exactly 32 raw bytes.
@@ -117,8 +117,8 @@ pub fn PublicKey.verify_detached(pk: PublicKey, data: [u8], sig: Signature) -> b
 /// (libsodium/Nix 64-byte format; ports `nix::crypto::SecretKey`).
 @derive(Copy, Eq, Show)
 pub struct SecretKey {
-    seed: [u8; 32]
-    public: PublicKey
+    pub seed: [u8; 32]
+    pub public: PublicKey
 }
 
 /// Constructs a `SecretKey` from 64 bytes (`seed || public_key`), validating that

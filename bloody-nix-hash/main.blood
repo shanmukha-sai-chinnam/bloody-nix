@@ -23,12 +23,12 @@ priv fn bad_hash_msg(err: nix_util.hash.BadHash) -> str {
         .UnknownAlgo { name } => "unknown hash algorithm '${name}'"
         .UnknownFormat { name } => "unknown hash format '${name}'"
         .MissingAlgo => "hash is missing algorithm prefix"
-        .UnsupportedAlgo { .. } => "unsupported hash algorithm"
+        .UnsupportedAlgo => "unsupported hash algorithm"
         .AlgoMismatch { expected, got } => "hash algorithm mismatch: expected ${nix_util.hash.print_hash_algo(expected)}, got ${nix_util.hash.print_hash_algo(got)}"
         .WrongLength { expected, got } => "wrong hash length: expected ${expected}, got ${got}"
-        .WrongFormat { .. } => "wrong hash format"
+        .WrongFormat => "wrong hash format"
         .InvalidSri => "invalid SRI hash"
-        .Format { .. } => "invalid hash encoding"
+        .Format => "invalid hash encoding"
     }
 }
 

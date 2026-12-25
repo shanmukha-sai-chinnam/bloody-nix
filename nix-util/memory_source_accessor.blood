@@ -15,8 +15,8 @@ namespace nix_util.memory_source_accessor
 /// In-memory read/write source accessor (ports `nix::MemorySourceAccessor`).
 @derive(Eq, Show)
 pub struct MemorySourceAccessor {
-    root: Option<nix_util.nar.NarNode>
-    display: nix_util.source_accessor.PathDisplay
+    pub root: Option<nix_util.nar.NarNode>
+    pub display: nix_util.source_accessor.PathDisplay
 }
 
 /// Creates an empty `MemorySourceAccessor` with default display prefix `«unknown»`.
@@ -110,10 +110,10 @@ priv fn lookup_node(
                 }
             }
         }
-        .Symlink { .. } => {
+        .Symlink => {
             fail symlink_err(a, cur_path)
         }
-        .Regular { .. } => .None
+        .Regular => .None
     }
 }
 
@@ -145,16 +145,16 @@ priv fn upsert_node(
         if strict_new {
             fail .AlreadyExists { path: a.show_path(cur_path) }
         }
-        let target_is_reg = new_node is .Regular { .. }
-        let target_is_dir = new_node is .Directory { .. }
-        let target_is_sym = new_node is .Symlink { .. }
-        if target_is_reg && !(node is .Regular { .. }) {
+        let target_is_reg = new_node is .Regular
+        let target_is_dir = new_node is .Directory
+        let target_is_sym = new_node is .Symlink
+        if target_is_reg && !(node is .Regular) {
             fail .NotARegularFile { path: a.show_path(cur_path) }
         }
-        if target_is_dir && !(node is .Directory { .. }) {
+        if target_is_dir && !(node is .Directory) {
             fail .NotADirectory { path: a.show_path(cur_path) }
         }
-        if target_is_sym && !(node is .Symlink { .. }) {
+        if target_is_sym && !(node is .Symlink) {
             fail .NotASymlink { path: a.show_path(cur_path) }
         }
         return new_node.clone()
@@ -199,10 +199,10 @@ priv fn upsert_node(
             }
             .Directory { entries: updated_entries }
         }
-        .Symlink { .. } => {
+        .Symlink => {
             fail symlink_err(a, cur_path)
         }
-        .Regular { .. } => {
+        .Regular => {
             fail .NotADirectory { path: a.show_path(cur_path) }
         }
     }
@@ -354,8 +354,8 @@ pub fn MemorySourceAccessor.read_file(
         .None => fail .FileNotFound { path: a.show_path(path) }
         .Some(node) => match node {
             .Regular { contents, .. } => contents.clone()
-            .Directory { .. } => fail .NotARegularFile { path: a.show_path(path) }
-            .Symlink { .. } => fail symlink_err(a, path)
+            .Directory => fail .NotARegularFile { path: a.show_path(path) }
+            .Symlink => fail symlink_err(a, path)
         }
     }
 }
@@ -390,8 +390,8 @@ pub fn MemorySourceAccessor.read_directory(
                 }
                 out
             }
-            .Regular { .. } => fail .NotADirectory { path: a.show_path(path) }
-            .Symlink { .. } => fail symlink_err(a, path)
+            .Regular => fail .NotADirectory { path: a.show_path(path) }
+            .Symlink => fail symlink_err(a, path)
         }
     }
 }

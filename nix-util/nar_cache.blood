@@ -9,14 +9,14 @@ namespace nix_util.nar_cache
 /// Single cached entry pairing a `Hash` key with its `NarAccessor`.
 @derive(Eq, Show)
 pub struct NarCacheEntry {
-    hash: nix_util.hash.Hash
-    accessor: nix_util.nar_accessor.NarAccessor
+    pub hash: nix_util.hash.Hash
+    pub accessor: nix_util.nar_accessor.NarAccessor
 }
 
 /// In-memory cache for NAR accessors (ports `nix::NarCache`).
 @derive(Eq, Show)
 pub struct NarCache {
-    entries: Vec<NarCacheEntry>
+    pub entries: Vec<NarCacheEntry>
 }
 
 /// Creates an empty `NarCache`.

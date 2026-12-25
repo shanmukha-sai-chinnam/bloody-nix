@@ -13,9 +13,9 @@ jobs:
   check:
     runs-on: ubuntu-latest
     env:
-      BLOOD_VERSION: v0.0.19
-      BLOOD_ARCHIVE: blood-0.0.19-linux-x86_64.tar.gz
-      BLOOD_SHA256: 1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8
+      BLOOD_VERSION: v0.0.23
+      BLOOD_ARCHIVE: blood-0.0.23-linux-x86_64.tar.gz
+      BLOOD_SHA256: 22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a
     steps:
       - uses: actions/checkout@v4
 

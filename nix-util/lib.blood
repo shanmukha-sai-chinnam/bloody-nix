@@ -3,8 +3,8 @@ namespace nix_util
 /// Error returned when decoding malformed Nix data (ports `nix::FormatError`).
 @derive(Copy, Eq, Show)
 pub struct FormatError {
-    at: u64
-    kind: FormatErrorKind
+    pub at: u64
+    pub kind: FormatErrorKind
 }
 
 /// Specific reason a `FormatError` was raised.

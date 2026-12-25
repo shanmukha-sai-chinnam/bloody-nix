@@ -10,7 +10,7 @@ namespace nix_util.exit
 /// Typed error requesting program exit with a given exit code (ports `nix::Exit`).
 @derive(Copy, Eq, Show)
 pub struct Exit {
-    status: i32
+    pub status: i32
 }
 
 /// Constructs an `Exit` with default status `0` (ports `Exit::Exit()`).

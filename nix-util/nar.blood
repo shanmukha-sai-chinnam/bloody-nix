@@ -29,8 +29,8 @@ pub enum BadArchive {
 /// Single named entry inside a NAR directory node.
 @derive(Eq, Show)
 pub struct NarEntry {
-    name: str
-    node: NarNode
+    pub name: str
+    pub node: NarNode
 }
 
 /// In-memory representation of a Nix Archive (`nix-archive-1`) node.
