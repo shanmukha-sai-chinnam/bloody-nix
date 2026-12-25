@@ -46,6 +46,7 @@ Reference C++ commit: `NixOS/nix` `1e58ec10a440517a3ff81decac8d501f369ac3d6`.
 ## Quick Start
 
 ```sh
+nix-shell                       # optional reproducible dev shell (sqlite, qemu, gdb, socat, ...)
 ./scripts/check.sh              # check, lint, VM + native tests, CLI smoke, golden/diff suite, docs
 ./scripts/check.sh --sanitizers # also run --guard, --ubsan, and --asan
 ./scripts/test_suite.sh --fuzz  # golden, negative-span, differential vs nix, lib/*.nix, --fuzz
