@@ -1,0 +1,98 @@
+namespace nix_store.path_with_outputs
+
+// Zero-FFI port of `src/libstore/path-with-outputs.cc` (`97` lines) and
+// `src/libstore/include/nix/store/path-with-outputs.hh`.
+//
+// Deferred: `followLinksToStorePathWithOutputs` (requires OS `Store`).
+
+/// Errors raised when parsing `<store-path>[!out1,out2]`.
+@derive(Eq, Show)
+pub enum PathWithOutputsError {
+    StoreDir { err: nix_store.store_dir_config.StoreDirError }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn PathWithOutputsError.message(err: PathWithOutputsError) -> str {
+    match err {
+        .StoreDir { err: s } => s.message()
+    }
+}
+
+/// Store path paired with optional explicit output names (ports `StorePathWithOutputs`).
+@derive(Eq, Show)
+pub struct StorePathWithOutputs {
+    pub path: nix_store.store_path.StorePath
+    pub outputs: Vec<str>
+}
+
+/// Splits `raw` on the first `'!'` into `(path_str, sorted_unique_outputs)`
+/// (ports `parsePathWithOutputs(std::string_view)`).
+pub fn split_path_and_outputs(raw: str) -> (str, Vec<str>) {
+    let bytes = std.bytes.of_str(raw)
+    let bv = bytes.view_of()
+    let bang_opt: Option<u64> = .None
+    for i in 0..bv.len() {
+        if bv[i] == '!' {
+            bang_opt = .Some(i)
+            break
+        }
+    }
+    let .Some(pos) = bang_opt else {
+        return (raw.clone(), Vec.new<str>())
+    }
+    let path_part = raw[0..pos].clone()
+    let outs_raw = raw[(pos + 1u64)..bv.len()].clone()
+    let ob = std.bytes.of_str(outs_raw)
+    let ov = ob.view_of()
+    let seen = std.BTreeMap.new<str, bool>()
+    let start: u64 = 0u64
+    for i in 0..=ov.len() {
+        if i == ov.len() || ov[i] == ',' {
+            if i > start {
+                let _ = seen.insert(outs_raw[start..i].clone(), true)
+            }
+            start = i + 1u64
+        }
+    }
+    let entries = seen.entries_cloned()
+    let outs = Vec.with_capacity<str>(entries.len())
+    for k in 0..entries.len() {
+        outs.push(entries[k].0.clone())
+    }
+    (path_part, outs)
+}
+
+/// Parses `"<store-path>[!out1,out2]"` using `store`
+/// (ports `parsePathWithOutputs(store, s)`).
+pub fn parse(
+    store: nix_store.store_dir_config.StoreDirConfig,
+    raw: str,
+) -> StorePathWithOutputs fails { PathWithOutputsError } {
+    let (path_str, outputs) = split_path_and_outputs(raw)
+    let sp = store.parse_store_path(path_str) catch {
+        err => { fail .StoreDir { err: err } }
+    }
+    StorePathWithOutputs { path: sp, outputs: outputs }
+}
+
+/// Formats `pwo` as `"<store-path>"` or `"<store-path>!<out1,out2>"`
+/// (ports `StorePathWithOutputs::to_string`).
+pub fn StorePathWithOutputs.to_str(
+    pwo: StorePathWithOutputs,
+    store: nix_store.store_dir_config.StoreDirConfig,
+) -> str {
+    let base = store.print_store_path(pwo.path)
+    if pwo.outputs.len() == 0u64 {
+        return base
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str(base)
+    out.push_byte('!')
+    for i in 0..pwo.outputs.len() {
+        if i > 0u64 {
+            out.push_byte(',')
+        }
+        out.push_str(pwo.outputs[i])
+    }
+    out.into_str_lossy()
+}

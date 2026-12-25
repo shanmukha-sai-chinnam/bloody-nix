@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | 6.1–6.3 zero-FFI `nix_util` done (`78`) · `nix_util_os` (`1`) · `nix_store` (`12`) | In progress (224 / 224 tests) |
+| Phase 6 | 6.1–6.3 zero-FFI `nix_util` done (`78`) · `nix_util_os` (`1`) · `nix_store` (`13`) | In progress (225 / 225 tests) |
 
 ## Easy — Pure Logic (18 / 18 files · 3,136 C++ lines)
 
@@ -152,6 +152,7 @@ Remaining in 6.2 (deferred POSIX/`nix-util-os`):
 | `realisation.cc` | `nix-store/realisation.blood` | 163 | `realisation_tests.blood` (`DrvOutput` parse/render, `Realisation`, `RealisedPath`) |
 | `build-result.cc` | `nix-store/build_result.blood` | 241 | `build_result_tests.blood` (`ExitStatusFlags` `1`/`100`/`101`/`102`/`104`/`111`, status codecs) |
 | `path-references.cc` | `nix-store/path_references.blood` | 145 | `path_references_tests.blood` (`scan_bytes`, `scan_nar`, `scan_deep`) |
+| `path-with-outputs.cc` | `nix-store/path_with_outputs.blood` | 97 | `path_with_outputs_tests.blood` (`!` split, sorted dedup outputs, round-trip) |
 
 ### 6.5 — `libexpr`
 - Lexer/parser, AST, value representation, core evaluator

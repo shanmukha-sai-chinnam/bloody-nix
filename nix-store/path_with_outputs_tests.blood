@@ -1,0 +1,26 @@
+namespace nix_store.path_with_outputs
+
+// Tests for `nix_store.path_with_outputs`.
+
+test "StorePathWithOutputs parses, sorts/dedups outputs, and round-trips" {
+    let store = nix_store.store_dir_config.default_config()
+
+    let plain_raw = "/nix/store/00000000000000000000000000000000-pkg"
+    let plain = parse(store, plain_raw)?
+    assert plain.outputs.len() == 0u64
+    assert plain.to_str(store) == plain_raw
+
+    let with_outs = parse(store, "${plain_raw}!out,dev,out,")?
+    assert with_outs.outputs.len() == 2u64
+    assert with_outs.outputs[0] == "dev"
+    assert with_outs.outputs[1] == "out"
+    assert with_outs.to_str(store) == "${plain_raw}!dev,out"
+
+    let bad = try {
+        let _ = parse(store, "/not/in/store!out")?
+        false
+    } catch {
+        PathWithOutputsError.StoreDir { .. } => true
+    }
+    assert bad
+}

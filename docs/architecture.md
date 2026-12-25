@@ -40,6 +40,7 @@ bloody-nix/
 │   ├── outputs_spec.blood
 │   ├── path_info.blood
 │   ├── path_references.blood
+│   ├── path_with_outputs.blood
 │   ├── realisation.blood
 │   ├── store_dir_config.blood
 │   ├── store_path.blood
@@ -237,6 +238,7 @@ bloody-nix/
 | `nix_store.realisation` | JSON `fingerprint`/`sign`/`checkSignatures` | `DrvOutput` (`parse`, `render`, `to_str`), `Realisation`, `RealisedPath` |
 | `nix_store.build_result` | nlohmann JSON serializers | `SuccessStatus`, `FailureStatus`, `ExitStatusFlags` exact bitmask (`1`/`100`/`101`/`102`/`104`), `BuildResult` |
 | `nix_store.path_references` | Streaming `TeeSink` OS overload | Zero-FFI `scan_bytes`, `scan_nar` (reusing `nix_util.nar.dump_node_archive`), `scan_deep` |
+| `nix_store.path_with_outputs` | `followLinksToStorePathWithOutputs` | Zero-FFI `StorePathWithOutputs` (`!` split, sorted dedup outputs, round-trip) |
 
 ## Toolchain Notes
 
