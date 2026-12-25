@@ -1,0 +1,62 @@
+namespace nix_store.store_dir_config
+
+// Tests for `nix_store.store_dir_config` (verified against `nix 2.35.6`).
+
+test "StoreDirConfig parses, prints, and rejects non-store paths" {
+    let cfg = default_config()
+    assert cfg.store_dir == "/nix/store"
+
+    let full = "/nix/store/00000000000000000000000000000000-hello"
+    let sp = cfg.parse_store_path(full)?
+    assert cfg.print_store_path(sp) == full
+    assert cfg.is_store_path(full)
+    assert cfg.is_store_path("${full}/")
+    assert !cfg.is_store_path("/other/store/00000000000000000000000000000000-hello")
+    assert !cfg.is_store_path("/nix/store2/00000000000000000000000000000000-hello")
+    assert !cfg.is_store_path("")
+    assert output_path_name("pkg", "out") == "pkg"
+    assert output_path_name("pkg", "dev") == "pkg-dev"
+}
+
+test "StoreDirConfig make_fixed_output_path matches nix store path hashing" {
+    let cfg = default_config()
+    // Exact Nix store path for `builtins.toFile "hello.txt" "hello"`.
+    let content_hash = nix_util.hash.hash_str(.SHA256, "hello")
+    let ca_text = nix_store.content_address.ContentAddressWithReferences.Text {
+        hash: content_hash.clone(),
+        references: [],
+    }
+    let text_sp = cfg.make_fixed_output_path_from_ca("hello.txt", ca_text)?
+    assert cfg.print_store_path(text_sp) == "/nix/store/q790zdjk75hm2cn42nh77pqw4gbv1b88-hello.txt"
+
+    // Flat SHA-256 fixed output rejects references.
+    let bad_refs = nix_store.content_address.StoreReferences {
+        others: [nix_store.store_path.dummy()],
+        self_ref: false,
+    }
+    let rejected = try {
+        let _ = cfg.make_fixed_output_path("foo", .Flat, content_hash, bad_refs)?
+        false
+    } catch {
+        StoreDirError.FixedOutputRefsNotAllowed { name } => name == "foo"
+        StoreDirError.BadPath { .. } => false
+        StoreDirError.NotInStore { .. } => false
+        StoreDirError.InvalidGitHashAlgo { .. } => false
+        StoreDirError.NonSha256TextHash { .. } => false
+    }
+    assert rejected
+
+    // Git ingestion rejects SHA-512.
+    let h512 = nix_util.hash.hash_str(.SHA512, "x")
+    let git_bad = try {
+        let _ = cfg.make_fixed_output_path("g", .Git, h512, nix_store.content_address.empty_refs())?
+        false
+    } catch {
+        StoreDirError.InvalidGitHashAlgo { algo } => algo == "sha512"
+        StoreDirError.BadPath { .. } => false
+        StoreDirError.NotInStore { .. } => false
+        StoreDirError.FixedOutputRefsNotAllowed { .. } => false
+        StoreDirError.NonSha256TextHash { .. } => false
+    }
+    assert git_bad
+}

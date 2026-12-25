@@ -33,6 +33,7 @@ bloody-nix/
 ├── nix-store/
 │   ├── package.blood
 │   ├── content_address.blood
+│   ├── store_dir_config.blood
 │   ├── store_path.blood
 │   └── *_tests.blood
 ├── nix-util-os/
@@ -217,6 +218,7 @@ bloody-nix/
 | `nix_util_os.file_system_at` | `openat2`, `fchmodat2`, `memfd_create` | Isolated in `nix_util_os` (`ffi: Ffi { symbols: [] }`) using linear `std.os.DirFd`; iterative `open_dir_at_nofollow` walk + `AT_SYMLINK_NOFOLLOW` `fstatat` check |
 | `nix_store.store_path` | `StorePath::random` | Zero-FFI `nix_store` crate; exact `check_name`/`parse`/`from_hash`/`is_derivation` rules |
 | `nix_store.content_address` | `Xp::GitHashing` gate | Zero-FFI `ContentAddressMethod`, `ContentAddress`, `StoreReferences`, `ContentAddressWithReferences` |
+| `nix_store.store_dir_config` | `computeStorePath` FS overload | Zero-FFI store path hashing (`make_store_path`, `make_output_path`, `make_fixed_output_path_from_ca`); matches `nix 2.35.6` `builtins.toFile` |
 
 ## Toolchain Notes
 

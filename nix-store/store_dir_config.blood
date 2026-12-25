@@ -1,0 +1,233 @@
+namespace nix_store.store_dir_config
+
+// Zero-FFI port of `src/libstore/store-dir-config.cc` (`190` lines) and
+// `src/libstore/include/nix/store/store-dir-config.hh`.
+
+/// Default Nix store directory prefix.
+pub const DEFAULT_STORE_DIR: str = "/nix/store"
+
+/// Errors raised by `StoreDirConfig` path parsing and derivation-free path computation.
+@derive(Eq, Show)
+pub enum StoreDirError {
+    BadPath { err: nix_store.store_path.StorePathError }
+    NotInStore { path: str, store_dir: str }
+    InvalidGitHashAlgo { algo: str }
+    FixedOutputRefsNotAllowed { name: str }
+    NonSha256TextHash { algo: str }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn StoreDirError.message(err: StoreDirError) -> str {
+    match err {
+        .BadPath { err: p } => p.message()
+        .NotInStore { path, store_dir } => "path '${path}' is not in the Nix store '${store_dir}'"
+        .InvalidGitHashAlgo { algo } => "Git file ingestion must use SHA-1 or SHA-256 hash, got '${algo}'"
+        .FixedOutputRefsNotAllowed { name } => "fixed output derivation '${name}' is not allowed to refer to other store paths"
+        .NonSha256TextHash { algo } => "text store path requires SHA-256 hash, got '${algo}'"
+    }
+}
+
+/// Store directory configuration (ports `nix::StoreDirConfig`).
+@derive(Eq, Show)
+pub struct StoreDirConfig {
+    pub store_dir: str
+}
+
+/// Returns the default `/nix/store` configuration.
+pub fn default_config() -> StoreDirConfig {
+    StoreDirConfig { store_dir: DEFAULT_STORE_DIR }
+}
+
+/// Returns a `StoreDirConfig` for a custom store directory (strips trailing `/` unless root).
+pub fn with_store_dir(store_dir: str) -> StoreDirConfig {
+    let trimmed = if store_dir.len() > 1u64 && store_dir.ends_with("/") {
+        store_dir[0..(store_dir.len() - 1u64)].clone()
+    } else {
+        store_dir.clone()
+    }
+    StoreDirConfig { store_dir: trimmed }
+}
+
+/// Formats a `StorePath` as `<store_dir>/<base_name>` (ports `printStorePath`).
+pub fn StoreDirConfig.print_store_path(cfg: StoreDirConfig, p: nix_store.store_path.StorePath) -> str {
+    nix_util.fs_nar.join_path(cfg.store_dir, p.base_name)
+}
+
+/// Formats a list of `StorePath`s as full store paths (ports `printStorePathSet`).
+pub fn StoreDirConfig.print_store_paths(
+    cfg: StoreDirConfig,
+    paths: Vec<nix_store.store_path.StorePath>,
+) -> Vec<str> {
+    let out = Vec.with_capacity<str>(paths.len())
+    for i in 0..paths.len() {
+        out.push(cfg.print_store_path(paths[i]))
+    }
+    out
+}
+
+/// Parses a canonical `<store_dir>/<base_name>` path strictly (ports `parseStorePathCanonical`).
+pub fn StoreDirConfig.parse_store_path_canonical(
+    cfg: StoreDirConfig,
+    path: str,
+) -> nix_store.store_path.StorePath fails { StoreDirError } {
+    if !path.starts_with(cfg.store_dir) {
+        fail .NotInStore { path: path.clone(), store_dir: cfg.store_dir.clone() }
+    }
+    let after_dir = path[cfg.store_dir.len()..path.len()].clone()
+    if !after_dir.starts_with("/") {
+        fail .NotInStore { path: path.clone(), store_dir: cfg.store_dir.clone() }
+    }
+    let base = after_dir[1u64..after_dir.len()].clone()
+    nix_store.store_path.parse(base) catch {
+        err => { fail .BadPath { err: err } }
+    }
+}
+
+/// Parses a store path after removing a trailing `/` and verifying its parent equals
+/// `cfg.store_dir` (zero-FFI pure lexical variant of `parseStorePath`).
+pub fn StoreDirConfig.parse_store_path(
+    cfg: StoreDirConfig,
+    path: str,
+) -> nix_store.store_path.StorePath fails { StoreDirError } {
+    if path.is_empty() {
+        fail .NotInStore { path: "", store_dir: cfg.store_dir.clone() }
+    }
+    let trimmed = if path.len() > 1u64 && path.ends_with("/") {
+        path[0..(path.len() - 1u64)].clone()
+    } else {
+        path.clone()
+    }
+    cfg.parse_store_path_canonical(trimmed)?
+}
+
+/// Parses a store path returning `.None` on failure (ports `maybeParseStorePath`).
+pub fn StoreDirConfig.maybe_parse_store_path(
+    cfg: StoreDirConfig,
+    path: str,
+) -> Option<nix_store.store_path.StorePath> {
+    let res: Result<nix_store.store_path.StorePath, StoreDirError> = try {
+        .Ok(cfg.parse_store_path(path)?)
+    } catch {
+        err => .Err(err)
+    }
+    match res {
+        .Ok(p) => .Some(p)
+        .Err(_) => .None
+    }
+}
+
+/// Returns `true` when `path` is a valid store path under `cfg.store_dir` (ports `isStorePath`).
+pub fn StoreDirConfig.is_store_path(cfg: StoreDirConfig, path: str) -> bool {
+    cfg.maybe_parse_store_path(path).is_some()
+}
+
+/// Computes `outputPathName(name, output_id)`: returns `name` for `"out"`, else `"<name>-<id>"`.
+pub fn output_path_name(name: str, output_id: str) -> str {
+    if output_id == "out" {
+        name.clone()
+    } else {
+        "${name}-${output_id}"
+    }
+}
+
+/// Computes a content/type-addressed store path from `(type, hex_hash, name)`
+/// (ports `StoreDirConfig::makeStorePath(type, hash_str, name)`).
+pub fn StoreDirConfig.make_store_path_str(
+    cfg: StoreDirConfig,
+    kind: str,
+    hex_hash: str,
+    name: str,
+) -> nix_store.store_path.StorePath fails { StoreDirError } {
+    let payload = "${kind}:${hex_hash}:${cfg.store_dir}:${name}"
+    let digest = nix_util.hash.hash_str(.SHA256, payload)
+    let compressed = nix_util.hash.compress_hash(digest, 20u64)
+    nix_store.store_path.from_hash(compressed, name) catch {
+        err => { fail .BadPath { err: err } }
+    }
+}
+
+/// Computes a store path from `(type, Hash, name)` (ports `makeStorePath(type, hash, name)`).
+pub fn StoreDirConfig.make_store_path(
+    cfg: StoreDirConfig,
+    kind: str,
+    h: nix_util.hash.Hash,
+    name: str,
+) -> nix_store.store_path.StorePath fails { StoreDirError } {
+    cfg.make_store_path_str(kind, h.to_str(.Base16, true), name)?
+}
+
+/// Computes a derivation output store path (ports `makeOutputPath`).
+pub fn StoreDirConfig.make_output_path(
+    cfg: StoreDirConfig,
+    output_id: str,
+    h: nix_util.hash.Hash,
+    name: str,
+) -> nix_store.store_path.StorePath fails { StoreDirError } {
+    cfg.make_store_path("output:${output_id}", h, output_path_name(name, output_id))?
+}
+
+priv fn make_type(
+    cfg: StoreDirConfig,
+    base: str,
+    refs: nix_store.content_address.StoreReferences,
+) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str(base)
+    for i in 0..refs.others.len() {
+        out.push_byte(':')
+        out.push_str(cfg.print_store_path(refs.others[i]))
+    }
+    if refs.self_ref {
+        out.push_str(":self")
+    }
+    out.into_str_lossy()
+}
+
+/// Computes a fixed-output store path (ports `makeFixedOutputPath`).
+pub fn StoreDirConfig.make_fixed_output_path(
+    cfg: StoreDirConfig,
+    name: str,
+    method: nix_util.file_content_address.FileIngestionMethod,
+    h: nix_util.hash.Hash,
+    refs: nix_store.content_address.StoreReferences,
+) -> nix_store.store_path.StorePath fails { StoreDirError } {
+    if method == .Git && h.algo != .SHA1 && h.algo != .SHA256 {
+        fail .InvalidGitHashAlgo { algo: nix_util.hash.print_hash_algo(h.algo) }
+    }
+    if h.algo == .SHA256 && method == .NixArchive {
+        let kind = make_type(cfg, "source", refs)
+        return cfg.make_store_path(kind, h, name)?
+    }
+    if !refs.is_empty() {
+        fail .FixedOutputRefsNotAllowed { name: name.clone() }
+    }
+    let prefix = nix_store.content_address.make_file_ingestion_prefix(method)
+    let inner = "fixed:out:${prefix}${h.to_str(.Base16, true)}:"
+    let digest = nix_util.hash.hash_str(.SHA256, inner)
+    cfg.make_store_path("output:out", digest, name)?
+}
+
+/// Computes a store path from a `ContentAddressWithReferences`
+/// (ports `makeFixedOutputPathFromCA`).
+pub fn StoreDirConfig.make_fixed_output_path_from_ca(
+    cfg: StoreDirConfig,
+    name: str,
+    ca: nix_store.content_address.ContentAddressWithReferences,
+) -> nix_store.store_path.StorePath fails { StoreDirError } {
+    match ca {
+        .Text { hash, references } => {
+            if hash.algo != .SHA256 {
+                fail .NonSha256TextHash { algo: nix_util.hash.print_hash_algo(hash.algo) }
+            }
+            let refs = nix_store.content_address.StoreReferences {
+                others: references.clone(),
+                self_ref: false,
+            }
+            let kind = make_type(cfg, "text", refs)
+            cfg.make_store_path(kind, hash, name)?
+        }
+        .FixedOutput { method, hash, references } => {
+            cfg.make_fixed_output_path(name, method, hash, references)?
+        }
+    }
+}
