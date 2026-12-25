@@ -30,14 +30,14 @@
 | Phase 3 | Hashing + NAR (`hash`, `nar` via `std.crypto` + `std.hash.Blake3`) | Complete · verified vs `nix 2.35.6` |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Complete · see [benchmarks](docs/benchmarks.md) |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Complete · 145 / 145 tests |
-| Phase 6 | 6.1–6.5 `nix_util` (`78`) · `nix_util_os` (`1`) · `nix_store` (`13`) · `nix_expr` (`3`) | In progress · 229 / 229 tests |
+| Phase 6 | 6.1–6.5 `nix_util` (`78`) · `nix_util_os` (`1`) · `nix_store` (`13`) · `nix_expr` (`4`) | In progress · 230 / 230 tests |
 
 | Package | Contents | Verification |
 |---|---|---|
 | `nix_util` | 78 modules (`62` top-level `.cc`-backed + `async_util`, `cgroup`, `memory_source_accessor_json` + `alignment`, `ansicolor`, `chunked_vector`, `closure`, `lru_cache`, `memo`, `pool`, `pos_idx`, `repair_flag`, `sort`, `split`, `topo_sort`, `with_top`): see [roadmap](docs/roadmap.md) for the full 1-to-1 inventory against `upstream/nix/src/libutil` | 206 / 206 passing |
 | `nix_util_os` | Tier C FFI-isolated crate (`std.os.DirFd` / `std.os.Libc`): `file_system_at` (keeps `nix_util` 100% zero C FFI) | included in suite |
 | `nix_store` | Zero-FFI `libstore` crate (`13` modules): `store_path`, `content_address`, `store_dir_config`, `path_info`, `nar_info`, `derivations`, `outputs_spec`, `store_reference`, `downstream_placeholder`, `realisation`, `build_result`, `path_references`, `path_with_outputs` | included in suite |
-| `nix_expr` | Zero-FFI `libexpr` crate (`3` modules): `search_path`, `symbol_table`, `print_literal` | included in suite |
+| `nix_expr` | Zero-FFI `libexpr` crate (`4` modules): `search_path`, `symbol_table`, `print_literal`, `attr_path` | included in suite |
 | `bloody_nix_hash` | Standalone CLI (`file`, `path`, `convert`; 376 KB release binary, zero C FFI) | 13 / 13 exact matches vs `nix 2.35.6` (MD5, SHA-1, SHA-256, SHA-512, BLAKE3) |
 
 Reference C++ commit: `NixOS/nix` `1e58ec10a440517a3ff81decac8d501f369ac3d6`.

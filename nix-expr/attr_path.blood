@@ -1,0 +1,75 @@
+namespace nix_expr.attr_path
+
+// Zero-FFI port of attribute-path parsing and rendering from
+// `src/libexpr/attr-path.cc` (`156` lines).
+//
+// Deferred: `findAlongAttrPath` and `findPackageFilename` (require `EvalState`).
+
+/// Errors raised when parsing a selection path (e.g. `pkgs."hello.world".meta`).
+@derive(Eq, Show)
+pub enum AttrPathError {
+    MissingClosingQuote { raw: str }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn AttrPathError.message(err: AttrPathError) -> str {
+    match err {
+        .MissingClosingQuote { raw } => "missing closing quote in selection path '${raw}'"
+    }
+}
+
+/// Splits a Nix selection path on `.`, respecting double-quoted segments
+/// (ports `parseAttrPath`).
+pub fn parse(raw: str) -> Vec<str> fails { AttrPathError } {
+    let bytes = std.bytes.of_str(raw)
+    let bv = bytes.view_of()
+    let out = Vec.new<str>()
+    let cur = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+
+    while i < bv.len() {
+        let b = bv[i]
+        if b == '.' {
+            out.push(cur.into_str_lossy())
+            cur = std.bytes.Bytes.new()
+            i += 1u64
+        } else if b == '"' {
+            i += 1u64
+            let closed = false
+            while i < bv.len() {
+                let qb = bv[i]
+                i += 1u64
+                if qb == '"' {
+                    closed = true
+                    break
+                }
+                cur.push_byte(qb)
+            }
+            if !closed {
+                fail .MissingClosingQuote { raw: raw.clone() }
+            }
+        } else {
+            cur.push_byte(b)
+            i += 1u64
+        }
+    }
+
+    let tail = cur.into_str_lossy()
+    if !tail.is_empty() {
+        out.push(tail)
+    }
+    out
+}
+
+/// Formats an attribute path back into dot-separated Nix syntax, quoting
+/// segments as needed via `nix_expr.print_literal.print_identifier`.
+pub fn format(segments: Vec<str>) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..segments.len() {
+        if i > 0u64 {
+            out.push_byte('.')
+        }
+        out.push_str(nix_expr.print_literal.print_identifier(segments[i]))
+    }
+    out.into_str_lossy()
+}

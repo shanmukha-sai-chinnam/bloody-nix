@@ -1,0 +1,26 @@
+namespace nix_expr.attr_path
+
+// Tests for `nix_expr.attr_path`.
+
+test "attr_path parses dotted and quoted segments, formats identifiers, and rejects unclosed quote" {
+    let s1 = parse("pkgs.hello.meta")?
+    assert s1.len() == 3u64
+    assert s1[0] == "pkgs" && s1[1] == "hello" && s1[2] == "meta"
+    assert format(s1) == "pkgs.hello.meta"
+
+    let s2 = parse("pkgs.\"foo.bar\".\"let\"")?
+    assert s2.len() == 3u64
+    assert s2[0] == "pkgs" && s2[1] == "foo.bar" && s2[2] == "let"
+    assert format(s2) == "pkgs.\"foo.bar\".\"let\""
+
+    let s3 = parse("")?
+    assert s3.len() == 0u64
+
+    let unclosed = try {
+        let _ = parse("pkgs.\"oops")?
+        false
+    } catch {
+        AttrPathError.MissingClosingQuote { .. } => true
+    }
+    assert unclosed
+}
