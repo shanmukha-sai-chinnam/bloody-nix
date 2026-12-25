@@ -1,0 +1,112 @@
+namespace nix_store.store_db
+
+// Tests for `nix_store.store_db`.
+
+priv fn make_info(
+    sp: nix_store.store_path.StorePath,
+    refs: Vec<nix_store.store_path.StorePath>,
+    size: u64,
+) -> nix_store.path_info.ValidPathInfo {
+    nix_store.path_info.ValidPathInfo {
+        path: sp.clone(),
+        deriver: .None,
+        nar_hash: nix_util.hash.hash_str(.SHA256, "test"),
+        references: refs.clone(),
+        registration_time: 100u64,
+        nar_size: size,
+        ultimate: false,
+        sigs: Vec.new<nix_store.path_info.NamedSignature>(),
+        ca: .None,
+    }
+}
+
+test "StoreDb enforces Refs integrity, DeleteSelfRefs trigger, closure, and GC mark-and-sweep" {
+    let cfg = nix_store.store_dir_config.default_config()
+    let db = new_db(cfg)
+
+    let a = nix_store.store_path.parse("00000000000000000000000000000000-a")?
+    let b = nix_store.store_path.parse("11111111111111111111111111111111-b")?
+    let c = nix_store.store_path.parse("22222222222222222222222222222222-c")?
+    let orphan = nix_store.store_path.parse("33333333333333333333333333333333-orphan")?
+
+    // Registering b -> a before a exists fails MissingReference.
+    let bad_refs = Vec.new<nix_store.store_path.StorePath>()
+    bad_refs.push(a.clone())
+    let missing_ref = try {
+        db.register_path(make_info(b, bad_refs, 10u64))?
+        false
+    } catch {
+        StoreDbError.MissingReference { .. } => true
+        StoreDbError.NotValid { .. } => false
+        StoreDbError.StillReferenced { .. } => false
+    }
+    assert missing_ref
+
+    // Register a (self-ref!), b -> a, c -> b, and orphan.
+    let a_refs = Vec.new<nix_store.store_path.StorePath>()
+    a_refs.push(a.clone())
+    db.register_path(make_info(a, a_refs, 100u64))?
+    let b_refs = Vec.new<nix_store.store_path.StorePath>()
+    b_refs.push(a.clone())
+    db.register_path(make_info(b, b_refs, 200u64))?
+    let c_refs = Vec.new<nix_store.store_path.StorePath>()
+    c_refs.push(b.clone())
+    db.register_path(make_info(c, c_refs, 300u64))?
+    db.register_path(make_info(orphan, Vec.new<nix_store.store_path.StorePath>(), 50u64))?
+
+    assert db.is_valid(a)
+    let roots = Vec.new<nix_store.store_path.StorePath>()
+    roots.push(c.clone())
+    let (live, dead) = db.compute_live_and_dead(roots.view_of())
+    assert live.len() == 3u64
+    assert dead.len() == 1u64
+    assert dead[0] == cfg.print_store_path(orphan)
+
+    // Deleting a while b references it fails StillReferenced.
+    let restricted = try {
+        db.delete_path(a)?
+        false
+    } catch {
+        StoreDbError.StillReferenced { .. } => true
+        StoreDbError.NotValid { .. } => false
+        StoreDbError.MissingReference { .. } => false
+    }
+    assert restricted
+
+    // Deleting c, then b, then self-referencing a succeeds (DeleteSelfRefs semantics).
+    db.delete_path(c)?
+    db.delete_path(b)?
+    db.delete_path(a)?
+    assert !db.is_valid(a)
+    assert db.is_valid(orphan)
+}
+
+test "StoreDb tracks DerivationOutputs, BuildTraceV3, and exposes upstream SQL DDL" {
+    let cfg = nix_store.store_dir_config.default_config()
+    let db = new_db(cfg)
+    let drv = nix_store.store_path.parse("11111111111111111111111111111111-hello.drv")?
+    let out = nix_store.store_path.parse("00000000000000000000000000000000-hello")?
+    db.register_path(make_info(drv, Vec.new<nix_store.store_path.StorePath>(), 10u64))?
+    db.register_path(make_info(out, Vec.new<nix_store.store_path.StorePath>(), 20u64))?
+
+    db.register_drv_output(drv, "out", out)?
+    let outs = db.query_drv_outputs(drv)
+    assert outs.get_cloned("out") == .Some(cfg.print_store_path(out))
+    let derivers = db.query_valid_derivers(out)
+    assert derivers.len() == 1u64
+    assert derivers[0] == cfg.print_store_path(drv)
+
+    let id = nix_store.realisation.DrvOutput { drv_path: drv, output_name: "out" }
+    let real = nix_store.realisation.Realisation {
+        id: id.clone(),
+        out_path: out,
+        signatures: Vec.new<nix_store.path_info.NamedSignature>(),
+        dependent_realisations: Vec.new<(nix_store.realisation.DrvOutput, nix_store.store_path.StorePath)>(),
+    }
+    db.register_realisation(real)
+    assert db.query_realisation(id) == .Some(real)
+
+    assert SCHEMA_SQL.contains("create table if not exists ValidPaths")
+    assert SCHEMA_SQL.contains("DeleteSelfRefs")
+    assert CA_SCHEMA_SQL.contains("BuildTraceV3")
+}

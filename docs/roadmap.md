@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`2`) · `nix_store` (`26`) · `nix_store_os` (`2`) · `nix_expr` (`15`) · `bloody-nix-eval` | 125 modules (300 / 300 tests) |
+| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`2`) · `nix_store` (`27`) · `nix_store_os` (`2`) · `nix_expr` (`15`) · `bloody-nix-eval` | 126 modules (302 / 302 tests) |
 | Phase A | Store engine, daemon RPC, SQLite DB & GC (`nix_store`, `nix_util_os`, `nix_store_os`) | Next |
 | Phase B | Full lazy evaluator (`${...}`, closures, thunks, contexts, `builtins.*`, `--file`) | Planned |
 | Phase C | Sandboxed Linux builder (`crates/nix-builder`, namespaces, FODs, build logs) | Planned |
@@ -174,6 +174,7 @@ Remaining in 6.2 (deferred POSIX/`nix-util-os`):
 | `pathlocks.cc` + `pathlocks.hh` | `crates/nix-store-os/path_locks.blood` | 34 + 76 | `path_locks_tests.blood` (real `flock(2)` shared/exclusive/non-blocking + linear `FdLock`) |
 | `local-gc.cc` | `crates/nix-store/local_gc.blood` | 152 | `local_gc_tests.blood` (linear `O(N)` `/proc` runtime GC root scanner, live Linux test) |
 | `store-registration.cc` | `crates/nix-store/store_registration.blood` | 169 | `store_registration_tests.blood` (`auto` precedence, scheme dispatch, `dedup_store_refs`) |
+| `schema.sql` + `ca-specific-schema.sql` | `crates/nix-store/store_db.blood` | 41 + 22 | `store_db_tests.blood` (`ValidPaths`, `Refs` `RESTRICT` + `DeleteSelfRefs`, `DerivationOutputs`, `BuildTraceV3`, GC mark-and-sweep) |
 
 ### 6.5 — `libexpr` *(zero-FFI `nix_expr` crate started)*
 
@@ -213,7 +214,7 @@ Goal: a NixOS-feature-complete OS whose control plane runs **100% in Blood** ins
 ### Phase A — Store Engine, OS Layer & Daemon Protocol *(Next)*
 - **A.1 Pure `libstore`:** **complete** (`references.cc`, `derived-path-map.cc`, `common-protocol.cc`, `export-import.cc`, `make-content-addressed.cc`).
 - **A.2 Tier C POSIX/Linux (`crates/nix-util-os`):** `async/stream-descriptor.cc` (`47` — **done**), `unix/environment-variables.cc` (`65`), `unix/users.cc` (`70`), `unix/current-process.cc` (`67`), `unix/signals.cc` (`117`), `unix/file-descriptor.cc` (`357`), `unix/file-system.cc` (`421`), `unix/processes.cc` (`441`), `linux/linux-namespaces.cc` (`203`), `linux/processes.cc` (`410`).
-- **A.3 Store DB & GC (`crates/nix-store-os`):** SQLite `/nix/var/nix/db/db.sqlite` + local registration remain; `local-gc.cc` (`152`), `local-binary-cache-store.cc` (`162`), `indirect-root-store.cc` (`47`), `pathlocks.cc` (`34`), and `store-registration.cc` (`169`) are **done**.
+- **A.3 Store DB & GC (`crates/nix-store-os`):** on-disk SQLite FFI binding remains; relational model (`store_db.blood` matching `schema.sql` + `ca-specific-schema.sql` + mark-and-sweep GC), `local-gc.cc` (`152`), `local-binary-cache-store.cc` (`162`), `indirect-root-store.cc` (`47`), `pathlocks.cc` (`34`), and `store-registration.cc` (`169`) are **done**.
 - **A.4 Daemon RPC:** **complete** (`uds-remote-store.cc` `121` in `nix_store_os`, live handshake v1.38 + `IsValidPath` + `QueryPathInfo` verified against `/nix/var/nix/daemon-socket/socket` / `nix-daemon 2.35.6`; `serve-protocol.cc` `263` + `serve-protocol-connection.cc` `107` in `nix_store`).
 - **Exit gate:** **partial live parity achieved** (`bloody-nix-store` `ping`, `is-valid`, `path-info --json` match `nix 2.35.6` field-for-field over `/nix/var/nix/daemon-socket/socket`); SQLite DB + GC (`local-gc.cc`, `store-registration.cc`) remain for full standalone local store.
 

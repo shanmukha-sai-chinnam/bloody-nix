@@ -1,0 +1,250 @@
+namespace nix_store.store_db
+
+// Zero-FFI relational store database matching `src/libstore/schema.sql` (`41` lines)
+// and `src/libstore/ca-specific-schema.sql` (`22` lines).
+//
+// Models `ValidPaths`, `Refs` (with `ON DELETE RESTRICT` + `DeleteSelfRefs`
+// trigger semantics), `DerivationOutputs`, and `BuildTraceV3`, plus BFS closure,
+// reverse-referrer lookup, and mark-and-sweep GC (`compute_live_and_dead`).
+//
+// On-disk SQLite binding stays isolated in `nix_store_os`.
+
+/// Canonical SQL DDL from `src/libstore/schema.sql`.
+pub const SCHEMA_SQL: str = "create table if not exists ValidPaths (\n    id               integer primary key autoincrement not null,\n    path             text unique not null,\n    hash             text not null,\n    registrationTime integer not null,\n    deriver          text,\n    narSize          integer,\n    ultimate         integer,\n    sigs             text,\n    ca               text\n);\ncreate table if not exists Refs (\n    referrer  integer not null,\n    reference integer not null,\n    primary key (referrer, reference),\n    foreign key (referrer) references ValidPaths(id) on delete cascade,\n    foreign key (reference) references ValidPaths(id) on delete restrict\n);\ncreate index if not exists IndexReference on Refs(reference);\ncreate trigger if not exists DeleteSelfRefs before delete on ValidPaths\n  begin\n    delete from Refs where referrer = old.id and reference = old.id;\n  end;\ncreate table if not exists DerivationOutputs (\n    drv  integer not null,\n    id   text not null,\n    path text not null,\n    primary key (drv, id),\n    foreign key (drv) references ValidPaths(id) on delete cascade\n);\ncreate index if not exists IndexDerivationOutputs on DerivationOutputs(path);\n"
+
+/// Canonical CA-derivation extension DDL from `src/libstore/ca-specific-schema.sql`.
+pub const CA_SCHEMA_SQL: str = "create table if not exists BuildTraceV3 (\n    id integer primary key autoincrement not null,\n    drvPath text not null,\n    outputName text not null,\n    outputPath text not null,\n    signatures text\n);\ncreate index if not exists IndexBuildTraceV3 on BuildTraceV3(drvPath, outputName);\n"
+
+/// Errors raised by `StoreDb` operations.
+@derive(Eq, Show)
+pub enum StoreDbError {
+    NotValid { path: str }
+    MissingReference { referrer: str, reference: str }
+    StillReferenced { path: str, referrer: str }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn StoreDbError.message(err: StoreDbError) -> str {
+    match err {
+        .NotValid { path } => "path '${path}' is not valid"
+        .MissingReference { referrer, reference } => "cannot register '${referrer}': reference '${reference}' is not valid"
+        .StillReferenced { path, referrer } => "cannot delete '${path}': still referenced by '${referrer}'"
+    }
+}
+
+/// In-memory Nix store index matching `schema.sql` and `ca-specific-schema.sql`.
+pub struct StoreDb {
+    pub store_cfg: nix_store.store_dir_config.StoreDirConfig
+    pub paths: std.BTreeMap<str, nix_store.path_info.ValidPathInfo>
+    pub drv_outputs: std.BTreeMap<str, std.BTreeMap<str, str>>
+    pub build_trace: std.BTreeMap<str, nix_store.realisation.Realisation>
+}
+
+/// Creates an empty `StoreDb` configured for `store_cfg`.
+pub fn new_db(store_cfg: nix_store.store_dir_config.StoreDirConfig) -> StoreDb {
+    StoreDb {
+        store_cfg: store_cfg.clone(),
+        paths: std.BTreeMap.new<str, nix_store.path_info.ValidPathInfo>(),
+        drv_outputs: std.BTreeMap.new<str, std.BTreeMap<str, str>>(),
+        build_trace: std.BTreeMap.new<str, nix_store.realisation.Realisation>(),
+    }
+}
+
+/// Registers (or replaces) `info` in `ValidPaths` and `Refs`.
+/// Every non-self reference must already be valid in `db`.
+pub fn StoreDb.register_path(
+    mut db: StoreDb,
+    info: nix_store.path_info.ValidPathInfo,
+) fails { StoreDbError } {
+    let key = db.store_cfg.print_store_path(info.path)
+    for i in 0..info.references.len() {
+        let rk = db.store_cfg.print_store_path(info.references[i])
+        if rk != key && !db.paths.contains(rk) {
+            fail .MissingReference { referrer: key, reference: rk }
+        }
+    }
+    let _ = db.paths.insert(key, info.clone())
+}
+
+/// Returns `true` when `sp` is valid in `db`.
+pub fn StoreDb.is_valid(db: StoreDb, sp: nix_store.store_path.StorePath) -> bool {
+    db.paths.contains(db.store_cfg.print_store_path(sp))
+}
+
+/// Queries `ValidPathInfo` for `sp`.
+pub fn StoreDb.query_path_info(
+    db: StoreDb,
+    sp: nix_store.store_path.StorePath,
+) -> Option<nix_store.path_info.ValidPathInfo> {
+    db.paths.get_cloned(db.store_cfg.print_store_path(sp))
+}
+
+/// Returns all paths in `db` that directly reference `sp` (sorted).
+/// Includes `sp` itself if it has a self-reference.
+pub fn StoreDb.query_referrers(
+    db: StoreDb,
+    sp: nix_store.store_path.StorePath,
+) -> Vec<str> {
+    let target = db.store_cfg.print_store_path(sp)
+    let ents = db.paths.entries_cloned()
+    let out = Vec.new<str>()
+    for i in 0..ents.len() {
+        let info = ents[i].1
+        for j in 0..info.references.len() {
+            if db.store_cfg.print_store_path(info.references[j]) == target {
+                out.push(ents[i].0.clone())
+                break
+            }
+        }
+    }
+    out
+}
+
+/// Computes the sorted transitive reference closure of `roots` (valid paths only).
+pub fn StoreDb.query_closure(
+    db: StoreDb,
+    roots: [nix_store.store_path.StorePath],
+) -> Vec<str> {
+    let visited = std.BTreeMap.new<str, bool>()
+    let queue = Vec.new<str>()
+    for i in 0..roots.len() {
+        let k = db.store_cfg.print_store_path(roots[i])
+        if db.paths.contains(k) && !visited.contains(k) {
+            let _ = visited.insert(k.clone(), true)
+            queue.push(k)
+        }
+    }
+    let head: u64 = 0u64
+    while head < queue.len() {
+        let cur = queue[head]
+        head += 1u64
+        if db.paths.get_cloned(cur) is .Some(info) {
+            for j in 0..info.references.len() {
+                let rk = db.store_cfg.print_store_path(info.references[j])
+                if db.paths.contains(rk) && !visited.contains(rk) {
+                    let _ = visited.insert(rk.clone(), true)
+                    queue.push(rk)
+                }
+            }
+        }
+    }
+    let ents = visited.entries_cloned()
+    let out = Vec.with_capacity<str>(ents.len())
+    for k in 0..ents.len() {
+        out.push(ents[k].0.clone())
+    }
+    out
+}
+
+/// Mark-and-sweep GC partition returning `(live, dead)` sorted store-path strings.
+pub fn StoreDb.compute_live_and_dead(
+    db: StoreDb,
+    roots: [nix_store.store_path.StorePath],
+) -> (Vec<str>, Vec<str>) {
+    let live = db.query_closure(roots)
+    let live_set = std.BTreeMap.new<str, bool>()
+    for i in 0..live.len() {
+        let _ = live_set.insert(live[i].clone(), true)
+    }
+    let all = db.paths.entries_cloned()
+    let dead = Vec.new<str>()
+    for j in 0..all.len() {
+        if !live_set.contains(all[j].0) {
+            dead.push(all[j].0.clone())
+        }
+    }
+    (live, dead)
+}
+
+/// Deletes `sp` from `db`, enforcing `Refs` `ON DELETE RESTRICT` while allowing
+/// self-references (matching the `DeleteSelfRefs` SQLite trigger) and cascading
+/// `DerivationOutputs`.
+pub fn StoreDb.delete_path(
+    mut db: StoreDb,
+    sp: nix_store.store_path.StorePath,
+) fails { StoreDbError } {
+    let key = db.store_cfg.print_store_path(sp)
+    if !db.paths.contains(key) {
+        fail .NotValid { path: key }
+    }
+    let referrers = db.query_referrers(sp)
+    for i in 0..referrers.len() {
+        if referrers[i] != key {
+            fail .StillReferenced { path: key, referrer: referrers[i].clone() }
+        }
+    }
+    let _ = db.paths.remove(key)
+    let _ = db.drv_outputs.remove(key)
+}
+
+/// Registers a row in `DerivationOutputs(drv, id, path)`.
+pub fn StoreDb.register_drv_output(
+    mut db: StoreDb,
+    drv_path: nix_store.store_path.StorePath,
+    output_name: str,
+    output_path: nix_store.store_path.StorePath,
+) fails { StoreDbError } {
+    let dk = db.store_cfg.print_store_path(drv_path)
+    if !db.paths.contains(dk) {
+        fail .NotValid { path: dk }
+    }
+    let ok = db.store_cfg.print_store_path(output_path)
+    let m = match db.drv_outputs.get_cloned(dk) {
+        .Some(existing) => existing
+        .None => std.BTreeMap.new<str, str>()
+    }
+    let _ = m.insert(output_name.clone(), ok)
+    let _ = db.drv_outputs.insert(dk, m)
+}
+
+/// Returns the map of `output_name -> printed_output_path` for `drv_path`.
+pub fn StoreDb.query_drv_outputs(
+    db: StoreDb,
+    drv_path: nix_store.store_path.StorePath,
+) -> std.BTreeMap<str, str> {
+    match db.drv_outputs.get_cloned(db.store_cfg.print_store_path(drv_path)) {
+        .Some(m) => m
+        .None => std.BTreeMap.new<str, str>()
+    }
+}
+
+/// Finds all derivations that produced `output_path` (`IndexDerivationOutputs`).
+pub fn StoreDb.query_valid_derivers(
+    db: StoreDb,
+    output_path: nix_store.store_path.StorePath,
+) -> Vec<str> {
+    let target = db.store_cfg.print_store_path(output_path)
+    let ents = db.drv_outputs.entries_cloned()
+    let out = Vec.new<str>()
+    for i in 0..ents.len() {
+        let outputs = ents[i].1.entries_cloned()
+        for j in 0..outputs.len() {
+            if outputs[j].1 == target {
+                out.push(ents[i].0.clone())
+                break
+            }
+        }
+    }
+    out
+}
+
+priv fn trace_key(id: nix_store.realisation.DrvOutput, cfg: nix_store.store_dir_config.StoreDirConfig) -> str {
+    "${cfg.print_store_path(id.drv_path)}!${id.output_name}"
+}
+
+/// Registers a content-addressed build trace entry in `BuildTraceV3`.
+pub fn StoreDb.register_realisation(
+    mut db: StoreDb,
+    r: nix_store.realisation.Realisation,
+) {
+    let key = trace_key(r.id, db.store_cfg)
+    let _ = db.build_trace.insert(key, r.clone())
+}
+
+/// Looks up a content-addressed build trace entry in `BuildTraceV3`.
+pub fn StoreDb.query_realisation(
+    db: StoreDb,
+    id: nix_store.realisation.DrvOutput,
+) -> Option<nix_store.realisation.Realisation> {
+    db.build_trace.get_cloned(trace_key(id, db.store_cfg))
+}

@@ -94,6 +94,7 @@ bloody-nix/
     │   ├── realisation.blood
     │   ├── references.blood
     │   ├── serve_protocol.blood
+    │   ├── store_db.blood
     │   ├── store_dir_config.blood
     │   ├── store_path.blood
     │   ├── store_reference.blood
