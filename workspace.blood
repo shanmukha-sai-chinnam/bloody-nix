@@ -1,3 +1,10 @@
 Workspace {
-    members: ["nix-util", "nix-util-os", "nix-store", "nix-expr", "bloody-nix-hash", "bloody-nix-eval"]
+    members: [
+        "crates/nix-util",
+        "crates/nix-util-os",
+        "crates/nix-store",
+        "crates/nix-expr",
+        "crates/bloody-nix-hash",
+        "crates/bloody-nix-eval"
+    ]
 }

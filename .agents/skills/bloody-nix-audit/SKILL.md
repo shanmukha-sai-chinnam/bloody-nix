@@ -27,9 +27,9 @@ Run every check below and fix all real bugs discovered (with regression tests).
 
 3. **Static code smell & duplication scan**
    ```sh
-   grep -rnE "TODO|FIXME|HACK|bnix" nix-util/ bloody-nix-hash/ README.md docs/ .agents/ scripts/ AGENTS.md || true
-   grep -rn "assert " nix-util/*.blood | grep -v '_tests\.blood$' || true
-   grep -rn "len() - " nix-util/*.blood | grep -v '_tests\.blood$' || true
+   grep -rnE "TODO|FIXME|HACK|bnix" crates/ README.md docs/ spec/ lib/ tests/ .agents/ scripts/ AGENTS.md || true
+   grep -rn "assert " crates/nix-util/*.blood crates/nix-store/*.blood crates/nix-expr/*.blood | grep -v '_tests\.blood$' || true
+   grep -rn "len() - " crates/nix-util/*.blood crates/nix-store/*.blood crates/nix-expr/*.blood | grep -v '_tests\.blood$' || true
    ```
    Inspect duplicated helpers across modules and unchecked subtractions.
 

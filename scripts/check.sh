@@ -75,9 +75,12 @@ test "$("$TMP_CLI/bloody-nix-eval" --expr 'let x = 2; in { a = x + 3; b = [ 1 ] 
 test "$("$TMP_CLI/bloody-nix-eval" --json --expr 'let x = 2; in { a = x + 3; b = [ 1 ] ++ [ 2 ]; }')" = '{"a":5,"b":[1,2]}'
 ! "$TMP_CLI/bloody-nix-eval" --expr '1 / 0' 2>/dev/null
 
+echo "==> golden, negative-span, and differential test suite"
+BLOODY_NIX_EVAL="$TMP_CLI/bloody-nix-eval" BLOODY_NIX_HASH="$TMP_CLI/bloody-nix-hash" ./scripts/test_suite.sh
+
 echo "==> docs & asset checks"
 if command -v python3 >/dev/null 2>&1; then
-  MOD_COUNT="$(ls nix-util/*.blood | grep -v '_tests\.blood$' | grep -v -E '^nix-util/(lib|package)\.blood$' | wc -l | tr -d ' ')"
+  MOD_COUNT="$(ls crates/nix-util/*.blood | grep -v '_tests\.blood$' | grep -v -E '^crates/nix-util/(lib|package)\.blood$' | wc -l | tr -d ' ')"
   python3 - "$MOD_COUNT" <<'PY'
 import re, sys, xml.etree.ElementTree as ET
 mod_count = sys.argv[1]

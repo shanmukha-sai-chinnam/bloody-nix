@@ -1,0 +1,68 @@
+namespace nix_store.derivations
+
+// Deterministic fuzz tests for `nix_store` parsers (`store_path`, `derivations`, `nar_info`).
+// Ensures truncated, mutated, and adversarial inputs fail with typed errors instead of panicking.
+
+priv fn next_u64(mut state: u64) -> u64 {
+    let x = state
+    x = x ^ (x << 13u64)
+    x = x ^ (x >> 7u64)
+    x = x ^ (x << 17u64)
+    state = x
+    x
+}
+
+test "fuzz: derivations.parse rejects every strict truncation of a valid .drv" {
+    let store = nix_store.store_dir_config.default_config()
+    let valid = "Derive([(\"out\",\"/nix/store/hl92rk1zbw4h1rba0b3c3dlxl76n47na-bloody-test\",\"\",\"\")],[],[],\"x86_64-linux\",\"/bin/sh\",[\"-c\",\"echo hi > $$out\"],[(\"builder\",\"/bin/sh\"),(\"name\",\"bloody-test\"),(\"out\",\"/nix/store/hl92rk1zbw4h1rba0b3c3dlxl76n47na-bloody-test\"),(\"system\",\"x86_64-linux\")])"
+    let n = valid.len()
+    for len in 0..n {
+        let slice = valid[0..len].clone()
+        let rejected = try {
+            let _ = parse(store, slice, "fuzz")?
+            false
+        } catch {
+            DerivationError.Format { .. } => true
+            DerivationError.StoreDir { .. } => true
+            DerivationError.ContentAddress { .. } => true
+            DerivationError.BadHash { .. } => true
+        }
+        assert rejected
+    }
+}
+
+test "fuzz: store_path.parse and nar_info.parse never panic on mutated inputs" {
+    let store = nix_store.store_dir_config.default_config()
+    let chars: [str; 16] = ["0", "a", "z", "e", "o", "u", "t", "-", ".", "/", ":", "\n", " ", "\\", "Z", "_"]
+    let state: u64 = 0x2545f4914f6cdd1du64
+    for _ in 0..200u64 {
+        let len = (next_u64(mut state) % 48u64) + 1u64
+        let buf = std.bytes.Bytes.with_capacity(len)
+        for _ in 0..len {
+            buf.push_str(chars[next_u64(mut state) % 16u64])
+        }
+        let s = buf.into_str_lossy()
+
+        let sp_ok = try {
+            let p = nix_store.store_path.parse(s)?
+            p.hash_part().len() == 32u64
+        } catch {
+            nix_store.store_path.StorePathError.BadName { .. } => true
+            nix_store.store_path.StorePathError.BadPath { .. } => true
+            nix_store.store_path.StorePathError.NotDerivation { .. } => true
+        }
+        assert sp_ok
+
+        let ni_ok = try {
+            let _ = nix_store.nar_info.parse(store, s, "fuzz.narinfo")?
+            true
+        } catch {
+            nix_store.nar_info.NarInfoError.Corrupt { .. } => true
+            nix_store.nar_info.NarInfoError.StoreDir { .. } => true
+            nix_store.nar_info.NarInfoError.StorePath { .. } => true
+            nix_store.nar_info.NarInfoError.PathInfo { .. } => true
+            nix_store.nar_info.NarInfoError.ContentAddress { .. } => true
+        }
+        assert ni_ok
+    }
+}

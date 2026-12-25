@@ -1,0 +1,1 @@
+Derive([("out","/nix/store/hl92rk1zbw4h1rba0b3c3dlxl76n47na-bloody-test","","")],[],[],"x86_64-linux","/bin/sh",["-c","echo hi > $out"],[("builder","/bin/sh"),("name","bloody-test"),("out","/nix/store/hl92rk1zbw4h1rba0b3c3dlxl76n47na-bloody-test"),("system","x86_64-linux")])

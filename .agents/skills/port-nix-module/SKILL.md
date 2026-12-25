@@ -1,7 +1,7 @@
 ---
 name: port-nix-module
 description: >-
-  Ports a C++ module from upstream/nix/src/libutil into nix-util/*.blood with full
+  Ports a C++ module from upstream/nix/src/libutil into crates/nix-util/*.blood with full
   API parity, Blood safety guards, tests, and doc updates. Use when implementing
   or finishing any Nix libutil module or workspace CLI binary in bloody-nix.
 ---

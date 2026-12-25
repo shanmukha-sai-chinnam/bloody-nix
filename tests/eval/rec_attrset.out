@@ -1,0 +1,1 @@
+{ base = 10; doubled = 20; empty = null; items = [ 10 20 25 ]; label = "ok"; }

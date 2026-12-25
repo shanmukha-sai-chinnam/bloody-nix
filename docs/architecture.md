@@ -19,7 +19,22 @@ bloody-nix/
 ├── .github/workflows/
 │   ├── ci.yml
 │   └── pages.yml
-├── scripts/check.sh
+├── scripts/
+│   ├── check.sh
+│   ├── test_suite.sh
+│   └── bench.sh
+├── spec/
+│   ├── syntax.md
+│   └── store-paths.md
+├── lib/
+│   ├── attrsets.nix
+│   ├── lists.nix
+│   └── trivial.nix
+├── tests/
+│   ├── README.md
+│   ├── parse/
+│   ├── eval/
+│   └── store/
 ├── docs/
 │   ├── .nojekyll
 │   ├── index.html
@@ -27,44 +42,47 @@ bloody-nix/
 │   ├── architecture.md
 │   ├── benchmarks.md
 │   └── roadmap.md
-├── bloody-nix-eval/
-│   ├── package.blood
-│   └── main.blood
-├── bloody-nix-hash/
-│   ├── package.blood
-│   └── main.blood
-├── nix-expr/
-│   ├── package.blood
-│   ├── attr_path.blood
-│   ├── eval_core.blood
-│   ├── json_value.blood
-│   ├── lexer.blood
-│   ├── print_literal.blood
-│   ├── search_path.blood
-│   ├── symbol_table.blood
-│   ├── value.blood
-│   └── *_tests.blood
-├── nix-store/
-│   ├── package.blood
-│   ├── build_result.blood
-│   ├── content_address.blood
-│   ├── derivations.blood
-│   ├── downstream_placeholder.blood
-│   ├── nar_info.blood
-│   ├── outputs_spec.blood
-│   ├── path_info.blood
-│   ├── path_references.blood
-│   ├── path_with_outputs.blood
-│   ├── realisation.blood
-│   ├── store_dir_config.blood
-│   ├── store_path.blood
-│   ├── store_reference.blood
-│   └── *_tests.blood
-├── nix-util-os/
-│   ├── package.blood
-│   ├── file_system_at.blood
-│   └── *_tests.blood
-└── nix-util/
+└── crates/
+    ├── bloody-nix-eval/
+    │   ├── package.blood
+    │   └── main.blood
+    ├── bloody-nix-hash/
+    │   ├── package.blood
+    │   └── main.blood
+    ├── nix-expr/
+    │   ├── package.blood
+    │   ├── attr_path.blood
+    │   ├── eval_core.blood
+    │   ├── json_value.blood
+    │   ├── lexer.blood
+    │   ├── print_literal.blood
+    │   ├── search_path.blood
+    │   ├── symbol_table.blood
+    │   ├── value.blood
+    │   ├── fuzz_tests.blood
+    │   └── *_tests.blood
+    ├── nix-store/
+    │   ├── package.blood
+    │   ├── build_result.blood
+    │   ├── content_address.blood
+    │   ├── derivations.blood
+    │   ├── downstream_placeholder.blood
+    │   ├── nar_info.blood
+    │   ├── outputs_spec.blood
+    │   ├── path_info.blood
+    │   ├── path_references.blood
+    │   ├── path_with_outputs.blood
+    │   ├── realisation.blood
+    │   ├── store_dir_config.blood
+    │   ├── store_path.blood
+    │   ├── store_reference.blood
+    │   ├── fuzz_tests.blood
+    │   └── *_tests.blood
+    ├── nix-util-os/
+    │   ├── package.blood
+    │   ├── file_system_at.blood
+    │   └── *_tests.blood
+    └── nix-util/
     ├── AGENTS.md
     ├── package.blood
     ├── lib.blood

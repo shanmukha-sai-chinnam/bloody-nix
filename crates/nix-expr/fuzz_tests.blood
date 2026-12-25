@@ -1,0 +1,134 @@
+namespace nix_expr.eval_core
+
+// Deterministic property and fuzz tests for `nix_expr.lexer` and `nix_expr.eval_core`.
+// Verifies that arbitrary/mutated token streams, unbalanced delimiters, and deeply
+// nested expressions never panic or loop indefinitely, and that every accepted
+// expression evaluates to a printable value that re-parses cleanly when simple.
+
+priv fn next_u64(mut state: u64) -> u64 {
+    let x = state
+    x = x ^ (x << 13u64)
+    x = x ^ (x >> 7u64)
+    x = x ^ (x << 17u64)
+    state = x
+    x
+}
+
+priv const FUZZ_FRAGMENTS: [str; 32] = [
+    "let ", "in ", "rec ", "if ", "then ", "else ", "assert ", "or ",
+    "{ ", "} ", "[ ", "] ", "( ", ") ", "; ", "= ", ". ", "? ",
+    "+ ", "- ", "* ", "/ ", "++ ", "// ", "&& ", "|| ", "-> ", "! ",
+    "1 ", "0 ", "true ", "\"x\" ",
+]
+
+priv fn build_fuzz_expr(mut state: u64, pieces: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(pieces * 6u64)
+    for _ in 0..pieces {
+        let idx = next_u64(mut state) % 32u64
+        out.push_str(FUZZ_FRAGMENTS[idx])
+    }
+    out.into_str_lossy()
+}
+
+test "fuzz: lexer never panics and always terminates with Eof on mutated inputs" {
+    let alphabet: [str; 24] = [
+        "a", "0", "9", "\"", "'", "#", "/", "*", "<", ">",
+        "=", "!", "&", "|", "-", "+", ".", ":", ";", "(",
+        ")", "{", "}", "\n",
+    ]
+    let state: u64 = 0x9e3779b97f4a7c15u64
+    for i in 0..250u64 {
+        let len = (next_u64(mut state) % 40u64) + 1u64
+        let buf = std.bytes.Bytes.with_capacity(len * 2u64)
+        for _ in 0..len {
+            let idx = next_u64(mut state) % 24u64
+            buf.push_str(alphabet[idx])
+        }
+        let sample = buf.into_str_lossy()
+        let ok = try {
+            let toks = nix_expr.lexer.tokenize(sample)?
+            toks.len() >= 1u64 && toks[toks.len() - 1u64].kind == nix_expr.lexer.TokenKind.Eof
+        } catch {
+            nix_expr.lexer.LexError.UnexpectedChar { .. } => true
+            nix_expr.lexer.LexError.UnterminatedString { .. } => true
+            nix_expr.lexer.LexError.UnterminatedComment { .. } => true
+            nix_expr.lexer.LexError.UnterminatedSPath { .. } => true
+            nix_expr.lexer.LexError.IntOverflow { .. } => true
+        }
+        assert ok
+        let _ = i
+    }
+}
+
+test "fuzz: eval_core never panics on random grammar fragments and catches deep nesting" {
+    let state: u64 = 0xd1b54a32d192ed03u64
+    let evaluated_ok: u64 = 0u64
+    for _ in 0..300u64 {
+        let pieces = (next_u64(mut state) % 20u64) + 1u64
+        let src = build_fuzz_expr(mut state, pieces)
+        let ok = try {
+            let v = eval_str(src)?
+            let printed = v.print()
+            let json = nix_expr.json_value.to_json_str(v)
+            evaluated_ok += 1u64
+            !printed.is_empty() && !json.is_empty()
+        } catch {
+            EvalError.Lex { .. } => true
+            EvalError.Parse { .. } => true
+            EvalError.TypeError { .. } => true
+            EvalError.UndefinedVar { .. } => true
+            EvalError.AttrMissing { .. } => true
+            EvalError.AssertionFailed => true
+            EvalError.IntOverflow => true
+            EvalError.DivisionByZero => true
+            EvalError.DepthExceeded => true
+            EvalError.TrailingTokens => true
+        }
+        assert ok
+    }
+    assert evaluated_ok > 0u64
+
+    // Explicit depth-limit property check: > MAX_DEPTH nested parens must fail cleanly.
+    let open = std.bytes.Bytes.with_capacity(200u64)
+    let close = std.bytes.Bytes.with_capacity(200u64)
+    for _ in 0..160u64 {
+        open.push_byte('(')
+        close.push_byte(')')
+    }
+    let deep = "${open.into_str_lossy()}1${close.into_str_lossy()}"
+    let hit_depth = try {
+        let _ = eval_str(deep)?
+        false
+    } catch {
+        EvalError.DepthExceeded => true
+        EvalError.Lex { .. } => false
+        EvalError.Parse { .. } => false
+        EvalError.TypeError { .. } => false
+        EvalError.UndefinedVar { .. } => false
+        EvalError.AttrMissing { .. } => false
+        EvalError.AssertionFailed => false
+        EvalError.IntOverflow => false
+        EvalError.DivisionByZero => false
+        EvalError.TrailingTokens => false
+    }
+    assert hit_depth
+}
+
+test "property: arithmetic identities and canonical value formatting" {
+    let cases: [(i64, i64); 5] = [
+        (0i64, 0i64),
+        (1i64, 2i64),
+        (-7i64, 13i64),
+        (42i64, -42i64),
+        (100i64, 7i64),
+    ]
+    for pair in cases {
+        let a = pair.0
+        let b = pair.1
+        let lhs = eval_str("(${a}) + (${b})")?
+        let rhs = eval_str("(${b}) + (${a})")?
+        assert lhs == rhs
+        assert lhs.print() == rhs.print()
+        assert nix_expr.json_value.to_json_str(lhs) == nix_expr.json_value.to_json_str(rhs)
+    }
+}

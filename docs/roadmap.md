@@ -11,30 +11,30 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | 6.1–6.6 `nix_util` (`78`) · `nix_util_os` (`1`) · `nix_store` (`13`) · `nix_expr` (`8`) · `bloody-nix-eval` | 100 modules (236 / 236 tests) |
+| Phase 6 | 6.1–6.6 `nix_util` (`78`) · `nix_util_os` (`1`) · `nix_store` (`13`) · `nix_expr` (`8`) · `bloody-nix-eval` | 100 modules (241 / 241 tests) |
 
 ## Easy — Pure Logic (18 / 18 files · 3,136 C++ lines)
 
 | Upstream File | Blood Module | C++ Lines | Tests |
 |---|---|---:|---|
-| `base-n.cc` | `nix-util/base16.blood`, `nix-util/base64.blood` | 112 | `base_nix32_tests.blood`, `base64_tests.blood` |
-| `base-nix-32.cc` | `nix-util/base_nix32.blood` | 73 | `base_nix32_tests.blood` |
-| `canon-path.cc` | `nix-util/canon_path.blood` | 172 | `canon_path_tests.blood` |
-| `checked-arithmetic.cc` | `nix-util/checked_arithmetic.blood` | 7 | `checked_arithmetic_tests.blood` |
-| `compression-algo.cc` | `nix-util/compression_algo.blood` | 48 | `compression_algo_tests.blood` |
-| `english.cc` | `nix-util/english.blood` | 17 | `english_tests.blood` |
-| `experimental-features.cc` | `nix-util/experimental_features.blood` | 357 | `experimental_features_tests.blood` |
-| `filename.cc` | `nix-util/filename.blood` | 70 | `filename_tests.blood` |
-| `hilite.cc` | `nix-util/hilite.blood` | 43 | `hilite_tests.blood` |
-| `json-utils.cc` | `nix-util/json_utils.blood` | 111 | `json_utils_tests.blood` |
-| `pos-table.cc` | `nix-util/pos_table.blood` | 51 | `pos_table_tests.blood` |
-| `position.cc` | `nix-util/position.blood` | 155 | `position_tests.blood` |
-| `serialise.cc` *(wire framing)* | `nix-util/serialise.blood` | 709 | `serialise_tests.blood` |
-| `strings.cc` | `nix-util/strings.blood` | 164 | `strings_tests.blood` |
-| `suggestions.cc` | `nix-util/suggestions.blood` | 112 | `suggestions_tests.blood` |
-| `table.cc` | `nix-util/table.blood` | 38 | `table_tests.blood` |
-| `url.cc` | `nix-util/url.blood` | 800 | `url_tests.blood` |
-| `xml-writer.cc` | `nix-util/xml_writer.blood` | 97 | `xml_writer_tests.blood` |
+| `base-n.cc` | `crates/nix-util/base16.blood`, `crates/nix-util/base64.blood` | 112 | `base_nix32_tests.blood`, `base64_tests.blood` |
+| `base-nix-32.cc` | `crates/nix-util/base_nix32.blood` | 73 | `base_nix32_tests.blood` |
+| `canon-path.cc` | `crates/nix-util/canon_path.blood` | 172 | `canon_path_tests.blood` |
+| `checked-arithmetic.cc` | `crates/nix-util/checked_arithmetic.blood` | 7 | `checked_arithmetic_tests.blood` |
+| `compression-algo.cc` | `crates/nix-util/compression_algo.blood` | 48 | `compression_algo_tests.blood` |
+| `english.cc` | `crates/nix-util/english.blood` | 17 | `english_tests.blood` |
+| `experimental-features.cc` | `crates/nix-util/experimental_features.blood` | 357 | `experimental_features_tests.blood` |
+| `filename.cc` | `crates/nix-util/filename.blood` | 70 | `filename_tests.blood` |
+| `hilite.cc` | `crates/nix-util/hilite.blood` | 43 | `hilite_tests.blood` |
+| `json-utils.cc` | `crates/nix-util/json_utils.blood` | 111 | `json_utils_tests.blood` |
+| `pos-table.cc` | `crates/nix-util/pos_table.blood` | 51 | `pos_table_tests.blood` |
+| `position.cc` | `crates/nix-util/position.blood` | 155 | `position_tests.blood` |
+| `serialise.cc` *(wire framing)* | `crates/nix-util/serialise.blood` | 709 | `serialise_tests.blood` |
+| `strings.cc` | `crates/nix-util/strings.blood` | 164 | `strings_tests.blood` |
+| `suggestions.cc` | `crates/nix-util/suggestions.blood` | 112 | `suggestions_tests.blood` |
+| `table.cc` | `crates/nix-util/table.blood` | 38 | `table_tests.blood` |
+| `url.cc` | `crates/nix-util/url.blood` | 800 | `url_tests.blood` |
+| `xml-writer.cc` | `crates/nix-util/xml_writer.blood` | 97 | `xml_writer_tests.blood` |
 
 OS FD and Boost.Coroutine2 stream classes from `serialise.cc` are deferred to Medium/High.
 
@@ -44,32 +44,32 @@ OS FD and Boost.Coroutine2 stream classes from `serialise.cc` are deferred to Me
 
 | Upstream File | Blood Module | C++ Lines | Tests / Verification |
 |---|---|---:|---|
-| `hash.cc` | `nix-util/hash.blood` | 559 | `hash_tests.blood` (MD5, SHA-1, SHA-256, SHA-512, BLAKE3, `AlgoMismatch`) |
-| `archive.cc` | `nix-util/nar.blood`, `nix-util/fs_nar.blood` | 334 | `nar_tests.blood`, `fs_nar_tests.blood` + CLI parity vs `nix 2.35.6` (`use-case-hack` deferred) |
-| `file-content-address.cc` | `nix-util/file_content_address.blood` | 115 | `file_content_address_tests.blood` (`flat`, `nar`, `git`) |
-| `nar-listing.cc` | `nix-util/nar_listing.blood` | 201 | `nar_listing_tests.blood` (zero-copy offsets, `TrailingBytes` rejection) |
-| `merkle-files.cc` | `nix-util/merkle_files.blood` | 7 | `git_tests.blood` |
-| `git.cc` | `nix-util/git.blood` | 225 | `git_tests.blood` (verified vs `git` CLI; `DuplicateEntry`, `convert_mode`) |
-| `ansicolor.hh` | `nix-util/ansicolor.blood` | 22 | `error_tests.blood`, `suggestions_tests.blood` |
-| `environment-variables.cc` | `nix-util/environment_variables.blood` | 44 | `environment_variables_tests.blood` (`std.sys.Env.Test` isolated) |
-| `terminal.cc` | `nix-util/terminal.blood` | 259 | `terminal_tests.blood` (`std.sys.Stdio.Capture` isolated) |
-| `error.cc`, `system-error.cc` | `nix-util/error.blood` | 579 | `error_tests.blood` |
-| `source-accessor.cc` | `nix-util/source_accessor.blood` | 144 | `memory_source_accessor_tests.blood` |
-| `memory-source-accessor.cc` | `nix-util/memory_source_accessor.blood` | 296 | `memory_source_accessor_tests.blood` |
-| `nar-accessor.cc` | `nix-util/nar_accessor.blood` | 185 | `nar_accessor_tests.blood` |
-| `configuration.cc` | `nix-util/configuration.blood` | 593 | `configuration_tests.blood` |
-| `crypto.cc` | `nix-util/crypto.blood` | 257 | `crypto_tests.blood` (RFC 8032 Ed25519 Test Vector 1 + mismatch guard) |
-| `nix hash` CLI | `bloody-nix-hash/main.blood` | — | 13 / 13 vs `nix 2.35.6` + 8 adversarial CLI checks (376 KB binary) |
-| `config-global.cc` | `nix-util/config_global.blood` | 76 | `config_global_tests.blood` (`GlobalConfig` registry, `unknown_settings`, newline guard) |
-| `nar-cache.cc` | `nix-util/nar_cache.blood` | 85 | `nar_cache_tests.blood` (in-memory `Hash -> NarAccessor` cache) |
-| `logging.cc`, `tee-logger.cc` | `nix-util/logging.blood` | 656 | `logging_tests.blood` (exact wire IDs, `@nix` JSON lines, `MemoryLogger`, `TeeLogger`) |
-| `args.cc` | `nix-util/args.blood` | 711 | `args_tests.blood` (`parse_shebang_content`, `expand_compound_flags`, `Completion`, `needs_completion`) |
-| `compression.cc` | `nix-util/compression.blood` | 530 | `compression_tests.blood` (zero-FFI `none`/`gzip`/`zstd` + `.nar.zst` round-trip) |
-| `fs-sink.cc` | `nix-util/fs_sink.blood` | 333 | `fs_sink_tests.blood` (zero-FFI `std.sys.Fs` `RestoreSink`, `RegularFileSink`, `NullFileSystemObjectSink`, `copyRecursive`) |
-| `file-descriptor.cc` | `nix-util/file_descriptor.blood` | 313 | `file_descriptor_tests.blood` (zero-FFI `read_full`, `read_line`, `write_full`, `drain_fd`, `copy_fd_range`, `open_null_fd`) |
-| `file-system.cc` | `nix-util/file_system.blood` | 700 | `file_system_tests.blood` (zero-FFI `base_name_of`, `is_in_dir`, `canon_path`, `abs_path`, `replace_symlink`, `recursive_sync`, `copy_file`, `delete_path`) |
-| `posix-source-accessor.cc` | `nix-util/posix_source_accessor.blood` | 1,009 | `posix_source_accessor_tests.blood` (zero-FFI directory/file/symlink roots, `SymlinkNotAllowed`, NAR hash match) |
-| `tarfile.cc` | `nix-util/tarfile.blood` | 313 | `tarfile_tests.blood` (zero-FFI USTAR/PAX/GNU `@LongLink`, `..`/abs rejection, hardlinks, `.tar.gz`) |
+| `hash.cc` | `crates/nix-util/hash.blood` | 559 | `hash_tests.blood` (MD5, SHA-1, SHA-256, SHA-512, BLAKE3, `AlgoMismatch`) |
+| `archive.cc` | `crates/nix-util/nar.blood`, `crates/nix-util/fs_nar.blood` | 334 | `nar_tests.blood`, `fs_nar_tests.blood` + CLI parity vs `nix 2.35.6` (`use-case-hack` deferred) |
+| `file-content-address.cc` | `crates/nix-util/file_content_address.blood` | 115 | `file_content_address_tests.blood` (`flat`, `nar`, `git`) |
+| `nar-listing.cc` | `crates/nix-util/nar_listing.blood` | 201 | `nar_listing_tests.blood` (zero-copy offsets, `TrailingBytes` rejection) |
+| `merkle-files.cc` | `crates/nix-util/merkle_files.blood` | 7 | `git_tests.blood` |
+| `git.cc` | `crates/nix-util/git.blood` | 225 | `git_tests.blood` (verified vs `git` CLI; `DuplicateEntry`, `convert_mode`) |
+| `ansicolor.hh` | `crates/nix-util/ansicolor.blood` | 22 | `error_tests.blood`, `suggestions_tests.blood` |
+| `environment-variables.cc` | `crates/nix-util/environment_variables.blood` | 44 | `environment_variables_tests.blood` (`std.sys.Env.Test` isolated) |
+| `terminal.cc` | `crates/nix-util/terminal.blood` | 259 | `terminal_tests.blood` (`std.sys.Stdio.Capture` isolated) |
+| `error.cc`, `system-error.cc` | `crates/nix-util/error.blood` | 579 | `error_tests.blood` |
+| `source-accessor.cc` | `crates/nix-util/source_accessor.blood` | 144 | `memory_source_accessor_tests.blood` |
+| `memory-source-accessor.cc` | `crates/nix-util/memory_source_accessor.blood` | 296 | `memory_source_accessor_tests.blood` |
+| `nar-accessor.cc` | `crates/nix-util/nar_accessor.blood` | 185 | `nar_accessor_tests.blood` |
+| `configuration.cc` | `crates/nix-util/configuration.blood` | 593 | `configuration_tests.blood` |
+| `crypto.cc` | `crates/nix-util/crypto.blood` | 257 | `crypto_tests.blood` (RFC 8032 Ed25519 Test Vector 1 + mismatch guard) |
+| `nix hash` CLI | `crates/bloody-nix-hash/main.blood` | — | 13 / 13 vs `nix 2.35.6` + 8 adversarial CLI checks (376 KB binary) |
+| `config-global.cc` | `crates/nix-util/config_global.blood` | 76 | `config_global_tests.blood` (`GlobalConfig` registry, `unknown_settings`, newline guard) |
+| `nar-cache.cc` | `crates/nix-util/nar_cache.blood` | 85 | `nar_cache_tests.blood` (in-memory `Hash -> NarAccessor` cache) |
+| `logging.cc`, `tee-logger.cc` | `crates/nix-util/logging.blood` | 656 | `logging_tests.blood` (exact wire IDs, `@nix` JSON lines, `MemoryLogger`, `TeeLogger`) |
+| `args.cc` | `crates/nix-util/args.blood` | 711 | `args_tests.blood` (`parse_shebang_content`, `expand_compound_flags`, `Completion`, `needs_completion`) |
+| `compression.cc` | `crates/nix-util/compression.blood` | 530 | `compression_tests.blood` (zero-FFI `none`/`gzip`/`zstd` + `.nar.zst` round-trip) |
+| `fs-sink.cc` | `crates/nix-util/fs_sink.blood` | 333 | `fs_sink_tests.blood` (zero-FFI `std.sys.Fs` `RestoreSink`, `RegularFileSink`, `NullFileSystemObjectSink`, `copyRecursive`) |
+| `file-descriptor.cc` | `crates/nix-util/file_descriptor.blood` | 313 | `file_descriptor_tests.blood` (zero-FFI `read_full`, `read_line`, `write_full`, `drain_fd`, `copy_fd_range`, `open_null_fd`) |
+| `file-system.cc` | `crates/nix-util/file_system.blood` | 700 | `file_system_tests.blood` (zero-FFI `base_name_of`, `is_in_dir`, `canon_path`, `abs_path`, `replace_symlink`, `recursive_sync`, `copy_file`, `delete_path`) |
+| `posix-source-accessor.cc` | `crates/nix-util/posix_source_accessor.blood` | 1,009 | `posix_source_accessor_tests.blood` (zero-FFI directory/file/symlink roots, `SymlinkNotAllowed`, NAR hash match) |
+| `tarfile.cc` | `crates/nix-util/tarfile.blood` | 313 | `tarfile_tests.blood` (zero-FFI USTAR/PAX/GNU `@LongLink`, `..`/abs rejection, hardlinks, `.tar.gz`) |
 
 ## Phase 6 — Subphases & Exhaustive Gap Inventory
 
@@ -79,32 +79,32 @@ Ground truth against `upstream/nix/src/libutil`: **`64` top-level `.cc` files** 
 
 | Upstream File | Blood Module | C++ Lines | Tests / Verification |
 |---|---|---:|---|
-| `compression-settings.cc` | `nix-util/compression_settings.blood` | 63 | `compression_settings_tests.blood` (`parse`/`show`, empty optional, `UsageError` msg) |
-| `caching-source-accessor.cc` | `nix-util/caching_source_accessor.blood` | 108 | `caching_source_accessor_tests.blood` (positive `lstat`/`read_link` cache + `invalidate_cache`) |
-| `mounted-source-accessor.cc` | `nix-util/mounted_source_accessor.blood` | 124 | `mounted_source_accessor_tests.blood` (deepest mount dispatch) |
-| `union-source-accessor.cc` | `nix-util/union_source_accessor.blood` | 114 | `union_source_accessor_tests.blood` (first-wins overlay, unioned `read_directory`) |
-| `source-path.cc` | `nix-util/source_path.blood` | 93 | `source_path_tests.blood` (`base_name`, `parent`, `join`, `read_file`, `hash_path`) |
-| `compute-levels.cc` | `nix-util/compute_levels.blood` | 45 | no-`libcpuid` fallback (`Vec.new<str>()`) |
-| `os-canon-path.cc` | `nix-util/os_canon_path.blood` | 144 | `os_canon_path_tests.blood` (`parse`, `from_canon_path`, `from_filename`, typed `OsCanonPathError`) |
-| `os-filename.cc` | `nix-util/os_filename.blood` | 46 | `os_filename_tests.blood` (`from_path`, `validate` reusing `filename`) |
-| `util.cc` | `nix-util/util.blood` | 349 | `util_tests.blood` (pure utilities, `SizeUnit`, `render_size`, `string2_int`, `strip_indentation`) |
-| `exit.cc` | `nix-util/exit.blood` | 7 | type-only (`Exit { status: i32 }`) |
-| `library-versions.cc` | `nix-util/library_versions.blood` | 31 | `library_versions_tests.blood` (`LibraryVersionRegistry` backed by `std.BTreeMap`) |
-| `executable-path.cc` | `nix-util/executable_path.blood` | 100 | `executable_path_tests.blood` (`parse`/`render`/`find_name`/`find_path`/`load`) |
-| `register-library-versions.cc` | `nix-util/library_versions_init.blood` | 68 | `library_versions_init_tests.blood` (pure-Blood zero-FFI component versions) |
-| `current-process.cc` *(zero-FFI subset)* | `nix-util/current_process.blood` | 139 | `current_process_tests.blood` (`get_pid`, `get_self_exe`, `get_max_cpu` via `cgroup`) |
-| `alignment.hh` | `nix-util/alignment.blood` | 28 | `alignment_tests.blood` (`u8`/`u32`/`u64`, non-power-of-two, overflow) |
-| `split.hh` | `nix-util/split.blood` | 38 | `split_tests.blood` (`split_prefix_to`, `split_prefix`) |
-| `repair-flag.hh` | `nix-util/repair_flag.blood` | 9 | type-only (`NoRepair` / `Repair`) |
-| `topo-sort.hh` | `nix-util/topo_sort.blood` | 68 | `topo_sort_tests.blood` (chains, DAGs, self-loops, missing refs, 2/3-node cycles) |
-| `lru-cache.hh` | `nix-util/lru_cache.blood` | 144 | `lru_cache_tests.blood` (`get`, `upsert`, eviction, `clear`, `size`) |
-| `memo.hh` | `nix-util/memo.blood` | 40 | `memo_tests.blood` (`Memo.get_or_init`, `is_initialized`) |
-| `sort.hh` | `nix-util/sort.blood` | 297 | `sort_tests.blood` (PeekSort stability, monotonic runs, insertion sort) |
-| `with-top.hh` | `nix-util/with_top.blood` | 99 | `with_top_tests.blood` (`has_value`, `transform`, `cmp_*`/`min_*` with `Top` greatest) |
-| `chunked-vector.hh` | `nix-util/chunked_vector.blood` | 147 | `chunked_vector_tests.blood` (single-threaded chunked storage, bounds/capacity checks) |
-| `pool.hh` | `nix-util/pool.blood` | 226 | `pool_tests.blood` (single-threaded pool, `with_resource`/`release`, `is_quiescent`) |
-| `pos-idx.hh` | `nix-util/pos_idx.blood` | 65 | `pos_idx_tests.blood` (`NO_POS`, `is_valid`, `Ord`, `Eq`, `hash_u64`) |
-| `memory-source-accessor/json.cc` | `nix-util/memory_source_accessor_json.blood` | 171 | `memory_source_accessor_json_tests.blood` (`NarNode`/`NarListing`/`ShallowNarListing` JSON + validation) |
+| `compression-settings.cc` | `crates/nix-util/compression_settings.blood` | 63 | `compression_settings_tests.blood` (`parse`/`show`, empty optional, `UsageError` msg) |
+| `caching-source-accessor.cc` | `crates/nix-util/caching_source_accessor.blood` | 108 | `caching_source_accessor_tests.blood` (positive `lstat`/`read_link` cache + `invalidate_cache`) |
+| `mounted-source-accessor.cc` | `crates/nix-util/mounted_source_accessor.blood` | 124 | `mounted_source_accessor_tests.blood` (deepest mount dispatch) |
+| `union-source-accessor.cc` | `crates/nix-util/union_source_accessor.blood` | 114 | `union_source_accessor_tests.blood` (first-wins overlay, unioned `read_directory`) |
+| `source-path.cc` | `crates/nix-util/source_path.blood` | 93 | `source_path_tests.blood` (`base_name`, `parent`, `join`, `read_file`, `hash_path`) |
+| `compute-levels.cc` | `crates/nix-util/compute_levels.blood` | 45 | no-`libcpuid` fallback (`Vec.new<str>()`) |
+| `os-canon-path.cc` | `crates/nix-util/os_canon_path.blood` | 144 | `os_canon_path_tests.blood` (`parse`, `from_canon_path`, `from_filename`, typed `OsCanonPathError`) |
+| `os-filename.cc` | `crates/nix-util/os_filename.blood` | 46 | `os_filename_tests.blood` (`from_path`, `validate` reusing `filename`) |
+| `util.cc` | `crates/nix-util/util.blood` | 349 | `util_tests.blood` (pure utilities, `SizeUnit`, `render_size`, `string2_int`, `strip_indentation`) |
+| `exit.cc` | `crates/nix-util/exit.blood` | 7 | type-only (`Exit { status: i32 }`) |
+| `library-versions.cc` | `crates/nix-util/library_versions.blood` | 31 | `library_versions_tests.blood` (`LibraryVersionRegistry` backed by `std.BTreeMap`) |
+| `executable-path.cc` | `crates/nix-util/executable_path.blood` | 100 | `executable_path_tests.blood` (`parse`/`render`/`find_name`/`find_path`/`load`) |
+| `register-library-versions.cc` | `crates/nix-util/library_versions_init.blood` | 68 | `library_versions_init_tests.blood` (pure-Blood zero-FFI component versions) |
+| `current-process.cc` *(zero-FFI subset)* | `crates/nix-util/current_process.blood` | 139 | `current_process_tests.blood` (`get_pid`, `get_self_exe`, `get_max_cpu` via `cgroup`) |
+| `alignment.hh` | `crates/nix-util/alignment.blood` | 28 | `alignment_tests.blood` (`u8`/`u32`/`u64`, non-power-of-two, overflow) |
+| `split.hh` | `crates/nix-util/split.blood` | 38 | `split_tests.blood` (`split_prefix_to`, `split_prefix`) |
+| `repair-flag.hh` | `crates/nix-util/repair_flag.blood` | 9 | type-only (`NoRepair` / `Repair`) |
+| `topo-sort.hh` | `crates/nix-util/topo_sort.blood` | 68 | `topo_sort_tests.blood` (chains, DAGs, self-loops, missing refs, 2/3-node cycles) |
+| `lru-cache.hh` | `crates/nix-util/lru_cache.blood` | 144 | `lru_cache_tests.blood` (`get`, `upsert`, eviction, `clear`, `size`) |
+| `memo.hh` | `crates/nix-util/memo.blood` | 40 | `memo_tests.blood` (`Memo.get_or_init`, `is_initialized`) |
+| `sort.hh` | `crates/nix-util/sort.blood` | 297 | `sort_tests.blood` (PeekSort stability, monotonic runs, insertion sort) |
+| `with-top.hh` | `crates/nix-util/with_top.blood` | 99 | `with_top_tests.blood` (`has_value`, `transform`, `cmp_*`/`min_*` with `Top` greatest) |
+| `chunked-vector.hh` | `crates/nix-util/chunked_vector.blood` | 147 | `chunked_vector_tests.blood` (single-threaded chunked storage, bounds/capacity checks) |
+| `pool.hh` | `crates/nix-util/pool.blood` | 226 | `pool_tests.blood` (single-threaded pool, `with_resource`/`release`, `is_quiescent`) |
+| `pos-idx.hh` | `crates/nix-util/pos_idx.blood` | 65 | `pos_idx_tests.blood` (`NO_POS`, `is_valid`, `Ord`, `Eq`, `hash_u64`) |
+| `memory-source-accessor/json.cc` | `crates/nix-util/memory_source_accessor_json.blood` | 171 | `memory_source_accessor_json_tests.blood` (`NarNode`/`NarListing`/`ShallowNarListing` JSON + validation) |
 
 Remaining top-level `.cc` in 6.1 (**1 file**, Tier C `nix_util_os`):
 - `bump-memory-resource.cc` (`130` — `mmap`/`munmap`/`madvise`/`getrlimit`)
@@ -117,12 +117,12 @@ Remaining pure-logic header-only utilities in 6.1:
 
 | Upstream File | Blood Module | C++ Lines | Tests / Verification |
 |---|---|---:|---|
-| `users.cc` + `unix/xdg-dirs.cc` *(zero-FFI subset)* | `nix-util/users.blood` | 93 + 58 | `users_tests.blood` (`get_home`, XDG/NIX dirs, `expand_tilde`, `create_nix_state_dir`) |
-| `linux/cgroup.cc` *(read-only/parsers)* | `nix-util/cgroup.blood` | 189 | `cgroup_tests.blood` (`parse_cgroup2_mount`, `parse_cgroups`, `parse_cgroup_stats`, `parse_cpu_max`) |
-| `signals.cc` *(zero-FFI subset)* | `nix-util/signals.blood` | 154 | `signals_tests.blood` (`InterruptState`, token callbacks, `std.sys.Signals.Test`) |
-| `processes.cc` *(zero-FFI subset)* | `nix-util/processes.blood` | 99 | `processes_tests.blood` (`status_ok`, `status_to_string`, `run_program`, `run_program_stdout`) |
-| `unix-domain-socket.cc` *(zero-FFI subset)* | `nix-util/unix_domain_socket.blood` | 355 | `unix_domain_socket_tests.blood` (`sun_path` guard, `pair`, `listen`/`connect`/`accept`/`peer`) |
-| `unix/file-system-at.cc` + `file-system-at.hh` | `nix-util-os/file_system_at.blood` | 440 + 270 | `file_system_at_tests.blood` (`std.os.DirFd` `*at`, `SymlinkNotAllowed`, `readlinkat`, `fchmod`) |
+| `users.cc` + `unix/xdg-dirs.cc` *(zero-FFI subset)* | `crates/nix-util/users.blood` | 93 + 58 | `users_tests.blood` (`get_home`, XDG/NIX dirs, `expand_tilde`, `create_nix_state_dir`) |
+| `linux/cgroup.cc` *(read-only/parsers)* | `crates/nix-util/cgroup.blood` | 189 | `cgroup_tests.blood` (`parse_cgroup2_mount`, `parse_cgroups`, `parse_cgroup_stats`, `parse_cpu_max`) |
+| `signals.cc` *(zero-FFI subset)* | `crates/nix-util/signals.blood` | 154 | `signals_tests.blood` (`InterruptState`, token callbacks, `std.sys.Signals.Test`) |
+| `processes.cc` *(zero-FFI subset)* | `crates/nix-util/processes.blood` | 99 | `processes_tests.blood` (`status_ok`, `status_to_string`, `run_program`, `run_program_stdout`) |
+| `unix-domain-socket.cc` *(zero-FFI subset)* | `crates/nix-util/unix_domain_socket.blood` | 355 | `unix_domain_socket_tests.blood` (`sun_path` guard, `pair`, `listen`/`connect`/`accept`/`peer`) |
+| `unix/file-system-at.cc` + `file-system-at.hh` | `crates/nix-util-os/file_system_at.blood` | 440 + 270 | `file_system_at_tests.blood` (`std.os.DirFd` `*at`, `SymlinkNotAllowed`, `readlinkat`, `fchmod`) |
 
 Remaining in 6.2 (deferred POSIX/`nix-util-os`):
 - Deferred POSIX parts of `users.cc`, `linux/cgroup.cc`, `signals.cc`, `processes.cc`, `current-process.cc`, and `unix-domain-socket.cc` (`SCM_RIGHTS`, long-path fallback)
@@ -131,8 +131,8 @@ Remaining in 6.2 (deferred POSIX/`nix-util-os`):
 - Deferred POSIX parts of `file-descriptor.cc` (`retryOnBlock`/`poll`, `fcntl`, `Pipe`/`SelfPipe`, `dupDescriptor`, `closeExtraFDs`, `pty` `EIO`) and `file-system.cc` (`chmod`/`chown`, `setWriteTime`, `O_TMPFILE`/`mkstemp`)
 
 ### 6.3 — Concurrency & streaming (1 `.cc` + 1 subdir + `closure.hh` done)
-- `closure.hh` (`184`) -> `nix-util/closure.blood` + `closure_tests.blood` (synchronous iterative closure + cycle/dedup/sorted output)
-- `async/util.cc` (`34`) -> `nix-util/async_util.blood` + `async_util_tests.blood` (cancellation/interruption classification)
+- `closure.hh` (`184`) -> `crates/nix-util/closure.blood` + `closure_tests.blood` (synchronous iterative closure + cycle/dedup/sorted output)
+- `async/util.cc` (`34`) -> `crates/nix-util/async_util.blood` + `async_util_tests.blood` (cancellation/interruption classification)
 - Remaining: `thread-pool.cc` (`167`), `async/stream-descriptor.cc` (`47`, Tier C)
 - Deferred OS FD and coroutine streams from `serialise.cc`
 
@@ -140,32 +140,32 @@ Remaining in 6.2 (deferred POSIX/`nix-util-os`):
 
 | Upstream File | Blood Module | C++ Lines | Tests / Verification |
 |---|---|---:|---|
-| `path.cc` + `path.hh` | `nix-store/store_path.blood` | 121 + 167 | `store_path_tests.blood` (`check_name`, `parse`, `from_hash`, `.drv`, boundary lengths) |
-| `content-address.cc` | `nix-store/content_address.blood` | 350 | `content_address_tests.blood` (`parse`/`render`/`opt`, `StoreReferences`, `SelfRefInText`) |
-| `store-dir-config.cc` | `nix-store/store_dir_config.blood` | 190 | `store_dir_config_tests.blood` (exact match `/nix/store/q790zdjk75hm2cn42nh77pqw4gbv1b88-hello.txt` vs `nix 2.35.6`) |
-| `path-info.cc` | `nix-store/path_info.blood` | 347 | `path_info_tests.blood` (`fingerprint`, Ed25519 `sign`/`check_signatures`, CA bypass) |
-| `nar-info.cc` | `nix-store/nar_info.blood` | 215 | `nar_info_tests.blood` (`.narinfo` parse/format, Ed25519 verify, `bzip2`/`unknown-deriver`, corrupt errors) |
-| `derivations.cc` + `derivation/aterm.cc` | `nix-store/derivations.blood` | 649 + 1,339 | `derivations_tests.blood` (byte-for-byte + `.drv` hash match vs `nix 2.35.6`) |
-| `outputs-spec.cc` | `nix-store/outputs_spec.blood` | 182 | `outputs_spec_tests.blood` (`*`, sorted dedup names, union/subset, `^` caret syntax) |
-| `store-reference.cc` | `nix-store/store_reference.blood` | 202 | `store_reference_tests.blood` (`auto`/`daemon`/`local`/path/URL + query params) |
-| `downstream-placeholder.cc` | `nix-store/downstream_placeholder.blood` | 96 | `downstream_placeholder_tests.blood` (`unknown_ca_output`, `unknown_derivation`, `.drv` check) |
-| `realisation.cc` | `nix-store/realisation.blood` | 163 | `realisation_tests.blood` (`DrvOutput` parse/render, `Realisation`, `RealisedPath`) |
-| `build-result.cc` | `nix-store/build_result.blood` | 241 | `build_result_tests.blood` (`ExitStatusFlags` `1`/`100`/`101`/`102`/`104`/`111`, status codecs) |
-| `path-references.cc` | `nix-store/path_references.blood` | 145 | `path_references_tests.blood` (`scan_bytes`, `scan_nar`, `scan_deep`) |
-| `path-with-outputs.cc` | `nix-store/path_with_outputs.blood` | 97 | `path_with_outputs_tests.blood` (`!` split, sorted dedup outputs, round-trip) |
+| `path.cc` + `path.hh` | `crates/nix-store/store_path.blood` | 121 + 167 | `store_path_tests.blood` (`check_name`, `parse`, `from_hash`, `.drv`, boundary lengths) |
+| `content-address.cc` | `crates/nix-store/content_address.blood` | 350 | `content_address_tests.blood` (`parse`/`render`/`opt`, `StoreReferences`, `SelfRefInText`) |
+| `store-dir-config.cc` | `crates/nix-store/store_dir_config.blood` | 190 | `store_dir_config_tests.blood` (exact match `/nix/store/q790zdjk75hm2cn42nh77pqw4gbv1b88-hello.txt` vs `nix 2.35.6`) |
+| `path-info.cc` | `crates/nix-store/path_info.blood` | 347 | `path_info_tests.blood` (`fingerprint`, Ed25519 `sign`/`check_signatures`, CA bypass) |
+| `nar-info.cc` | `crates/nix-store/nar_info.blood` | 215 | `nar_info_tests.blood` (`.narinfo` parse/format, Ed25519 verify, `bzip2`/`unknown-deriver`, corrupt errors) |
+| `derivations.cc` + `derivation/aterm.cc` | `crates/nix-store/derivations.blood` | 649 + 1,339 | `derivations_tests.blood` (byte-for-byte + `.drv` hash match vs `nix 2.35.6`) |
+| `outputs-spec.cc` | `crates/nix-store/outputs_spec.blood` | 182 | `outputs_spec_tests.blood` (`*`, sorted dedup names, union/subset, `^` caret syntax) |
+| `store-reference.cc` | `crates/nix-store/store_reference.blood` | 202 | `store_reference_tests.blood` (`auto`/`daemon`/`local`/path/URL + query params) |
+| `downstream-placeholder.cc` | `crates/nix-store/downstream_placeholder.blood` | 96 | `downstream_placeholder_tests.blood` (`unknown_ca_output`, `unknown_derivation`, `.drv` check) |
+| `realisation.cc` | `crates/nix-store/realisation.blood` | 163 | `realisation_tests.blood` (`DrvOutput` parse/render, `Realisation`, `RealisedPath`) |
+| `build-result.cc` | `crates/nix-store/build_result.blood` | 241 | `build_result_tests.blood` (`ExitStatusFlags` `1`/`100`/`101`/`102`/`104`/`111`, status codecs) |
+| `path-references.cc` | `crates/nix-store/path_references.blood` | 145 | `path_references_tests.blood` (`scan_bytes`, `scan_nar`, `scan_deep`) |
+| `path-with-outputs.cc` | `crates/nix-store/path_with_outputs.blood` | 97 | `path_with_outputs_tests.blood` (`!` split, sorted dedup outputs, round-trip) |
 
 ### 6.5 — `libexpr` *(zero-FFI `nix_expr` crate started)*
 
 | Upstream File | Blood Module | C++ Lines | Tests / Verification |
 |---|---|---:|---|
-| `search-path.cc` | `nix-expr/search_path.blood` | 50 | `search_path_tests.blood` (`NIX_PATH` prefix/suffix `/` boundary matching) |
-| `symbol-table.hh` | `nix-expr/symbol_table.blood` | 375 | `symbol_table_tests.blood` (intern/dedup/resolve, `NO_SYMBOL`, OOB guard) |
-| `print.cc` *(literals/idents)* | `nix-expr/print_literal.blood` | 687 | `print_literal_tests.blood` (escaping, `\${`, trailing `$`, keywords, elision) |
-| `attr-path.cc` *(parse/format)* | `nix-expr/attr_path.blood` | 156 | `attr_path_tests.blood` (dotted/quoted segments, unclosed quote guard) |
-| `parser/lexer.cc` *(core tokenizer)* | `nix-expr/lexer.blood` | — | `lexer_tests.blood` (keywords, ints/floats, strings, indented strings, `<spath>`, ops, comments) |
-| `value.cc` + `print-ambiguous.cc` *(strict)* | `nix-expr/value.blood` | — | `value_tests.blood` (`type_name`, `attr_get`, canonical `nix eval` formatting) |
-| `eval.cc` + `parser/` *(strict core)* | `nix-expr/eval_core.blood` | — | `eval_core_tests.blood` (`let`, `rec`, `if`, `assert`, ops, select/`or`/`?`; verified vs `nix eval`) |
-| `json-to-value.cc` + `value-to-json.cc` | `nix-expr/json_value.blood` | 217 + 176 | `json_value_tests.blood` (`fromJSON`/`toJSON`, `i64` range & NUL checks, `eval_core` integration) |
+| `search-path.cc` | `crates/nix-expr/search_path.blood` | 50 | `search_path_tests.blood` (`NIX_PATH` prefix/suffix `/` boundary matching) |
+| `symbol-table.hh` | `crates/nix-expr/symbol_table.blood` | 375 | `symbol_table_tests.blood` (intern/dedup/resolve, `NO_SYMBOL`, OOB guard) |
+| `print.cc` *(literals/idents)* | `crates/nix-expr/print_literal.blood` | 687 | `print_literal_tests.blood` (escaping, `\${`, trailing `$`, keywords, elision) |
+| `attr-path.cc` *(parse/format)* | `crates/nix-expr/attr_path.blood` | 156 | `attr_path_tests.blood` (dotted/quoted segments, unclosed quote guard) |
+| `parser/lexer.cc` *(core tokenizer)* | `crates/nix-expr/lexer.blood` | — | `lexer_tests.blood` (keywords, ints/floats, strings, indented strings, `<spath>`, ops, comments) |
+| `value.cc` + `print-ambiguous.cc` *(strict)* | `crates/nix-expr/value.blood` | — | `value_tests.blood` (`type_name`, `attr_get`, canonical `nix eval` formatting) |
+| `eval.cc` + `parser/` *(strict core)* | `crates/nix-expr/eval_core.blood` | — | `eval_core_tests.blood` (`let`, `rec`, `if`, `assert`, ops, select/`or`/`?`; verified vs `nix eval`) |
+| `json-to-value.cc` + `value-to-json.cc` | `crates/nix-expr/json_value.blood` | 217 + 176 | `json_value_tests.blood` (`fromJSON`/`toJSON`, `i64` range & NUL checks, `eval_core` integration) |
 
 ### 6.6 — `libcmd` / `nix` CLI *(started)*
 - `bloody-nix-hash` (`file`, `path`, `convert`; `376 KB`, zero C FFI)

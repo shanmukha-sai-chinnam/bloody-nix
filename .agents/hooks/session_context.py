@@ -23,8 +23,8 @@ def main():
 
     head = sh("git rev-parse --short HEAD", root) or "unknown"
     dirty = "dirty" if sh("git status --porcelain", root) else "clean"
-    mods = sh("ls -1 nix-util/*.blood 2>/dev/null | grep -v '_tests\\.blood$' | grep -v '^nix-util/lib\\.blood$' | grep -v '^nix-util/package\\.blood$' | wc -l", root) or "?"
-    tests = sh("grep -rn 'test \"' nix-util/*_tests.blood 2>/dev/null | wc -l", root) or "?"
+    mods = sh("ls -1 crates/nix-util/*.blood 2>/dev/null | grep -v '_tests\\.blood$' | grep -v '^crates/nix-util/lib\\.blood$' | grep -v '^crates/nix-util/package\\.blood$' | wc -l", root) or "?"
+    tests = sh("grep -rn 'test \"' crates/*/*_tests.blood 2>/dev/null | wc -l", root) or "?"
     blood_ver = sh('PATH="$HOME/.blood/bin:$PATH" blood --version', root) or "blood not on PATH"
 
     msg = (

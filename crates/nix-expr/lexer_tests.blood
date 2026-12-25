@@ -27,6 +27,12 @@ test "lexer tokenizes Nix expressions, comments, strings, spaths, and operators"
     assert toks[21].kind == .StrLit { value: "hi\n" }
     assert toks[25].kind == .IndStrLit { value: "a$$b" }
     assert toks[toks.len() - 1u64].kind == .Eof
+
+    // Regression: <= must lex as Leq (not Lt followed by Assign).
+    let cmp_toks = tokenize("1 <= 2 && 3 >= 2 && 1 < 2")?
+    assert cmp_toks[1].kind == .Leq
+    assert cmp_toks[5].kind == .Geq
+    assert cmp_toks[9].kind == .Lt
 }
 
 test "lexer reports unterminated string, comment, and unexpected char" {

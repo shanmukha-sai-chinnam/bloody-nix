@@ -4,8 +4,8 @@ Incremental port of [Nix](https://github.com/NixOS/nix) (C++) to [Blood](https:/
 
 - **Repository:** `https://github.com/shanmukha-sai-chinnam/bloody-nix` (`main`)
 - **Live page:** `https://shanmukha-sai-chinnam.github.io/bloody-nix/`
-- **Workspace:** `workspace.blood` (`nix-util`, `bloody-nix-hash`)
-- **Reference C++ checkout (git-ignored):** `upstream/nix` at commit `1e58ec10a440517a3ff81decac8d501f369ac3d6` (sparse: `src/libutil`, `src/libutil-tests`)
+- **Workspace:** `workspace.blood` (`crates/nix-util`, `crates/nix-util-os`, `crates/nix-store`, `crates/nix-expr`, `crates/bloody-nix-hash`, `crates/bloody-nix-eval`)
+- **Reference C++ checkout (git-ignored):** `upstream/nix` at commit `1e58ec10a440517a3ff81decac8d501f369ac3d6` (sparse: `src/libutil`, `src/libutil-tests`, `src/libstore`, `src/libexpr`)
 - **Toolchain:** Blood `0.0.23` (`~/.blood/bin/blood`), Nix `2.35.6`, Clang `21.1.8`, glibc `2.44`, binutils `2.46` (`ld.bfd`)
 - **Porting environment:** [Antigravity 2.x](https://antigravity.google/) with Helium
 
@@ -17,14 +17,14 @@ Always run:
 ./scripts/check.sh
 ```
 
-It runs `blood check`, `blood lint`, `BLOOD_TEST_VM=1 blood test --release` (VM lane for pure tests, native for host tests), and `blood test --engine native --release`.
+It runs `blood check`, `blood lint`, `BLOOD_TEST_VM=1 blood test --release` (VM lane for pure tests, native for host tests), `blood test --engine native --release`, CLI smoke tests, `./scripts/test_suite.sh` (golden, negative-span, and differential tests vs `nix 2.35.6`), and doc/asset validation.
 
 > On NixOS-WSL (`ld.bfd` binutils `2.46` + `clang 21`), bare `blood test` (`--engine native --dev`) fails linking with a `__blood_heap_allocs` TLS mismatch. Use `./scripts/check.sh` or `--release`. A `.agents/hooks.json` `PreToolUse` hook enforces this.
 
 ## Antigravity Workflow (`.agents/`)
 
 - Skills:
-  - `.agents/skills/port-nix-module/SKILL.md` — porting a `src/libutil` module to `nix-util`
+  - `.agents/skills/port-nix-module/SKILL.md` — porting a `src/libutil` module to `crates/nix-util`
   - `.agents/skills/bloody-nix-audit/SKILL.md` — x10 correctness, sanitizer, and CLI parity audit
   - `.agents/skills/release-and-pages/SKILL.md` — doc sync, SVG/JS checks, push, and CI/Pages verification
 - Hooks (`.agents/hooks.json`):

@@ -372,6 +372,14 @@ pub fn tokenize(input: str) -> Vec<Token> fails { LexError } {
             continue
         }
 
+        // <= must be checked before <search> paths and '<'
+        if b == '<' && s.peek(1u64) == .Some('=') {
+            let _ = s.bump()
+            let _ = s.bump()
+            out.push(Token { kind: .Leq, span: Span { start: start, len: 2u64, line: line, col: col } })
+            continue
+        }
+
         // <search> paths vs '<'
         if b == '<' {
             if s.peek(1u64) is .Some(nb) && (is_ident_start(nb) || nb == '.' || nb == '/') {
@@ -418,12 +426,6 @@ pub fn tokenize(input: str) -> Vec<Token> fails { LexError } {
             let _ = s.bump()
             let _ = s.bump()
             out.push(Token { kind: .Neq, span: Span { start: start, len: 2u64, line: line, col: col } })
-            continue
-        }
-        if b == '<' && s.peek(1u64) == .Some('=') {
-            let _ = s.bump()
-            let _ = s.bump()
-            out.push(Token { kind: .Leq, span: Span { start: start, len: 2u64, line: line, col: col } })
             continue
         }
         if b == '>' && s.peek(1u64) == .Some('=') {

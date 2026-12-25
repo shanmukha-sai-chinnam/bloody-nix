@@ -30,7 +30,7 @@
 | Phase 3 | Hashing + NAR (`hash`, `nar` via `std.crypto` + `std.hash.Blake3`) | Complete · verified vs `nix 2.35.6` |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Complete · see [benchmarks](docs/benchmarks.md) |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Complete · 145 / 145 tests |
-| Phase 6 | 6.1–6.6 `nix_util` (`78`) · `nix_util_os` (`1`) · `nix_store` (`13`) · `nix_expr` (`8`) · `bloody-nix-eval` | 100 modules · 236 / 236 tests |
+| Phase 6 | 6.1–6.6 `nix_util` (`78`) · `nix_util_os` (`1`) · `nix_store` (`13`) · `nix_expr` (`8`) · `bloody-nix-eval` | 100 modules · 241 / 241 tests |
 
 | Package | Contents | Verification |
 |---|---|---|
@@ -46,13 +46,15 @@ Reference C++ commit: `NixOS/nix` `1e58ec10a440517a3ff81decac8d501f369ac3d6`.
 ## Quick Start
 
 ```sh
-./scripts/check.sh              # check, lint, VM + native tests, CLI smoke test, docs check
+./scripts/check.sh              # check, lint, VM + native tests, CLI smoke, golden/diff suite, docs
 ./scripts/check.sh --sanitizers # also run --guard, --ubsan, and --asan
+./scripts/test_suite.sh --fuzz  # golden, negative-span, differential vs nix, lib/*.nix, --fuzz
+./scripts/bench.sh              # build time, CLI throughput, and peak RSS
 blood build bloody_nix_hash.main --release -o dist/bloody-nix-hash
-./dist/bloody-nix-hash path --type blake3 --sri ./nix-util
+./dist/bloody-nix-hash path --type blake3 --sri ./crates/nix-util
 ```
 
-`scripts/check.sh` runs `blood check`, `blood lint`, `BLOOD_TEST_VM=1 blood test --release` (VM lane for pure tests, native for host tests), `blood test --engine native --release`, builds and smoke-tests `bloody-nix-hash`, and validates `docs/` assets and module counts.
+`scripts/check.sh` runs `blood check`, `blood lint`, `BLOOD_TEST_VM=1 blood test --release` (VM lane for pure tests, native for host tests), `blood test --engine native --release`, builds and smoke-tests `bloody-nix-hash` and `bloody-nix-eval`, runs `./scripts/test_suite.sh` (golden, negative-span, and differential tests vs `nix 2.35.6`), and validates `docs/` assets and module counts.
 
 > On NixOS-WSL (`ld.bfd` binutils `2.46` + `clang 21`), bare `blood test` (`--engine native --dev`) hits a TLS link mismatch in `libblood_std`. Use `./scripts/check.sh` or `--release`.
 
@@ -60,6 +62,8 @@ blood build bloody_nix_hash.main --release -o dist/bloody-nix-hash
 
 - [Roadmap](docs/roadmap.md) — phase plan, C++ line counts, and remaining modules
 - [Architecture](docs/architecture.md) — layout, conventions, and intentional C++ differences
+- [Language & Store Specs](spec/syntax.md) — Nix syntax subset and [store path / NAR / `.drv` rules](spec/store-paths.md)
+- [Testing](tests/README.md) — golden, negative-span, differential, fuzz, and benchmark layers
 - [Benchmarks](docs/benchmarks.md) — `BaseNix32`, SHA-256, and NAR performance vs C++/OpenSSL
 - [AGENTS.md](AGENTS.md) — porting rules, Blood `0.0.23` gotchas, and `.agents/` skills/hooks
 
