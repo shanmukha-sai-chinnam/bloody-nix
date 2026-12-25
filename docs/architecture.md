@@ -54,11 +54,13 @@ bloody-nix/
     │   ├── attr_path.blood
     │   ├── diagnose.blood
     │   ├── eval_core.blood
+    │   ├── eval_error.blood
     │   ├── eval_profiler_settings.blood
     │   ├── eval_settings.blood
     │   ├── function_trace.blood
     │   ├── json_value.blood
     │   ├── lexer.blood
+    │   ├── paths.blood
     │   ├── print_literal.blood
     │   ├── search_path.blood
     │   ├── symbol_table.blood

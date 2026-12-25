@@ -1,0 +1,120 @@
+namespace nix_expr.eval_error
+
+// Zero-FFI port of `src/libexpr/eval-error.cc` (`154` lines) and
+// `src/libexpr/include/nix/expr/eval-error.hh`.
+//
+// Models every upstream evaluation error class, structured traces, suggestions,
+// source position formatting, and exit-status mapping.
+
+/// Upstream evaluator error class tag (ports the 13 `EvalErrorBuilder` subclasses).
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum EvalErrorKind {
+    EvalBase
+    Parse
+    Eval
+    Assertion
+    Thrown
+    Abort
+    Type
+    UndefinedVar
+    MissingArgument
+    InfiniteRecursion
+    StackOverflow
+    InvalidPath
+    IFD
+    Recoverable
+}
+
+/// Formats the canonical upstream name for `k`.
+pub fn EvalErrorKind.label(k: EvalErrorKind) -> str {
+    match k {
+        .EvalBase => "error"
+        .Parse => "syntax error"
+        .Eval => "evaluation error"
+        .Assertion => "assertion failed"
+        .Thrown => "error"
+        .Abort => "evaluation aborted"
+        .Type => "type error"
+        .UndefinedVar => "undefined variable"
+        .MissingArgument => "missing argument"
+        .InfiniteRecursion => "infinite recursion"
+        .StackOverflow => "stack overflow"
+        .InvalidPath => "invalid path"
+        .IFD => "import-from-derivation error"
+        .Recoverable => "recoverable evaluation error"
+    }
+}
+
+/// A single source-trace frame attached to an `EvalDiagnostic`.
+@derive(Eq, Show)
+pub struct TraceFrame {
+    pub pos: str
+    pub message: str
+}
+
+/// Structured evaluation error carrying kind, message, position, traces,
+/// suggestions, exit status, and `is_from_expr` flag (ports `EvalErrorBuilder`).
+@derive(Eq, Show)
+pub struct EvalDiagnostic {
+    pub kind: EvalErrorKind
+    pub message: str
+    pub pos: Option<str>
+    pub traces: Vec<TraceFrame>
+    pub suggestions: Vec<str>
+    pub exit_status: u32
+    pub is_from_expr: bool
+}
+
+/// Creates a new `EvalDiagnostic` (default exit status `1`).
+pub fn new_diagnostic(kind: EvalErrorKind, message: str) -> EvalDiagnostic {
+    EvalDiagnostic {
+        kind: kind,
+        message: message.clone(),
+        pos: .None,
+        traces: Vec.new<TraceFrame>(),
+        suggestions: Vec.new<str>(),
+        exit_status: 1u32,
+        is_from_expr: false,
+    }
+}
+
+/// Sets the diagnostic exit status (ports `withExitStatus`).
+pub fn EvalDiagnostic.with_exit_status(mut d: EvalDiagnostic, status: u32) {
+    d.exit_status = status
+}
+
+/// Sets the primary source position (ports `atPos`).
+pub fn EvalDiagnostic.at_pos(mut d: EvalDiagnostic, pos: str) {
+    d.pos = .Some(pos.clone())
+}
+
+/// Appends a trace frame (ports `withTrace` / `addTrace`).
+pub fn EvalDiagnostic.add_trace(mut d: EvalDiagnostic, pos: str, message: str) {
+    d.traces.push(TraceFrame { pos: pos.clone(), message: message.clone() })
+}
+
+/// Appends a suggestion string (ports `withSuggestions`).
+pub fn EvalDiagnostic.add_suggestion(mut d: EvalDiagnostic, suggestion: str) {
+    d.suggestions.push(suggestion.clone())
+}
+
+/// Marks the diagnostic as originating from a Nix expression (ports `setIsFromExpr`).
+pub fn EvalDiagnostic.mark_from_expr(mut d: EvalDiagnostic) {
+    d.is_from_expr = true
+}
+
+/// Formats a human-readable multi-line diagnostic including position, traces, and suggestions.
+pub fn EvalDiagnostic.format(d: EvalDiagnostic) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("${d.kind.label()}: ${d.message}")
+    if d.pos is .Some(p) {
+        out.push_str("\n  at ${p}")
+    }
+    for i in 0..d.traces.len() {
+        out.push_str("\n  while ${d.traces[i].message}\n    at ${d.traces[i].pos}")
+    }
+    for j in 0..d.suggestions.len() {
+        out.push_str("\n  did you mean '${d.suggestions[j]}'?")
+    }
+    out.into_str_lossy()
+}

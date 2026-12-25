@@ -1,0 +1,29 @@
+namespace nix_expr.paths
+
+// Tests for `nix_expr.paths`.
+
+test "root_canon_path and store_canon_path normalize paths cleanly" {
+    let cp = root_canon_path("/a/./b/../c")?
+    assert cp.abs() == "/a/c"
+
+    let store = nix_store.store_dir_config.default_config()
+    let sp = nix_store.store_path.parse("00000000000000000000000000000000-hello")?
+    let scp = store_canon_path(store, sp)?
+    assert scp.abs() == "/nix/store/00000000000000000000000000000000-hello"
+}
+
+test "verify_lazy_path_unchanged accepts identical and rejects mutated paths" {
+    let p1 = nix_store.store_path.parse("00000000000000000000000000000000-pkg")?
+    let p2 = nix_store.store_path.parse("11111111111111111111111111111111-pkg")?
+    verify_lazy_path_unchanged(p1, p1)?
+
+    let changed = try {
+        verify_lazy_path_unchanged(p1, p2)?
+        false
+    } catch {
+        EvalPathError.HashChangedDuringEval { expected, got, .. } =>
+            expected == p1.to_str() && got == p2.to_str()
+        EvalPathError.BadCanonPath { .. } => false
+    }
+    assert changed
+}

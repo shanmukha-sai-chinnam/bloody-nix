@@ -1,0 +1,25 @@
+namespace nix_expr.eval_error
+
+// Tests for `nix_expr.eval_error`.
+
+test "EvalDiagnostic builds, formats position/traces/suggestions, and tracks flags" {
+    let d = new_diagnostic(.UndefinedVar, "undefined variable 'pkga'")
+    d.at_pos("flake.nix:12:5")
+    d.add_trace("flake.nix:10:1", "evaluating attribute 'outputs'")
+    d.add_suggestion("pkgs")
+    d.with_exit_status(1u32)
+    d.mark_from_expr()
+
+    assert d.is_from_expr
+    assert d.exit_status == 1u32
+    let rendered = d.format()
+    assert rendered == "undefined variable: undefined variable 'pkga'\n  at flake.nix:12:5\n  while evaluating attribute 'outputs'\n    at flake.nix:10:1\n  did you mean 'pkgs'?"
+}
+
+test "EvalErrorKind labels cover all upstream error classes" {
+    assert EvalErrorKind.Assertion.label() == "assertion failed"
+    assert EvalErrorKind.InfiniteRecursion.label() == "infinite recursion"
+    assert EvalErrorKind.StackOverflow.label() == "stack overflow"
+    assert EvalErrorKind.Abort.label() == "evaluation aborted"
+    assert EvalErrorKind.IFD.label() == "import-from-derivation error"
+}

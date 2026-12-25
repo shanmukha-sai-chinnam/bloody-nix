@@ -1,0 +1,53 @@
+namespace nix_expr.paths
+
+// Zero-FFI pure subset of `src/libexpr/paths.cc` (`117` lines).
+// Handles canonical `root_path`, `store_path`, and lazy-mount hash mismatch
+// verification without coupling to `libfetchers` or `std::filesystem::current_path`.
+
+/// Errors raised when resolving or validating evaluation paths.
+@derive(Eq, Show)
+pub enum EvalPathError {
+    BadCanonPath { raw: str, reason: str }
+    HashChangedDuringEval { path: str, expected: str, got: str }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn EvalPathError.message(err: EvalPathError) -> str {
+    match err {
+        .BadCanonPath { raw, reason } => "invalid path '${raw}': ${reason}"
+        .HashChangedDuringEval { path, expected, got } =>
+            "store path ('${path}') changed during evaluation (expected '${expected}', got '${got}')"
+    }
+}
+
+/// Normalizes an absolute or relative path string into a `CanonPath`
+/// (ports the pure core of `EvalState::rootPath` / `maybeRootCanonPath`).
+pub fn root_canon_path(raw: str) -> nix_util.canon_path.CanonPath fails { EvalPathError } {
+    nix_util.canon_path.parse(raw) catch {
+        err => { fail .BadCanonPath { raw: raw.clone(), reason: "${err}" } }
+    }
+}
+
+/// Returns the canonical store path inside the virtual root filesystem
+/// (ports `EvalState::storePath`).
+pub fn store_canon_path(
+    store: nix_store.store_dir_config.StoreDirConfig,
+    sp: nix_store.store_path.StorePath,
+) -> nix_util.canon_path.CanonPath fails { EvalPathError } {
+    root_canon_path(store.print_store_path(sp))?
+}
+
+/// Verifies that a lazily mounted store path did not change between dry-run
+/// and copy/re-hash (ports the integrity check in `EvalState::ensureLazyPathCopied`).
+pub fn verify_lazy_path_unchanged(
+    expected: nix_store.store_path.StorePath,
+    recomputed: nix_store.store_path.StorePath,
+) fails { EvalPathError } {
+    if expected != recomputed {
+        fail .HashChangedDuringEval {
+            path: expected.to_str(),
+            expected: expected.to_str(),
+            got: recomputed.to_str(),
+        }
+    }
+}
