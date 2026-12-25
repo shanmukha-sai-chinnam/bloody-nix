@@ -1,0 +1,380 @@
+namespace nix_store_os.uds_remote_store
+
+// Tier C OS-level port of `src/libstore/uds-remote-store.cc` (`121` lines) and
+// the client handshake/RPC loop from `src/libstore/worker-protocol-connection.cc`.
+//
+// Connects to `nix-daemon` over a Unix domain socket via `std.sys.Unix.connect`,
+// negotiates `worker_protocol` v1.38 (matching `WorkerProto::latest`), processes
+// `STDERR_*` framing, and executes `IsValidPath` and `QueryPathInfo` live.
+//
+// Pure `nix_store` remains 100% zero C FFI.
+
+/// Default Nix daemon Unix socket path when `NIX_DAEMON_SOCKET_PATH` is unset.
+pub const DEFAULT_DAEMON_SOCKET: str = "/nix/var/nix/daemon-socket/socket"
+
+/// Maximum string/collection length accepted from a daemon frame (`64 MiB`).
+pub const MAX_DAEMON_FIELD_LEN: u64 = 67108864u64
+
+/// Errors raised during Unix-socket daemon connection or RPC framing.
+@derive(Eq, Show)
+pub enum DaemonError {
+    Io { op: str, err: std.sys.IoError }
+    Stream { err: nix_util_os.stream_descriptor.StreamFdError }
+    Protocol { err: nix_store.worker_protocol.WorkerProtoError }
+    RemoteError { message: str }
+    InvalidUtf8 { field: str }
+    BadStorePath { path: str, reason: str }
+    BadHash { raw: str, reason: str }
+    BadContentAddress { raw: str, reason: str }
+    UnexpectedMsg { tag: u64 }
+    FieldTooLarge { len: u64 }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn DaemonError.message(err: DaemonError) -> str {
+    match err {
+        .Io { op, err: io } => "${op} (${nix_util.error.io_kind_label(io.kind)}): ${io.path}"
+        .Stream { err: s } => s.message()
+        .Protocol { err: p } => p.message()
+        .RemoteError { message } => "nix-daemon error: ${message}"
+        .InvalidUtf8 { field } => "invalid UTF-8 in daemon field '${field}'"
+        .BadStorePath { path, reason } => "invalid store path '${path}' from daemon: ${reason}"
+        .BadHash { raw, reason } => "invalid hash '${raw}' from daemon: ${reason}"
+        .BadContentAddress { raw, reason } => "invalid content address '${raw}' from daemon: ${reason}"
+        .UnexpectedMsg { tag } => "unexpected daemon stderr message tag ${tag}"
+        .FieldTooLarge { len } => "daemon field length ${len} exceeds limit"
+    }
+}
+
+/// Resolves the Nix daemon socket path from `NIX_DAEMON_SOCKET_PATH` or default.
+pub fn daemon_socket_path() -> str needs { std.sys.Env } {
+    let from_env = nix_util.environment_variables.get_env_non_empty("NIX_DAEMON_SOCKET_PATH")
+    match from_env {
+        .Some(p) => p
+        .None => DEFAULT_DAEMON_SOCKET
+    }
+}
+
+/// Active linear connection to a `nix-daemon` worker socket.
+pub linear struct DaemonConn {
+    priv fd: std.os.Fd
+    pub proto_version: u64
+    pub daemon_nix_version: str
+    pub trusted: Option<bool>
+    pub store_cfg: nix_store.store_dir_config.StoreDirConfig
+}
+
+/// Closes the daemon socket without propagating close errors.
+pub fn DaemonConn.close_quiet(move c: DaemonConn) needs { std.sys.Fs } {
+    match move c {
+        DaemonConn { fd, .. } => {
+            std.sys.Fs.close_quiet(move fd)
+        }
+    }
+}
+
+/// Closes the daemon socket, surfacing any I/O error.
+pub fn DaemonConn.close(move c: DaemonConn) needs { std.sys.Fs } fails { DaemonError } {
+    match move c {
+        DaemonConn { fd, .. } => {
+            std.sys.Fs.close(move fd) catch {
+                err => { fail .Io { op: "closing daemon socket", err: err } }
+            }
+        }
+    }
+}
+
+priv fn read_u64_le_fd(fd: std.os.Fd) -> u64 needs { std.os.Libc } fails { DaemonError } {
+    let raw = nix_util_os.stream_descriptor.read_exact_fd(fd, 8u64) catch {
+        err => { fail .Stream { err: err } }
+    }
+    let r = nix_util.serialise.reader_from_slice(raw.view_of())
+    r.read_u64_le() catch {
+        err => { fail .Protocol { err: .Wire { err: err } } }
+    }
+}
+
+priv fn read_string_fd(fd: std.os.Fd, field: str) -> str needs { std.os.Libc } fails { DaemonError } {
+    let len = read_u64_le_fd(fd)?
+    if len > MAX_DAEMON_FIELD_LEN {
+        fail .FieldTooLarge { len: len }
+    }
+    let pad = (8u64 - (len % 8u64)) % 8u64
+    let data = nix_util_os.stream_descriptor.read_exact_fd(fd, len) catch {
+        err => { fail .Stream { err: err } }
+    }
+    if pad > 0u64 {
+        let _ = nix_util_os.stream_descriptor.read_exact_fd(fd, pad) catch {
+            err => { fail .Stream { err: err } }
+        }
+    }
+    std.text.from_utf8_slice(data.view_of()) catch {
+        _ => { fail .InvalidUtf8 { field: field.clone() } }
+    }
+}
+
+priv fn read_strings_fd(fd: std.os.Fd, field: str) -> Vec<str> needs { std.os.Libc } fails { DaemonError } {
+    let count = read_u64_le_fd(fd)?
+    if count > MAX_DAEMON_FIELD_LEN {
+        fail .FieldTooLarge { len: count }
+    }
+    let out = Vec.with_capacity<str>(count)
+    for _ in 0u64..count {
+        out.push(read_string_fd(fd, field)?)
+    }
+    out
+}
+
+priv fn skip_logger_fields(fd: std.os.Fd) needs { std.os.Libc } fails { DaemonError } {
+    let count = read_u64_le_fd(fd)?
+    if count > MAX_DAEMON_FIELD_LEN {
+        fail .FieldTooLarge { len: count }
+    }
+    for _ in 0u64..count {
+        let ty = read_u64_le_fd(fd)?
+        if ty == 0u64 {
+            let _ = read_u64_le_fd(fd)?
+        } else if ty == 1u64 {
+            let _ = read_string_fd(fd, "logger_field")?
+        } else {
+            fail .UnexpectedMsg { tag: ty }
+        }
+    }
+}
+
+priv fn read_error_v26(fd: std.os.Fd) -> str needs { std.os.Libc } fails { DaemonError } {
+    let ty = read_string_fd(fd, "error_type")?
+    if ty != "Error" {
+        fail .RemoteError { message: "unexpected error type '${ty}'" }
+    }
+    let _level = read_u64_le_fd(fd)?
+    let _name = read_string_fd(fd, "error_name")?
+    let msg = read_string_fd(fd, "error_msg")?
+    let have_pos = read_u64_le_fd(fd)?
+    if have_pos != 0u64 {
+        fail .RemoteError { message: "${msg} (serialized error position unsupported)" }
+    }
+    let nr_traces = read_u64_le_fd(fd)?
+    for _ in 0u64..nr_traces {
+        let trace_pos = read_u64_le_fd(fd)?
+        if trace_pos != 0u64 {
+            fail .RemoteError { message: "${msg} (serialized trace position unsupported)" }
+        }
+        let _trace_hint = read_string_fd(fd, "error_trace")?
+    }
+    msg
+}
+
+/// Drains `STDERR_*` frames until `STDERR_LAST` (returns ok) or `STDERR_ERROR`
+/// (fails with `DaemonError.RemoteError`).
+pub fn process_stderr(fd: std.os.Fd, proto_version: u64) needs { std.os.Libc } fails { DaemonError } {
+    while true {
+        let msg = read_u64_le_fd(fd)?
+        if msg == nix_store.worker_protocol.STDERR_LAST {
+            return ()
+        }
+        if msg == nix_store.worker_protocol.STDERR_NEXT {
+            let _line = read_string_fd(fd, "stderr_next")?
+        } else if msg == nix_store.worker_protocol.STDERR_ERROR {
+            let err_msg = if nix_store.worker_protocol.protocol_minor(proto_version) >= 26u64 {
+                read_error_v26(fd)?
+            } else {
+                let m = read_string_fd(fd, "stderr_error")?
+                let _status = read_u64_le_fd(fd)?
+                m
+            }
+            fail .RemoteError { message: err_msg }
+        } else if msg == nix_store.worker_protocol.STDERR_START_ACTIVITY {
+            let _act = read_u64_le_fd(fd)?
+            let _lvl = read_u64_le_fd(fd)?
+            let _ty = read_u64_le_fd(fd)?
+            let _s = read_string_fd(fd, "activity_text")?
+            skip_logger_fields(fd)?
+            let _parent = read_u64_le_fd(fd)?
+        } else if msg == nix_store.worker_protocol.STDERR_STOP_ACTIVITY {
+            let _act = read_u64_le_fd(fd)?
+        } else if msg == nix_store.worker_protocol.STDERR_RESULT {
+            let _act = read_u64_le_fd(fd)?
+            let _ty = read_u64_le_fd(fd)?
+            skip_logger_fields(fd)?
+        } else {
+            fail .UnexpectedMsg { tag: msg }
+        }
+    }
+}
+
+priv fn write_all_or_close(fd: std.os.Fd, data: [u8]) needs { std.sys.Fs } fails { DaemonError } {
+    nix_util_os.stream_descriptor.write_all_fd(fd, data) catch {
+        err => { fail .Stream { err: err } }
+    }
+}
+
+/// Performs the full `worker_protocol` handshake over an already-connected `fd`.
+pub fn handshake_fd(
+    move fd: std.os.Fd,
+    store_cfg: nix_store.store_dir_config.StoreDirConfig,
+) -> DaemonConn needs { std.os.Libc, std.sys.Fs } fails { DaemonError } {
+    let outcome: Option<DaemonError> = .None
+    let proto: u64 = 0u64
+    let daemon_ver = ""
+    let trusted: Option<bool> = .None
+
+    let greeting = nix_store.worker_protocol.encode_client_greeting(
+        nix_store.worker_protocol.PROTOCOL_VERSION,
+    )
+    let step1: Option<DaemonError> = try {
+        write_all_or_close(fd, greeting.view_of())?
+        let daemon_greet = nix_util_os.stream_descriptor.read_exact_fd(fd, 16u64) catch {
+            err => { fail .Stream { err: err } }
+        }
+        proto = nix_store.worker_protocol.decode_daemon_greeting(daemon_greet.view_of()) catch {
+            err => { fail .Protocol { err: err } }
+        }
+        if nix_store.worker_protocol.protocol_minor(proto) >= 38u64 {
+            let empty_feats = Vec.new<str>()
+            let feats_frame = nix_store.worker_protocol.encode_client_features(empty_feats.view_of())
+            write_all_or_close(fd, feats_frame.view_of())?
+            let _daemon_feats = read_strings_fd(fd, "daemon_features")?
+        }
+        let post = nix_store.worker_protocol.encode_post_handshake(proto)
+        if post.len() > 0u64 {
+            write_all_or_close(fd, post.view_of())?
+        }
+        if nix_store.worker_protocol.protocol_minor(proto) >= 33u64 {
+            daemon_ver = read_string_fd(fd, "daemon_nix_version")?
+        }
+        if nix_store.worker_protocol.protocol_minor(proto) >= 35u64 {
+            let raw_trust = read_u64_le_fd(fd)?
+            trusted = nix_store.worker_protocol.decode_trusted_flag(raw_trust) catch {
+                err => { fail .Protocol { err: err } }
+            }
+        }
+        process_stderr(fd, proto)?
+        .None
+    } catch {
+        err => .Some { value: err }
+    }
+    outcome = step1
+    match outcome {
+        .Some { value: err } => {
+            std.sys.Fs.close_quiet(move fd)
+            fail err
+        }
+        .None => DaemonConn {
+            fd: move fd,
+            proto_version: proto,
+            daemon_nix_version: daemon_ver,
+            trusted: trusted,
+            store_cfg: store_cfg.clone(),
+        }
+    }
+}
+
+/// Connects to `socket_path` and completes the `worker_protocol` handshake.
+pub fn connect_daemon(
+    socket_path: str,
+    store_cfg: nix_store.store_dir_config.StoreDirConfig,
+) -> DaemonConn needs { std.os.Libc, std.sys.Fs, std.sys.Unix } fails { DaemonError } {
+    let fd = std.sys.Unix.connect(socket_path) catch {
+        err => { fail .Io { op: "connecting to nix-daemon socket", err: err } }
+    }
+    handshake_fd(move fd, store_cfg)?
+}
+
+/// Executes `WorkerProto::Op::IsValidPath` against the daemon.
+pub fn DaemonConn.is_valid_path(
+    c: DaemonConn,
+    sp: nix_store.store_path.StorePath,
+) -> bool needs { std.os.Libc, std.sys.Fs } fails { DaemonError } {
+    let req = nix_store.worker_protocol.encode_is_valid_path_request(c.store_cfg, sp)
+    write_all_or_close(c.fd, req.view_of())?
+    process_stderr(c.fd, c.proto_version)?
+    let res = read_u64_le_fd(c.fd)?
+    res != 0u64
+}
+
+/// Executes `WorkerProto::Op::QueryPathInfo` against the daemon.
+/// Returns `None` if the path is not valid in the store.
+pub fn DaemonConn.query_path_info(
+    c: DaemonConn,
+    sp: nix_store.store_path.StorePath,
+) -> Option<nix_store.path_info.ValidPathInfo> needs { std.os.Libc, std.sys.Fs } fails { DaemonError } {
+    let req = nix_store.worker_protocol.encode_query_path_info_request(c.store_cfg, sp)
+    write_all_or_close(c.fd, req.view_of())?
+    let err_opt: Option<DaemonError> = try {
+        process_stderr(c.fd, c.proto_version)?
+        .None
+    } catch {
+        err => .Some { value: err }
+    }
+    match err_opt {
+        .Some { value: err } => {
+            if err is .RemoteError { message } && message.contains("is not valid") {
+                return .None
+            }
+            fail err
+        }
+        .None => {}
+    }
+    if nix_store.worker_protocol.protocol_minor(c.proto_version) >= 17u64 {
+        let valid = read_u64_le_fd(c.fd)?
+        if valid == 0u64 {
+            return .None
+        }
+    }
+    let deriver_str = read_string_fd(c.fd, "deriver")?
+    let deriver: Option<nix_store.store_path.StorePath> = if deriver_str.is_empty() {
+        .None
+    } else {
+        let parsed = c.store_cfg.parse_store_path(deriver_str) catch {
+            e => { fail .BadStorePath { path: deriver_str.clone(), reason: e.message() } }
+        }
+        .Some(parsed)
+    }
+    let nar_hash_str = read_string_fd(c.fd, "nar_hash")?
+    let nar_hash = nix_util.hash.parse_any(nar_hash_str, .Some(.SHA256)) catch {
+        e => { fail .BadHash { raw: nar_hash_str.clone(), reason: "${e}" } }
+    }
+    let ref_strs = read_strings_fd(c.fd, "references")?
+    let refs = Vec.with_capacity<nix_store.store_path.StorePath>(ref_strs.len())
+    for i in 0..ref_strs.len() {
+        let rs = ref_strs[i]
+        let rp = c.store_cfg.parse_store_path(rs) catch {
+            e => { fail .BadStorePath { path: rs.clone(), reason: e.message() } }
+        }
+        refs.push(rp)
+    }
+    let reg_time = read_u64_le_fd(c.fd)?
+    let nar_size = read_u64_le_fd(c.fd)?
+    let ultimate = false
+    let sigs = Vec.new<nix_store.path_info.NamedSignature>()
+    let ca: Option<nix_store.content_address.ContentAddress> = .None
+    if nix_store.worker_protocol.protocol_minor(c.proto_version) >= 16u64 {
+        ultimate = read_u64_le_fd(c.fd)? != 0u64
+        let sig_strs = read_strings_fd(c.fd, "sigs")?
+        for j in 0..sig_strs.len() {
+            let parsed_sig = nix_store.path_info.parse_named_signature(sig_strs[j]) catch {
+                e => { fail .RemoteError { message: "bad signature from daemon: ${e.message()}" } }
+            }
+            sigs.push(parsed_sig)
+        }
+        let ca_str = read_string_fd(c.fd, "ca")?
+        if !ca_str.is_empty() {
+            let parsed_ca = nix_store.content_address.parse(ca_str) catch {
+                e => { fail .BadContentAddress { raw: ca_str.clone(), reason: e.message() } }
+            }
+            ca = .Some(parsed_ca)
+        }
+    }
+    .Some(nix_store.path_info.ValidPathInfo {
+        path: sp.clone(),
+        deriver: deriver,
+        nar_hash: nar_hash,
+        references: refs,
+        registration_time: reg_time,
+        nar_size: nar_size,
+        ultimate: ultimate,
+        sigs: sigs,
+        ca: ca,
+    })
+}

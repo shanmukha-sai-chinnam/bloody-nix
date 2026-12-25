@@ -9,7 +9,7 @@ namespace nix_store.worker_protocol
 pub const WORKER_MAGIC_1: u64 = 0x6e697863u64
 pub const WORKER_MAGIC_2: u64 = 0x6478696fu64
 
-pub const PROTOCOL_VERSION: u64 = (1u64 << 8u8) | 39u64
+pub const PROTOCOL_VERSION: u64 = (1u64 << 8u8) | 38u64
 pub const MINIMUM_PROTOCOL_VERSION: u64 = (1u64 << 8u8) | 18u64
 
 pub const STDERR_NEXT: u64 = 0x6f6c6d67u64
@@ -193,11 +193,48 @@ pub fn op_from_wire(raw: u64) -> Op fails { WorkerProtoError } {
     fail .UnknownOp { raw: raw }
 }
 
-/// Encodes the initial client greeting (`WORKER_MAGIC_1`).
+/// Encodes the initial client magic word (`WORKER_MAGIC_1`).
 pub fn encode_client_magic() -> Vec<u8> {
     let w = nix_util.serialise.writer_with_capacity(8u64)
     w.write_u64_le(WORKER_MAGIC_1)
     w.into_vec()
+}
+
+/// Encodes the full initial client greeting (`WORKER_MAGIC_1`, `local_version`)
+/// matching `WorkerProto::BasicClientConnection::handshake`.
+pub fn encode_client_greeting(local_version: u64) -> Vec<u8> {
+    let w = nix_util.serialise.writer_with_capacity(16u64)
+    w.write_u64_le(WORKER_MAGIC_1)
+    w.write_u64_le(local_version)
+    w.into_vec()
+}
+
+/// Encodes the client feature set sent when negotiated version >= `1.38`.
+pub fn encode_client_features(features: [str]) -> Vec<u8> {
+    let w = nix_util.serialise.writer()
+    w.write_strings(features)
+    w.into_vec()
+}
+
+/// Encodes obsolete post-handshake words (`cpuAffinity` >= 1.14, `reserveSpace` >= 1.11)
+/// matching `WorkerProto::BasicClientConnection::postHandshake`.
+pub fn encode_post_handshake(version: u64) -> Vec<u8> {
+    let w = nix_util.serialise.writer_with_capacity(16u64)
+    if protocol_minor(version) >= 14u64 {
+        w.write_u64_le(0u64)
+    }
+    if protocol_minor(version) >= 11u64 {
+        w.write_u64_le(0u64)
+    }
+    w.into_vec()
+}
+
+/// Decodes a `std::optional<TrustedFlag>` wire integer (`0`=none, `1`=trusted, `2`=untrusted).
+pub fn decode_trusted_flag(raw: u64) -> Option<bool> fails { WorkerProtoError } {
+    if raw == 0u64 { return .None }
+    if raw == 1u64 { return .Some(true) }
+    if raw == 2u64 { return .Some(false) }
+    fail .RemoteError { message: "invalid trusted status ${raw} from daemon" }
 }
 
 /// Parses the daemon's `(WORKER_MAGIC_2, daemon_version)` greeting and returns
@@ -212,6 +249,9 @@ pub fn decode_daemon_greeting(data: [u8]) -> u64 fails { WorkerProtoError } {
     }
     let daemon_ver = r.read_u64_le() catch {
         err => { fail .Wire { err: err } }
+    }
+    if protocol_major(daemon_ver) != protocol_major(PROTOCOL_VERSION) {
+        fail .UnsupportedVersion { got: daemon_ver, min: MINIMUM_PROTOCOL_VERSION }
     }
     if daemon_ver < MINIMUM_PROTOCOL_VERSION {
         fail .UnsupportedVersion { got: daemon_ver, min: MINIMUM_PROTOCOL_VERSION }

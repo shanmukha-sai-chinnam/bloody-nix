@@ -1,0 +1,104 @@
+namespace nix_store_os.uds_remote_store
+
+// Tests for `nix_store_os.uds_remote_store`.
+//
+// 1. Deterministic mock-daemon test over `std.sys.Unix.pair()` (always runs).
+// 2. Live integration test against `/nix/var/nix/daemon-socket/socket` when
+//    present (verifies real `nix-daemon` handshake, `IsValidPath`, and `QueryPathInfo`).
+
+test "handshake_fd negotiates v1.38 and parses daemon version, trust, and IsValidPath over mock Unix pair" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.Unix.Live } {
+        let (client_fd, server_fd) = std.sys.Unix.pair()?
+        defer std.sys.Fs.close_quiet(move server_fd)
+
+        // Pre-fill server replies matching WorkerProto::BasicServerConnection.
+        let sw = nix_util.serialise.writer()
+        sw.write_u64_le(nix_store.worker_protocol.WORKER_MAGIC_2)
+        sw.write_u64_le(nix_store.worker_protocol.PROTOCOL_VERSION)
+        let server_feats = Vec.new<str>()
+        sw.write_strings(server_feats.view_of())
+        sw.write_str("2.35.6")
+        sw.write_u64_le(1u64) // Trusted
+        sw.write_u64_le(nix_store.worker_protocol.STDERR_LAST)
+        // Reply to IsValidPath
+        sw.write_u64_le(nix_store.worker_protocol.STDERR_LAST)
+        sw.write_u64_le(1u64)
+        let sbuf = sw.into_vec()
+        nix_util_os.stream_descriptor.write_all_fd(server_fd, sbuf.view_of()) catch {
+            err => {
+                std.sys.Fs.close_quiet(move client_fd)
+                fail err
+            }
+        }
+
+        let cfg = nix_store.store_dir_config.default_config()
+        let conn = handshake_fd(move client_fd, cfg)?
+        defer conn.close_quiet()
+
+        assert conn.proto_version == nix_store.worker_protocol.PROTOCOL_VERSION
+        assert conn.daemon_nix_version == "2.35.6"
+        assert conn.trusted == .Some(true)
+
+        let sp = nix_store.store_path.parse("00000000000000000000000000000000-hello")?
+        assert conn.is_valid_path(sp)?
+    }
+}
+
+test "connect_daemon performs live handshake and IsValidPath/QueryPathInfo against nix-daemon when socket exists" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Unix.Live } {
+        let sock = daemon_socket_path()
+        let present = try {
+            nix_util.file_system.path_exists(sock)?
+        } catch {
+            nix_util.file_system.FsError.EmptyPath => false
+            nix_util.file_system.FsError.NotAbsolute { .. } => false
+            nix_util.file_system.FsError.SymlinkResolutionTooDeep { .. } => false
+            nix_util.file_system.FsError.UnsupportedFileType { .. } => false
+            nix_util.file_system.FsError.Io { .. } => false
+            nix_util.file_system.FsError.InvalidUtf8 => false
+            nix_util.file_system.FsError.Fd { .. } => false
+        }
+        if !present {
+            return ()
+        }
+        let cfg = nix_store.store_dir_config.default_config()
+        let conn = connect_daemon(sock, cfg)?
+        defer conn.close_quiet()
+
+        assert nix_store.worker_protocol.protocol_major(conn.proto_version) == 1u64
+        assert nix_store.worker_protocol.protocol_minor(conn.proto_version) >= 35u64
+        assert !conn.daemon_nix_version.is_empty()
+
+        let missing = nix_store.store_path.parse("00000000000000000000000000000000-bloody-missing")?
+        assert !conn.is_valid_path(missing)?
+        assert conn.query_path_info(missing)?.is_none()
+
+        // Query a real store entry if /nix/store is readable.
+        let entries = try {
+            std.sys.Fs.list(cfg.store_dir)?
+        } catch {
+            std.sys.IoError { .. } => Vec.new<std.sys.DirEntry>()
+        }
+        for i in 0..entries.len() {
+            let name = entries[i].name
+            if name.len() > 33u64 && !name.ends_with(".lock") && !name.ends_with(".drv") {
+                let maybe_sp: Option<nix_store.store_path.StorePath> = try {
+                    .Some(nix_store.store_path.parse(name)?)
+                } catch {
+                    nix_store.store_path.StorePathError.BadName { .. } => .None
+                    nix_store.store_path.StorePathError.BadPath { .. } => .None
+                    nix_store.store_path.StorePathError.NotDerivation { .. } => .None
+                }
+                if maybe_sp is .Some(real_sp) {
+                    assert conn.is_valid_path(real_sp)?
+                    let info = conn.query_path_info(real_sp)?
+                    assert info.is_some()
+                    if info is .Some(pi) {
+                        assert pi.nar_size > 0u64
+                    }
+                    return ()
+                }
+            }
+        }
+    }
+}

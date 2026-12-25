@@ -6,8 +6,8 @@ test "WorkerProto magic constants, version packing, and Op codes match upstream"
     assert WORKER_MAGIC_1 == 0x6e697863u64
     assert WORKER_MAGIC_2 == 0x6478696fu64
     assert protocol_major(PROTOCOL_VERSION) == 1u64
-    assert protocol_minor(PROTOCOL_VERSION) == 39u64
-    assert protocol_version(1u64, 39u64) == PROTOCOL_VERSION
+    assert protocol_minor(PROTOCOL_VERSION) == 38u64
+    assert protocol_version(1u64, 38u64) == PROTOCOL_VERSION
 
     assert op_from_wire(1u64)? == .IsValidPath
     assert op_from_wire(26u64)? == .QueryPathInfo
@@ -62,6 +62,23 @@ test "WorkerProto decodes daemon greeting, negotiates version, and rejects bad m
     }
     assert bad_magic
 
+    // Major version mismatch rejected.
+    let maj_w = nix_util.serialise.writer()
+    maj_w.write_u64_le(WORKER_MAGIC_2)
+    maj_w.write_u64_le(protocol_version(2u64, 0u64))
+    let maj = maj_w.into_vec()
+    let bad_major = try {
+        let _ = decode_daemon_greeting(maj.view_of())?
+        false
+    } catch {
+        WorkerProtoError.UnsupportedVersion { .. } => true
+        WorkerProtoError.BadMagic { .. } => false
+        WorkerProtoError.UnknownOp { .. } => false
+        WorkerProtoError.Wire { .. } => false
+        WorkerProtoError.RemoteError { .. } => false
+    }
+    assert bad_major
+
     // Version below MINIMUM_PROTOCOL_VERSION rejected.
     let old_w = nix_util.serialise.writer()
     old_w.write_u64_le(WORKER_MAGIC_2)
@@ -80,9 +97,31 @@ test "WorkerProto decodes daemon greeting, negotiates version, and rejects bad m
     assert too_old
 }
 
-test "WorkerProto encodes client magic, handshake reply, IsValidPath, and QueryPathInfo frames" {
+test "WorkerProto encodes client greeting, features, post-handshake, IsValidPath, and QueryPathInfo frames" {
     let cm = encode_client_magic()
     assert cm.len() == 8u64
+
+    let cg = encode_client_greeting(PROTOCOL_VERSION)
+    let cgr = nix_util.serialise.reader_from_slice(cg.view_of())
+    assert cgr.read_u64_le()? == WORKER_MAGIC_1
+    assert cgr.read_u64_le()? == PROTOCOL_VERSION
+    assert cgr.remaining() == 0u64
+
+    let empty = Vec.new<str>()
+    let feats = encode_client_features(empty.view_of())
+    let fr = nix_util.serialise.reader_from_slice(feats.view_of())
+    assert fr.read_strings()?.len() == 0u64
+    assert fr.remaining() == 0u64
+
+    let post = encode_post_handshake(PROTOCOL_VERSION)
+    let pr = nix_util.serialise.reader_from_slice(post.view_of())
+    assert pr.read_u64_le()? == 0u64
+    assert pr.read_u64_le()? == 0u64
+    assert pr.remaining() == 0u64
+
+    assert decode_trusted_flag(0u64)?.is_none()
+    assert decode_trusted_flag(1u64)? == .Some(true)
+    assert decode_trusted_flag(2u64)? == .Some(false)
 
     let empty = Vec.new<str>()
     let reply = encode_client_handshake_reply(PROTOCOL_VERSION, empty.view_of())

@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 echo "==> bloody-nix crate & test coverage"
-for d in crates/nix-util crates/nix-util-os crates/nix-store crates/nix-expr; do
+for d in crates/nix-util crates/nix-util-os crates/nix-store crates/nix-store-os crates/nix-expr; do
   mods="$(find "$d" -maxdepth 1 -type f -name '*.blood' ! -name '*_tests.blood' ! -name 'lib.blood' ! -name 'package.blood' | wc -l | tr -d ' ')"
   tests="$(grep -rn '^test "' "$d"/*_tests.blood 2>/dev/null | wc -l | tr -d ' ')"
   printf "  %-20s %3s modules   %3s tests\n" "$d" "$mods" "$tests"
@@ -33,7 +33,7 @@ fi
 
 echo "==> modules without dedicated *_tests.blood (excluding misc_unit_tests coverage)"
 missing=0
-for d in crates/nix-util crates/nix-util-os crates/nix-store crates/nix-expr; do
+for d in crates/nix-util crates/nix-util-os crates/nix-store crates/nix-store-os crates/nix-expr; do
   for f in "$d"/*.blood; do
     case "$f" in *_tests.blood|*/lib.blood|*/package.blood) continue ;; esac
     if [[ ! -f "${f%.blood}_tests.blood" ]]; then

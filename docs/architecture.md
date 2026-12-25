@@ -93,6 +93,10 @@ bloody-nix/
     │   ├── worker_protocol.blood
     │   ├── fuzz_tests.blood
     │   └── *_tests.blood
+    ├── nix-store-os/
+    │   ├── package.blood
+    │   ├── uds_remote_store.blood
+    │   └── *_tests.blood
     ├── nix-util-os/
     │   ├── package.blood
     │   ├── file_system_at.blood
@@ -275,6 +279,7 @@ bloody-nix/
 | `memory_source_accessor_json` | `nlohmann::adl_serializer` specializations | Explicit `nar_node_*`, `nar_listing_*`, `shallow_nar_listing_*` JSON codecs reusing `json_utils` + `filename.parse`; collapses `narOffset: 0` to `None` |
 | `nix_util_os.file_system_at` | `openat2`, `fchmodat2`, `memfd_create` | Isolated in `nix_util_os` (`ffi: Ffi { symbols: [] }`) using linear `std.os.DirFd`; iterative `open_dir_at_nofollow` walk + `AT_SYMLINK_NOFOLLOW` `fstatat` check |
 | `nix_util_os.stream_descriptor` | Boost.Asio `awaitable<void>` / cancellation | Isolated in `nix_util_os` using linear `AutoCloseStreamFd` wrapping `std.os.Fd`; synchronous `4096`-byte `drain_fd`, `read_exact_fd`, `write_all_fd`, `EINTR` retry, `max_bytes` guard |
+| `nix_store_os.uds_remote_store` | `STDERR_READ` / `STDERR_WRITE` build-hook callbacks, `AddIndirectRoot` | Isolated in `nix_store_os` using `std.sys.Unix.connect` + linear `DaemonConn`; live `worker_protocol` v1.38 handshake, `STDERR_*` loop, `IsValidPath`, `QueryPathInfo` verified vs `nix-daemon 2.35.6` |
 | `nix_store.store_path` | `StorePath::random` | Zero-FFI `nix_store` crate; exact `check_name`/`parse`/`from_hash`/`is_derivation` rules |
 | `nix_store.content_address` | `Xp::GitHashing` gate | Zero-FFI `ContentAddressMethod`, `ContentAddress`, `StoreReferences`, `ContentAddressWithReferences` |
 | `nix_store.store_dir_config` | `computeStorePath` FS overload | Zero-FFI store path hashing (`make_store_path`, `make_output_path`, `make_fixed_output_path_from_ca`); matches `nix 2.35.6` `builtins.toFile` |
