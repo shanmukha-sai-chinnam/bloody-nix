@@ -32,9 +32,9 @@ pub enum PoolError {
 }
 
 /// Checked-out resource handle (ports `nix::Pool<R>::Handle`).
-/// Intentionally NOT `Copy` so a checked-out handle cannot be silently copied
-/// and double-released into `idle` when `R` is `Copy`.
-pub struct PoolHandle<R> {
+/// Declared `linear` so every checked-out handle must be consumed exactly once
+/// via `Pool.release`, preventing leaks and double-releases at compile time.
+pub linear struct PoolHandle<R> {
     value: Option<R>
     bad: bool
 }
@@ -60,12 +60,15 @@ pub fn PoolHandle.get<R: std.Clone>(h: PoolHandle<R>) -> Option<R> {
 
 /// Mutates the held resource in place if still active.
 pub fn PoolHandle.update<R>(mut h: PoolHandle<R>, f: |mut R| -> ()) {
-    match move h.value {
+    let PoolHandle { value, bad } = move h
+    match move value {
         .Some(v) => {
             f(mut v)
-            h.value = .Some(move v)
+            h = PoolHandle { value: .Some(move v), bad: bad }
         }
-        .None => { h.value = .None }
+        .None => {
+            h = PoolHandle { value: .None, bad: bad }
+        }
     }
 }
 
@@ -175,8 +178,9 @@ pub fn Pool.get_default<R>(mut p: Pool<R>, factory: || -> R) -> PoolHandle<R> fa
 /// Returns a checked-out handle to `p`, discarding it if `mark_bad` was called
 /// (ports `Pool::Handle::~Handle`).
 pub fn Pool.release<R>(mut p: Pool<R>, move h: PoolHandle<R>) {
-    if h.value is .Some(v) {
-        if !h.bad {
+    let PoolHandle { value, bad } = move h
+    if value is .Some(v) {
+        if !bad {
             p.idle.push(move v)
         }
         if p.in_use > 0 {

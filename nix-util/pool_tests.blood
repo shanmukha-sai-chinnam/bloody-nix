@@ -184,20 +184,14 @@ test "Pool mark_bad discards resource, clear returns idle in order, and exhausti
     }
 
     // Pool is at capacity (2/2) with no idle resources.
-    let exhausted = false
-    let _ = pool.get_default(|| TestResource { dummy_value: 1, good: true, num: 99 }) catch {
-        PoolError.Exhausted => {
-            exhausted = true
-            PoolHandle<TestResource> { value: Option.None, bad: true }
-        }
-        PoolError.CapacityOverflow => {
-            assert false
-            PoolHandle<TestResource> { value: Option.None, bad: true }
-        }
-        PoolError.CapacityUnderflow => {
-            assert false
-            PoolHandle<TestResource> { value: Option.None, bad: true }
-        }
+    let exhausted = try {
+        let h_extra = pool.get_default(|| TestResource { dummy_value: 1, good: true, num: 99 })?
+        pool.release(move h_extra)
+        false
+    } catch {
+        PoolError.Exhausted => true
+        PoolError.CapacityOverflow => false
+        PoolError.CapacityUnderflow => false
     }
     assert exhausted
 
