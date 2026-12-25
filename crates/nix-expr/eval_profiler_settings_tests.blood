@@ -1,0 +1,18 @@
+namespace nix_expr.eval_profiler_settings
+
+// Tests for `nix_expr.eval_profiler_settings`.
+
+test "EvalProfilerMode parses, formats, and rejects unknown modes" {
+    assert parse("eval-profiler", "disabled")? == .Disabled
+    assert parse("eval-profiler", "flamegraph")? == .Flamegraph
+    assert EvalProfilerMode.Disabled.to_str() == "disabled"
+    assert EvalProfilerMode.Flamegraph.to_str() == "flamegraph"
+
+    let bad = try {
+        let _ = parse("eval-profiler", "cpu")?
+        false
+    } catch {
+        ProfilerModeError { option_name, value } => option_name == "eval-profiler" && value == "cpu"
+    }
+    assert bad
+}

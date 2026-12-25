@@ -1,0 +1,30 @@
+namespace nix_expr.eval_settings
+
+// Tests for `nix_expr.eval_settings`.
+
+test "is_pseudo_url and resolve_pseudo_url match upstream Nix rules" {
+    assert is_pseudo_url("channel:nixos-unstable")
+    assert is_pseudo_url("https://example.org/foo.tar.xz")
+    assert is_pseudo_url("http://example.org")
+    assert is_pseudo_url("git://example.org/repo")
+    assert is_pseudo_url("file:///tmp/x")
+    assert is_pseudo_url("s3://bucket")
+    assert is_pseudo_url("ssh://host/path")
+    assert !is_pseudo_url("ftp://example.org")
+    assert !is_pseudo_url("/nix/var/nix/profiles")
+
+    assert resolve_pseudo_url("channel:nixos-24.11") == "https://channels.nixos.org/nixos-24.11/nixexprs.tar.xz"
+    assert resolve_pseudo_url("https://example.org/a.tar") == "https://example.org/a.tar"
+}
+
+test "parse_nix_path preserves colons inside pseudo-URLs and flake refs" {
+    let entries = parse_nix_path("nixpkgs=https://example.org/nix.tar.gz:cfg=/etc/nix:f=flake:nixpkgs:ch=channel:nixos-unstable")
+    assert entries.len() == 4u64
+    assert entries[0] == "nixpkgs=https://example.org/nix.tar.gz"
+    assert entries[1] == "cfg=/etc/nix"
+    assert entries[2] == "f=flake:nixpkgs"
+    assert entries[3] == "ch=channel:nixos-unstable"
+
+    let empty = parse_nix_path("")
+    assert empty.len() == 0u64
+}

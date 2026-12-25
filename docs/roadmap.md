@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`1`) · `nix_store` (`19`) · `nix_expr` (`10`) · `bloody-nix-eval` | 110 modules (264 / 264 tests) |
+| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`1`) · `nix_store` (`19`) · `nix_expr` (`13`) · `bloody-nix-eval` | 113 modules (269 / 269 tests) |
 | Phase A | Store engine, daemon RPC, SQLite DB & GC (`nix_store`, `nix_util_os`, `nix_store_os`) | Next |
 | Phase B | Full lazy evaluator (`${...}`, closures, thunks, contexts, `builtins.*`, `--file`) | Planned |
 | Phase C | Sandboxed Linux builder (`crates/nix-builder`, namespaces, FODs, build logs) | Planned |
@@ -181,6 +181,9 @@ Remaining in 6.2 (deferred POSIX/`nix-util-os`):
 | `json-to-value.cc` + `value-to-json.cc` | `crates/nix-expr/json_value.blood` | 217 + 176 | `json_value_tests.blood` (`fromJSON`/`toJSON`, `i64` range & NUL checks, `eval_core` integration) |
 | `diagnose.cc` | `crates/nix-expr/diagnose.blood` | 55 | `diagnose_tests.blood` (`ignore`/`warn`/`fatal` parse, format, error) |
 | `function-trace.cc` | `crates/nix-expr/function_trace.blood` | 22 | `function_trace_tests.blood` (`enter`/`exit` trace formatting & ordering) |
+| `eval-profiler-settings.cc` | `crates/nix-expr/eval_profiler_settings.blood` | 48 | `eval_profiler_settings_tests.blood` (`disabled`/`flamegraph` parse, format, error) |
+| `eval-settings.cc` *(pure subset)* | `crates/nix-expr/eval_settings.blood` | 136 | `eval_settings_tests.blood` (`is_pseudo_url`, `resolve_pseudo_url`, `parse_nix_path`) |
+| `value-to-xml.cc` | `crates/nix-expr/value_to_xml.blood` | 293 | `value_to_xml_tests.blood` (byte-for-byte vs `nix 2.35.6` `builtins.toXML`, depth limit) |
 
 ### 6.6 — `libcmd` / `nix` CLI *(started)*
 - `bloody-nix-hash` (`file`, `path`, `convert`; `376 KB`, zero C FFI)
@@ -205,7 +208,7 @@ Goal: a NixOS-feature-complete OS whose control plane runs **100% in Blood** ins
 - **Exit gate:** `bloody-nix-store` verifies, exports/imports, signs, and garbage-collects real `/nix/store` paths identically to `nix 2.35.6`.
 
 ### Phase B — Full Lazy Evaluator (`crates/nix-expr` + `bloody-nix-eval`)
-- **B.1 Foundations:** `function-trace.cc` (`22`), `eval-settings.cc` (`136`), `eval-profiler-settings.cc` (`48`), `diagnose.cc` (`55`), `eval-error.cc` (`154`), `paths.cc` (`117`), `value-to-xml.cc` (`293`).
+- **B.1 Foundations:** `function-trace.cc`, `diagnose.cc`, `eval-profiler-settings.cc`, `eval-settings.cc` (pure), `value-to-xml.cc` done; remaining: `eval-error.cc` (`154`), `paths.cc` (`117`).
 - **B.2 Syntax & interpolation:** `${...}` string interpolation, indented-string dedent, path literals (`./foo`, `/abs`), `inherit`, `with`.
 - **B.3 Functions & closures:** `x: body`, `{ a, b ? default, ... } @ args: body`, curried calls, recursive `let`/`rec`.
 - **B.4 Laziness & contexts:** thunks, memoization, string contexts (store-path dependencies).

@@ -1,0 +1,31 @@
+namespace nix_expr.value_to_xml
+
+// Tests for `nix_expr.value_to_xml` (verified byte-for-byte against `nix 2.35.6` `builtins.toXML`).
+
+test "to_xml matches nix 2.35.6 builtins.toXML output byte-for-byte" {
+    let v = nix_expr.eval_core.eval_str("{ b = [ true \"x<y\" null ]; a = 1; }")?
+    let got = to_xml(v)?
+    let expected = "<?xml version='1.0' encoding='utf-8'?>\n<expr>\n  <attrs>\n    <attr name=\"a\">\n      <int value=\"1\" />\n    </attr>\n    <attr name=\"b\">\n      <list>\n        <bool value=\"true\" />\n        <string value=\"x&lt;y\" />\n        <null />\n      </list>\n    </attr>\n  </attrs>\n</expr>\n"
+    assert got == expected
+}
+
+test "to_xml handles path, float, and rejects excessive nesting" {
+    let p = nix_expr.value.Value.Path { value: "/nix/store/x" }
+    let xp = to_xml(p)?
+    assert xp == "<?xml version='1.0' encoding='utf-8'?>\n<expr>\n  <path value=\"/nix/store/x\" />\n</expr>\n"
+
+    let cur = nix_expr.value.Value.Int { value: 1i64 }
+    for _ in 0..135u64 {
+        let items = Vec.new<nix_expr.value.Value>()
+        items.push(cur)
+        cur = .List { items: items }
+    }
+    let too_deep = try {
+        let _ = to_xml(cur)?
+        false
+    } catch {
+        ValueXmlError.DepthExceeded => true
+        ValueXmlError.Xml { .. } => false
+    }
+    assert too_deep
+}

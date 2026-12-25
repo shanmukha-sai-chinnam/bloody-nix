@@ -1,0 +1,87 @@
+namespace nix_expr.eval_settings
+
+// Zero-FFI pure subset of `src/libexpr/eval-settings.cc` (`136` lines).
+// Deferred: filesystem `getDefaultNixPath` discovery & global `settings` hookup.
+
+/// Returns `true` if `s` is a Nix pseudo-URL recognized in `NIX_PATH`
+/// (ports `EvalSettings::isPseudoUrl`).
+pub fn is_pseudo_url(s: str) -> bool {
+    if s.starts_with("channel:") {
+        return true
+    }
+    let bytes = std.bytes.of_str(s)
+    let bv = bytes.view_of()
+    let i: u64 = 0u64
+    let sep_opt: Option<u64> = .None
+    while i + 3u64 <= bv.len() {
+        if bv[i] == ':' && bv[i + 1u64] == '/' && bv[i + 2u64] == '/' {
+            sep_opt = .Some(i)
+            break
+        }
+        i += 1u64
+    }
+    let .Some(pos) = sep_opt else {
+        return false
+    }
+    let scheme = s[0..pos].clone()
+    scheme == "http"
+        || scheme == "https"
+        || scheme == "file"
+        || scheme == "channel"
+        || scheme == "git"
+        || scheme == "s3"
+        || scheme == "ssh"
+}
+
+/// Expands `channel:<name>` pseudo-URLs to the NixOS channels tarball URL
+/// (ports `EvalSettings::resolvePseudoUrl`).
+pub fn resolve_pseudo_url(url: str) -> str {
+    if url.starts_with("channel:") {
+        return "https://channels.nixos.org/${url[8..url.len()]}/nixexprs.tar.xz"
+    }
+    url.clone()
+}
+
+/// Splits colon-separated `NIX_PATH`, preserving colons inside pseudo-URLs and `flake:` entries
+/// (ports `EvalSettings::parseNixPath`).
+pub fn parse_nix_path(s: str) -> Vec<str> {
+    let res = Vec.new<str>()
+    let bytes = std.bytes.of_str(s)
+    let bv = bytes.view_of()
+    let n = bv.len()
+    let p: u64 = 0u64
+
+    while p < n {
+        let start = p
+        let start2 = p
+
+        while p < n && bv[p] != ':' {
+            if bv[p] == '=' {
+                start2 = p + 1u64
+            }
+            p += 1u64
+        }
+
+        if p >= n {
+            if p > start {
+                res.push(s[start..p].clone())
+            }
+            break
+        }
+
+        // At ':' — check if the value portion starts with a pseudo-URL or `flake:`.
+        let tail = s[start2..n].clone()
+        if is_pseudo_url(tail) || tail.starts_with("flake:") {
+            p += 1u64
+            while p < n && bv[p] != ':' {
+                p += 1u64
+            }
+        }
+        res.push(s[start..p].clone())
+        if p >= n {
+            break
+        }
+        p += 1u64
+    }
+    res
+}

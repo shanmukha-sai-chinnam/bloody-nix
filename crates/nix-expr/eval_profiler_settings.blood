@@ -1,0 +1,38 @@
+namespace nix_expr.eval_profiler_settings
+
+// Zero-FFI port of `src/libexpr/eval-profiler-settings.cc` (`48` lines) and
+// `src/libexpr/include/nix/expr/eval-profiler-settings.hh`.
+
+/// Evaluation profiler mode (ports `nix::EvalProfilerMode`).
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum EvalProfilerMode {
+    Disabled
+    Flamegraph
+}
+
+/// Error raised when parsing an invalid `EvalProfilerMode` setting string.
+@derive(Eq, Show)
+pub struct ProfilerModeError {
+    pub option_name: str
+    pub value: str
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn ProfilerModeError.message(err: ProfilerModeError) -> str {
+    "option '${err.option_name}' has invalid value '${err.value}'"
+}
+
+/// Parses `"disabled"` or `"flamegraph"` (ports `BaseSetting<EvalProfilerMode>::parse`).
+pub fn parse(option_name: str, raw: str) -> EvalProfilerMode fails { ProfilerModeError } {
+    if raw == "disabled" { return .Disabled }
+    if raw == "flamegraph" { return .Flamegraph }
+    fail ProfilerModeError { option_name: option_name.clone(), value: raw.clone() }
+}
+
+/// Formats `mode` to its canonical string name.
+pub fn EvalProfilerMode.to_str(mode: EvalProfilerMode) -> str {
+    match mode {
+        .Disabled => "disabled"
+        .Flamegraph => "flamegraph"
+    }
+}
