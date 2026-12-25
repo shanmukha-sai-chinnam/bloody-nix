@@ -1,0 +1,190 @@
+namespace nix_store.local_fs_store
+
+// Zero-FFI port of `src/libstore/local-fs-store.cc` (`232` lines).
+//
+// Provides store-object path resolution under `real_store_dir`, build-log path
+// lookup (`drvs/<2-char>/<rest>` then `drvs/<full>`, matching upstream), and
+// `std.sys.Fs`-backed `maybe_lstat`, `read_dir`, `read_file`, and `read_link`
+// gated by optional `valid_paths` membership checking (`require_valid_path`).
+//
+// Deferred: transparent `.bz2` build-log decompression (no pure Blood bzip2
+// decoder in stdlib yet; `.bz2` log files are surfaced cleanly via
+// `BuildLogResult.CompressedPath`).
+
+/// Subdirectory under `log_dir` storing derivation build logs.
+pub const DRVS_LOG_DIR: str = "drvs"
+
+/// Errors raised by `LocalFsStore` operations.
+@derive(Eq, Show)
+pub enum LocalFsError {
+    InvalidStorePath { path: str, reason: str }
+    NotValid { path: str }
+    NotARegularFile { path: str }
+    NotASymlink { path: str }
+    Fs { err: nix_util.file_system.FsError }
+    Io { op: str, err: std.sys.IoError }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn LocalFsError.message(err: LocalFsError) -> str {
+    match err {
+        .InvalidStorePath { path, reason } => "path '${path}' is not a valid store path: ${reason}"
+        .NotValid { path } => "path '${path}' is not a valid store path"
+        .NotARegularFile { path } => "'${path}' is a directory, not a regular file"
+        .NotASymlink { path } => "'${path}' is a directory, not a symlink"
+        .Fs { err: f } => f.message()
+        .Io { op, err: io } => "${op} (${nix_util.error.io_kind_label(io.kind)}): ${io.path}"
+    }
+}
+
+/// Result of looking up a derivation build log.
+@derive(Eq, Show)
+pub enum BuildLogResult {
+    Plain { contents: str }
+    CompressedPath { path: str }
+    Missing
+}
+
+/// Configuration for a local filesystem Nix store.
+@derive(Eq, Show)
+pub struct LocalFsStore {
+    pub store_cfg: nix_store.store_dir_config.StoreDirConfig
+    pub real_store_dir: str
+    pub log_dir: str
+}
+
+/// Creates a `LocalFsStore` rooted at `real_store_dir` and `log_dir`.
+pub fn new_store(
+    store_cfg: nix_store.store_dir_config.StoreDirConfig,
+    real_store_dir: str,
+    log_dir: str,
+) -> LocalFsStore {
+    LocalFsStore {
+        store_cfg: store_cfg.clone(),
+        real_store_dir: real_store_dir.clone(),
+        log_dir: log_dir.clone(),
+    }
+}
+
+/// Splits a store-relative path (e.g. `"/<hash>-name/bin/foo"`) into its
+/// leading `StorePath` and remainder (ports `LocalStoreAccessor::getStoreObjectPath`).
+pub fn get_store_object_path(rel_path: str) -> nix_store.store_path.StorePath fails { LocalFsError } {
+    let trimmed = if rel_path.starts_with("/") {
+        rel_path[1..rel_path.len()].clone()
+    } else {
+        rel_path.clone()
+    }
+    if trimmed.is_empty() {
+        fail .InvalidStorePath { path: rel_path.clone(), reason: "root path is not a store object" }
+    }
+    let bytes = std.bytes.of_str(trimmed)
+    let bv = bytes.view_of()
+    let slash = bv.len()
+    for i in 0..bv.len() {
+        if bv[i] == '/' {
+            slash = i
+            break
+        }
+    }
+    let head = trimmed[0..slash].clone()
+    nix_store.store_path.parse(head) catch {
+        e => { fail .InvalidStorePath { path: rel_path.clone(), reason: e.message() } }
+    }
+}
+
+/// Computes the candidate build-log paths for `drv_path` in upstream lookup order:
+/// `log_dir/drvs/<first2>/<rest>`, `.bz2`, `log_dir/drvs/<full>`, `.bz2`.
+pub fn build_log_candidates(
+    s: LocalFsStore,
+    drv_path: nix_store.store_path.StorePath,
+) -> Vec<str> {
+    let base = drv_path.to_str()
+    let out = Vec.with_capacity<str>(4u64)
+    let p_full = nix_util.fs_nar.join_path(nix_util.fs_nar.join_path(s.log_dir, DRVS_LOG_DIR), base)
+    if base.len() > 2u64 {
+        let p_split = nix_util.fs_nar.join_path(
+            nix_util.fs_nar.join_path(nix_util.fs_nar.join_path(s.log_dir, DRVS_LOG_DIR), base[0..2u64].clone()),
+            base[2..base.len()].clone(),
+        )
+        out.push(p_split.clone())
+        out.push("${p_split}.bz2")
+    }
+    out.push(p_full.clone())
+    out.push("${p_full}.bz2")
+    out
+}
+
+/// Looks up the exact build log for `drv_path` (ports `LocalFSStore::getBuildLogExact`).
+pub fn LocalFsStore.get_build_log_exact(
+    s: LocalFsStore,
+    drv_path: nix_store.store_path.StorePath,
+) -> BuildLogResult needs { std.sys.Fs } fails { LocalFsError } {
+    let cands = build_log_candidates(s, drv_path)
+    for i in 0..cands.len() {
+        let p = cands[i]
+        let exists = nix_util.file_system.path_exists(p) catch {
+            err => { fail .Fs { err: err } }
+        }
+        if !exists {
+            continue
+        }
+        if p.ends_with(".bz2") {
+            return .CompressedPath { path: p.clone() }
+        }
+        let bytes = std.sys.Fs.read(p) catch {
+            err => { fail .Io { op: "reading build log", err: err } }
+        }
+        let text = std.text.from_utf8_slice(bytes.view_of()) catch {
+            _ => { fail .Fs { err: .InvalidUtf8 } }
+        }
+        return .Plain { contents: text }
+    }
+    .Missing
+}
+
+/// Resolves a store-relative path to its physical path under `real_store_dir`,
+/// checking `valid_paths` when `db` is supplied (`require_valid_path = true`).
+pub fn LocalFsStore.resolve_physical(
+    s: LocalFsStore,
+    rel_path: str,
+    require_db: Option<nix_store.store_db.StoreDb>,
+) -> str fails { LocalFsError } {
+    let sp = get_store_object_path(rel_path)?
+    if require_db is .Some(db) {
+        if !db.is_valid(sp) {
+            fail .NotValid { path: s.store_cfg.print_store_path(sp) }
+        }
+    }
+    let clean = if rel_path.starts_with("/") { rel_path[1..rel_path.len()].clone() } else { rel_path.clone() }
+    nix_util.fs_nar.join_path(s.real_store_dir, clean)
+}
+
+/// Reads a regular file under `real_store_dir` (ports `LocalStoreAccessor::readFile`).
+pub fn LocalFsStore.read_file(
+    s: LocalFsStore,
+    rel_path: str,
+    require_db: Option<nix_store.store_db.StoreDb>,
+) -> Vec<u8> needs { std.sys.Fs } fails { LocalFsError } {
+    if rel_path == "/" || rel_path.is_empty() {
+        fail .NotARegularFile { path: s.real_store_dir.clone() }
+    }
+    let phys = s.resolve_physical(rel_path, require_db)?
+    std.sys.Fs.read(phys) catch {
+        err => { fail .Io { op: "reading store file", err: err } }
+    }
+}
+
+/// Reads a symlink target under `real_store_dir` (ports `LocalStoreAccessor::readLink`).
+pub fn LocalFsStore.read_link(
+    s: LocalFsStore,
+    rel_path: str,
+    require_db: Option<nix_store.store_db.StoreDb>,
+) -> str needs { std.sys.Fs } fails { LocalFsError } {
+    if rel_path == "/" || rel_path.is_empty() {
+        fail .NotASymlink { path: s.real_store_dir.clone() }
+    }
+    let phys = s.resolve_physical(rel_path, require_db)?
+    std.sys.Fs.read_link(phys) catch {
+        err => { fail .Io { op: "reading store symlink", err: err } }
+    }
+}

@@ -1,0 +1,92 @@
+namespace nix_store.local_fs_store
+
+// Tests for `nix_store.local_fs_store`.
+
+test "get_store_object_path and build_log_candidates match upstream layout" {
+    let sp = get_store_object_path("/00000000000000000000000000000000-hello/bin/hello")?
+    assert sp.to_str() == "00000000000000000000000000000000-hello"
+
+    let bad_root = try {
+        let _ = get_store_object_path("/")?
+        false
+    } catch {
+        LocalFsError.InvalidStorePath { .. } => true
+        LocalFsError.NotValid { .. } => false
+        LocalFsError.NotARegularFile { .. } => false
+        LocalFsError.NotASymlink { .. } => false
+        LocalFsError.Fs { .. } => false
+        LocalFsError.Io { .. } => false
+    }
+    assert bad_root
+
+    let cfg = nix_store.store_dir_config.default_config()
+    let store = new_store(cfg, "/tmp/store", "/tmp/log")
+    let drv = nix_store.store_path.parse("ab111111111111111111111111111111-hello.drv")?
+    let cands = build_log_candidates(store, drv)
+    assert cands.len() == 4u64
+    assert cands[0] == "/tmp/log/drvs/ab/111111111111111111111111111111-hello.drv"
+    assert cands[1] == "/tmp/log/drvs/ab/111111111111111111111111111111-hello.drv.bz2"
+    assert cands[2] == "/tmp/log/drvs/ab111111111111111111111111111111-hello.drv"
+    assert cands[3] == "/tmp/log/drvs/ab111111111111111111111111111111-hello.drv.bz2"
+}
+
+test "LocalFsStore serves validated files and finds plain and .bz2 build logs" {
+    provide { std.sys.SystemFs } {
+        let root = "/tmp/bloody_nix_lfs_test_${nix_util.hash.hash_str(.SHA256, "localfs").to_str(.Base16, false)[0..12]}"
+        if nix_util.file_system.path_exists(root)? {
+            nix_util.file_system.delete_path(root)?
+        }
+        let sdir = "${root}/store"
+        let ldir = "${root}/log"
+        let sp = nix_store.store_path.parse("ab000000000000000000000000000000-hello")?
+        let drv = nix_store.store_path.parse("cd111111111111111111111111111111-hello.drv")?
+        nix_util.file_system.create_dirs("${sdir}/${sp.to_str()}/bin")?
+        nix_util.file_system.write_file_str("${sdir}/${sp.to_str()}/bin/hello", "hi!", 0o644u32, false)?
+
+        let cfg = nix_store.store_dir_config.default_config()
+        let store = new_store(cfg, sdir, ldir)
+        let db = nix_store.store_db.new_db(cfg)
+
+        // Unregistered path rejected when require_db is supplied.
+        let unreg = try {
+            let _ = store.read_file("/${sp.to_str()}/bin/hello", .Some(db.clone()))?
+            false
+        } catch {
+            LocalFsError.NotValid { .. } => true
+            LocalFsError.InvalidStorePath { .. } => false
+            LocalFsError.NotARegularFile { .. } => false
+            LocalFsError.NotASymlink { .. } => false
+            LocalFsError.Fs { .. } => false
+            LocalFsError.Io { .. } => false
+        }
+        assert unreg
+
+        // Register path and verify read succeeds.
+        let info = nix_store.path_info.ValidPathInfo {
+            path: sp.clone(),
+            deriver: .None,
+            nar_hash: nix_util.hash.hash_str(.SHA256, "hi!"),
+            references: Vec.new<nix_store.store_path.StorePath>(),
+            registration_time: 0u64,
+            nar_size: 3u64,
+            ultimate: false,
+            sigs: Vec.new<nix_store.path_info.NamedSignature>(),
+            ca: .None,
+        }
+        db.register_path(info)?
+        let data = store.read_file("/${sp.to_str()}/bin/hello", .Some(db))?
+        assert std.text.from_utf8_slice(data.view_of())? == "hi!"
+
+        // Build logs: missing -> plain -> split .bz2 precedence.
+        assert store.get_build_log_exact(drv)? == .Missing
+        let flat_log = "${ldir}/drvs/${drv.to_str()}"
+        nix_util.file_system.create_dirs("${ldir}/drvs/cd")?
+        nix_util.file_system.write_file_str(flat_log, "built ok", 0o644u32, false)?
+        assert store.get_build_log_exact(drv)? == .Plain { contents: "built ok" }
+        let split_bz2 = "${ldir}/drvs/cd/${drv.to_str()[2..drv.to_str().len()]}.bz2"
+        nix_util.file_system.write_file_str(split_bz2, "bz2", 0o644u32, false)?
+        assert store.get_build_log_exact(drv)? == .CompressedPath { path: split_bz2 }
+
+        nix_util.file_system.delete_path(root)?
+    }
+}
