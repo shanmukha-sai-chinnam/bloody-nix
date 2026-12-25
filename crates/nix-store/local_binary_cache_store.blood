@@ -1,0 +1,239 @@
+namespace nix_store.local_binary_cache_store
+
+// Zero-FFI port of `src/libstore/local-binary-cache-store.cc` (`162` lines)
+// via `std.sys.Fs` + `nix_util.file_system`.
+//
+// Enforces `checkBinaryCachePath` (rejects empty, absolute, `.`/`..`, and NUL
+// segments) and provides `init`, `file_exists`, `get_file`, `put_file`,
+// `query_all_narinfo_hashes`, `put_nar_info`, and `get_nar_info`.
+
+/// Errors raised by `LocalBinaryCacheStore` operations.
+@derive(Eq, Show)
+pub enum BinaryCacheError {
+    EmptyPath
+    AbsolutePath { path: str }
+    InvalidSegment { path: str }
+    ContainsNul { path: str }
+    NoSuchFile { path: str }
+    Io { op: str, err: std.sys.IoError }
+    NarInfo { err: nix_store.nar_info.NarInfoError }
+    Fs { err: nix_util.file_system.FsError }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn BinaryCacheError.message(err: BinaryCacheError) -> str {
+    match err {
+        .EmptyPath => "local binary cache path must not be empty"
+        .AbsolutePath { path } => "local binary cache path '${path}' must not be absolute"
+        .InvalidSegment { path } => "local binary cache path '${path}' must not contain '..' or '.' segments"
+        .ContainsNul { path } => "local binary cache path '${path}' must not contain NUL bytes"
+        .NoSuchFile { path } => "file '${path}' does not exist in binary cache"
+        .Io { op, err: io } => "${op} (${nix_util.error.io_kind_label(io.kind)}): ${io.path}"
+        .NarInfo { err: n } => n.message()
+        .Fs { err: f } => f.message()
+    }
+}
+
+/// Local `file://` binary cache directory store (ports `LocalBinaryCacheStore`).
+pub struct LocalBinaryCacheStore {
+    pub root_dir: str
+    pub store_cfg: nix_store.store_dir_config.StoreDirConfig
+    pub write_debug_info: bool
+}
+
+/// Creates a `LocalBinaryCacheStore` configuration pointing at `root_dir`.
+pub fn new_cache(root_dir: str, store_cfg: nix_store.store_dir_config.StoreDirConfig) -> LocalBinaryCacheStore {
+    LocalBinaryCacheStore {
+        root_dir: root_dir.clone(),
+        store_cfg: store_cfg.clone(),
+        write_debug_info: false,
+    }
+}
+
+/// Validates `rel` against path-traversal rules and joins it under `root`
+/// (ports `checkBinaryCachePath`).
+pub fn check_binary_cache_path(root: str, rel: str) -> str fails { BinaryCacheError } {
+    if rel.is_empty() {
+        fail .EmptyPath
+    }
+    let bytes = std.bytes.of_str(rel)
+    let bv = bytes.view_of()
+    if nix_util.strings.contains_byte(bv, 0u8) {
+        fail .ContainsNul { path: rel.clone() }
+    }
+    if bv[0] == '/' {
+        fail .AbsolutePath { path: rel.clone() }
+    }
+    let start: u64 = 0u64
+    for i in 0..=bv.len() {
+        if i == bv.len() || bv[i] == '/' {
+            let seg = rel[start..i].clone()
+            if seg == "." || seg == ".." {
+                fail .InvalidSegment { path: rel.clone() }
+            }
+            start = i + 1u64
+        }
+    }
+    nix_util.fs_nar.join_path(root, rel)
+}
+
+/// Initializes `nar/`, `realisations/`, `log/`, and optional `debuginfo/` directories
+/// (ports `LocalBinaryCacheStore::init`).
+pub fn LocalBinaryCacheStore.init(c: LocalBinaryCacheStore) needs { std.sys.Fs } fails { BinaryCacheError } {
+    let subdirs: [str; 3] = ["nar", "realisations", "log"]
+    for i in 0..subdirs.len() {
+        nix_util.file_system.create_dirs(nix_util.fs_nar.join_path(c.root_dir, subdirs[i])) catch {
+            err => { fail .Fs { err: err } }
+        }
+    }
+    if c.write_debug_info {
+        nix_util.file_system.create_dirs(nix_util.fs_nar.join_path(c.root_dir, "debuginfo")) catch {
+            err => { fail .Fs { err: err } }
+        }
+    }
+}
+
+/// Returns `true` when `rel` exists inside the binary cache.
+pub fn LocalBinaryCacheStore.file_exists(
+    c: LocalBinaryCacheStore,
+    rel: str,
+) -> bool needs { std.sys.Fs } fails { BinaryCacheError } {
+    let full = check_binary_cache_path(c.root_dir, rel)?
+    nix_util.file_system.path_exists(full) catch {
+        err => { fail .Fs { err: err } }
+    }
+}
+
+/// Reads raw bytes of `rel` from the binary cache (ports `LocalBinaryCacheStore::getFile`).
+pub fn LocalBinaryCacheStore.get_file(
+    c: LocalBinaryCacheStore,
+    rel: str,
+) -> Vec<u8> needs { std.sys.Fs } fails { BinaryCacheError } {
+    let full = check_binary_cache_path(c.root_dir, rel)?
+    std.sys.Fs.read(full) catch {
+        err => {
+            if err.kind == .NotFound {
+                fail .NoSuchFile { path: rel.clone() }
+            }
+            fail .Io { op: "reading cache file", err: err }
+        }
+    }
+}
+
+priv fn parent_dir(path: str) -> str {
+    let bytes = std.bytes.of_str(path)
+    let bv = bytes.view_of()
+    let i = bv.len()
+    while i > 0u64 {
+        i -= 1u64
+        if bv[i] == '/' {
+            if i == 0u64 { return "/" }
+            return path[0..i].clone()
+        }
+    }
+    ""
+}
+
+priv fn remove_tmp_best_effort(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.remove(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// Writes `data` to `rel` inside the binary cache, creating parent directories as needed
+/// and replacing atomically via a temporary file (ports `LocalBinaryCacheStore::upsertFile`).
+pub fn LocalBinaryCacheStore.put_file(
+    c: LocalBinaryCacheStore,
+    rel: str,
+    data: [u8],
+) needs { std.sys.Fs } fails { BinaryCacheError } {
+    let full = check_binary_cache_path(c.root_dir, rel)?
+    let parent = parent_dir(full)
+    if !parent.is_empty() {
+        nix_util.file_system.create_dirs(parent) catch {
+            err => { fail .Fs { err: err } }
+        }
+    }
+    let tmp = "${full}.tmp"
+    let owned = Vec.with_capacity<u8>(data.len())
+    for k in 0..data.len() {
+        owned.push(data[k])
+    }
+    std.sys.Fs.write(tmp, owned) catch {
+        err => {
+            let _ = remove_tmp_best_effort(tmp)
+            fail .Io { op: "writing temp cache file", err: err }
+        }
+    }
+    std.sys.Fs.rename(tmp, full) catch {
+        err => {
+            let _ = remove_tmp_best_effort(tmp)
+            fail .Io { op: "renaming temp cache file", err: err }
+        }
+    }
+}
+
+/// Writes a `.narinfo` record under `<hash>.narinfo`.
+pub fn LocalBinaryCacheStore.put_nar_info(
+    c: LocalBinaryCacheStore,
+    ni: nix_store.nar_info.NarInfo,
+) needs { std.sys.Fs } fails { BinaryCacheError } {
+    let rel = "${ni.info.path.hash_part()}.narinfo"
+    let rendered = ni.to_str(c.store_cfg)
+    let bytes = std.bytes.of_str(rendered)
+    c.put_file(rel, bytes.view_of())?
+}
+
+/// Reads and parses `<hash>.narinfo` from the binary cache.
+pub fn LocalBinaryCacheStore.get_nar_info(
+    c: LocalBinaryCacheStore,
+    hash_part: str,
+) -> nix_store.nar_info.NarInfo needs { std.sys.Fs } fails { BinaryCacheError } {
+    let rel = "${hash_part}.narinfo"
+    let bytes = c.get_file(rel)?
+    let text = std.text.from_utf8_slice(bytes.view_of()) catch {
+        _ => {
+            fail .NarInfo { err: .Corrupt { whence: rel.clone(), reason: "invalid UTF-8", line: 0u64 } }
+        }
+    }
+    nix_store.nar_info.parse(c.store_cfg, text, rel) catch {
+        err => { fail .NarInfo { err: err } }
+    }
+}
+
+/// Lists all 32-char Nix32 hash prefixes found as `<hash>.narinfo` files
+/// (ports `LocalBinaryCacheStore::queryAllValidPaths`, sorted).
+pub fn LocalBinaryCacheStore.query_all_narinfo_hashes(
+    c: LocalBinaryCacheStore,
+) -> Vec<str> needs { std.sys.Fs } fails { BinaryCacheError } {
+    let entries = std.sys.Fs.list(c.root_dir) catch {
+        err => { fail .Io { op: "listing binary cache", err: err } }
+    }
+    let sorted = std.BTreeMap.new<str, bool>()
+    for i in 0..entries.len() {
+        let name = entries[i].name
+        if name.len() == 40u64 && name.ends_with(".narinfo") {
+            let h = name[0..32u64].clone()
+            let valid = try {
+                let _ = nix_store.store_path.parse("${h}-x")?
+                true
+            } catch {
+                nix_store.store_path.StorePathError.BadName { .. } => false
+                nix_store.store_path.StorePathError.BadPath { .. } => false
+                nix_store.store_path.StorePathError.NotDerivation { .. } => false
+            }
+            if valid {
+                let _ = sorted.insert(h, true)
+            }
+        }
+    }
+    let ordered = sorted.entries_cloned()
+    let out = Vec.with_capacity<str>(ordered.len())
+    for j in 0..ordered.len() {
+        out.push(ordered[j].0.clone())
+    }
+    out
+}

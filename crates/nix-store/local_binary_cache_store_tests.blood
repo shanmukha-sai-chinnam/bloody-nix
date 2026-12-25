@@ -1,0 +1,99 @@
+namespace nix_store.local_binary_cache_store
+
+// Tests for `nix_store.local_binary_cache_store`.
+
+test "check_binary_cache_path rejects empty, absolute, traversal, and NUL paths" {
+    let bad: [str; 6] = [
+        "",
+        "/etc/passwd",
+        "../secret",
+        "nar/../secret",
+        "./x",
+        "nar/./x",
+    ]
+    for i in 0..bad.len() {
+        let rejected = try {
+            let _ = check_binary_cache_path("/tmp/cache", bad[i])?
+            false
+        } catch {
+            BinaryCacheError.EmptyPath => true
+            BinaryCacheError.AbsolutePath { .. } => true
+            BinaryCacheError.InvalidSegment { .. } => true
+            BinaryCacheError.ContainsNul { .. } => true
+            BinaryCacheError.NoSuchFile { .. } => false
+            BinaryCacheError.Io { .. } => false
+            BinaryCacheError.NarInfo { .. } => false
+            BinaryCacheError.Fs { .. } => false
+        }
+        assert rejected
+    }
+
+    assert check_binary_cache_path("/tmp/cache", "nar/abc.nar")? == "/tmp/cache/nar/abc.nar"
+}
+
+test "LocalBinaryCacheStore initializes, puts/gets files & signed narinfo, and lists hashes" {
+    provide { std.sys.SystemFs } {
+    let root = "/tmp/bloody_nix_cache_test_${nix_util.hash.hash_str(.SHA256, "local-cache").to_str(.Base16, false)[0..12]}"
+    if nix_util.file_system.path_exists(root)? {
+        nix_util.file_system.delete_path(root)?
+    }
+    let store_cfg = nix_store.store_dir_config.default_config()
+    let cache = new_cache(root, store_cfg)
+    cache.init()?
+
+    assert nix_util.file_system.path_exists("${root}/nar")?
+    assert nix_util.file_system.path_exists("${root}/realisations")?
+    assert nix_util.file_system.path_exists("${root}/log")?
+
+    let payload = std.bytes.of_str("fake-nar-bytes")
+    cache.put_file("nar/test.nar", payload.view_of())?
+    assert cache.file_exists("nar/test.nar")?
+    assert cache.get_file("nar/test.nar")? == payload
+
+    let sp = nix_store.store_path.parse("00000000000000000000000000000000-hello")?
+    let info = nix_store.path_info.ValidPathInfo {
+        path: sp.clone(),
+        deriver: .None,
+        nar_hash: nix_util.hash.hash_bytes(.SHA256, payload.view_of()),
+        references: Vec.new<nix_store.store_path.StorePath>(),
+        registration_time: 0u64,
+        nar_size: payload.len(),
+        ultimate: false,
+        sigs: Vec.new<nix_store.path_info.NamedSignature>(),
+        ca: .None,
+    }
+    let ni = nix_store.nar_info.NarInfo {
+        info: info,
+        url: "nar/test.nar",
+        compression: .None,
+        file_hash: .None,
+        file_size: payload.len(),
+    }
+    cache.put_nar_info(ni)?
+    let loaded = cache.get_nar_info("00000000000000000000000000000000")?
+    assert loaded.info.path == sp
+    assert loaded.url == "nar/test.nar"
+
+    let invalid_narinfo = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.narinfo"
+    cache.put_file(invalid_narinfo, payload.view_of())?
+    let hashes = cache.query_all_narinfo_hashes()?
+    assert hashes.len() == 1u64
+    assert hashes[0] == "00000000000000000000000000000000"
+
+    let missing = try {
+        let _ = cache.get_file("nar/missing.nar")?
+        false
+    } catch {
+        BinaryCacheError.NoSuchFile { .. } => true
+        BinaryCacheError.EmptyPath => false
+        BinaryCacheError.AbsolutePath { .. } => false
+        BinaryCacheError.InvalidSegment { .. } => false
+        BinaryCacheError.ContainsNul { .. } => false
+        BinaryCacheError.Io { .. } => false
+        BinaryCacheError.NarInfo { .. } => false
+        BinaryCacheError.Fs { .. } => false
+    }
+    assert missing
+    nix_util.file_system.delete_path(root)?
+    }
+}

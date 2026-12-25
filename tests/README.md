@@ -4,10 +4,10 @@ Full multi-layer testing strategy covering unit invariants, language evals, CLI 
 
 | Layer | Location | Runner | Current Coverage |
 |---|---|---|---|
-| Unit & invariant tests | `crates/*/*_tests.blood` | `blood test --release` | 280 / 280 across all 4 library crates (incl. `misc_unit_tests`, `invariants_tests`, `i64::MIN / -1`, shadowing, `derivation`, `worker_protocol`) |
+| Unit & invariant tests | `crates/*/*_tests.blood` | `blood test --release` | 282 / 282 across all 4 library crates (incl. `misc_unit_tests`, `invariants_tests`, `i64::MIN / -1`, shadowing, `derivation`, `worker_protocol`, `local_binary_cache_store`) |
 | Golden snapshots | `tests/eval/*.{nix,out,json}`, `tests/store/*.{drv,expected-path}` | `scripts/test_suite.sh` | 13 multi-feature `.nix` programs (precedence, scoping, escapes, assoc, `rec`, `//`, `++`, `or`, `?`, `inherit`, `with`, dedent, `${...}`, lambdas/closures, `44` builtins, `derivation`, `toFile`) |
 | Negative / exact-span tests | `tests/parse/err_*.{nix,err}`, `tests/eval/err_*.{nix,err}` | `scripts/test_suite.sh` | 18 error fixtures (lex spans incl. `4:3`, `2:1`, `2:7`, `1:1`; overflow, div0, type errors, syntax errors) |
-| End-to-end CLI integration | `tests/integration/run.sh` | `scripts/test_suite.sh` | 83 checks (`bloody-nix-hash` 5 algos × 6 chunk sizes + binary + complex NAR tree + `convert` matrix + adversarial flags; `bloody-nix-eval` flag order, depth limit, adversarial args) |
+| End-to-end CLI integration | `tests/integration/run.sh` | `scripts/test_suite.sh` | 89 checks (`bloody-nix-hash` 5 algos × 6 chunk sizes + binary + complex NAR tree + `convert` matrix + adversarial flags; `bloody-nix-eval` flag order, depth limit, adversarial args, `lib/*.nix` `--file`) |
 | Differential grammar fuzzer | `scripts/diff_fuzz.py` | `scripts/test_suite.sh` | 80 seeded random valid Nix exprs verified byte-for-byte vs `nix eval` & `nix eval --json` |
 | Deterministic parser/eval fuzz | `crates/*/fuzz_tests.blood` | `scripts/test_suite.sh --fuzz` / CI | 4 VM/native fuzz tests (mutated lexer tokens, random grammar fragments, `MAX_DEPTH`, `.drv` truncations) |
 | Benchmarks & memory checks | `scripts/bench.sh` + `--guard`/`--ubsan`/`--asan` | `scripts/check.sh --sanitizers` | Release compile times, CLI throughput, peak RSS, and 3 native sanitizer lanes |
@@ -15,8 +15,8 @@ Full multi-layer testing strategy covering unit invariants, language evals, CLI 
 Run locally:
 
 ```sh
-./scripts/check.sh              # check, lint, VM + native tests, CLI smoke, 42 golden/store/lib + 83 integration + 80 diff fuzz + docs
-./scripts/check.sh --sanitizers # also run --guard, --ubsan, and --asan (all 280 tests)
+./scripts/check.sh              # check, lint, VM + native tests, CLI smoke, 52 golden/store/lib + 89 integration + 80 diff fuzz + docs
+./scripts/check.sh --sanitizers # also run --guard, --ubsan, and --asan (all 282 tests)
 ./scripts/test_suite.sh --fuzz  # also run deterministic fuzz tests on the VM engine
 python3 ./scripts/diff_fuzz.py --eval-bin <path> --count 250 --seed 42
 ./scripts/bench.sh              # build time, CLI throughput, and peak RSS
