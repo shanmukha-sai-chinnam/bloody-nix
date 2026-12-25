@@ -1,0 +1,115 @@
+namespace nix_expr.json_value
+
+// Zero-FFI port of `src/libexpr/json-to-value.cc` (`217` lines) and
+// `src/libexpr/value-to-json.cc` (`176` lines) for strict `nix_expr.value.Value`.
+//
+// Enforces Nix's JSON constraints:
+// - Rejects NUL bytes inside JSON strings and object keys.
+// - Rejects unsigned JSON numbers above `i64.MAX` (matching `json-to-value.cc:133`).
+// - Sorts object keys lexicographically on `to_json_str`.
+
+/// Errors raised while converting between JSON and `nix_expr.value.Value`.
+@derive(Eq, Show)
+pub enum JsonValueError {
+    Parse { message: str }
+    IntOutOfRange { raw: str }
+    NulByte
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn JsonValueError.message(err: JsonValueError) -> str {
+    match err {
+        .Parse { message } => "invalid JSON value: ${message}"
+        .IntOutOfRange { raw } => "unsigned json number ${raw} outside of Nix integer range"
+        .NulByte => "string must not contain a NUL byte"
+    }
+}
+
+priv fn check_no_nul(s: str) fails { JsonValueError } {
+    let bytes = std.bytes.of_str(s)
+    if nix_util.strings.contains_byte(bytes.view_of(), 0u8) {
+        fail .NulByte
+    }
+}
+
+/// Converts a `std.json.Value` to a `nix_expr.value.Value` (ports `parseJSON`).
+pub fn from_json(j: std.json.Value) -> nix_expr.value.Value fails { JsonValueError } {
+    match j {
+        .Null => .Null
+        .Bool { value } => .Bool { value: value }
+        .Number { value } => {
+            if value.text.contains(".") || value.text.contains("e") || value.text.contains("E") {
+                return .Float { raw: value.text.clone() }
+            }
+            if nix_util.util.string_to_i64(value.text) is .Some(n) {
+                return .Int { value: n }
+            }
+            fail .IntOutOfRange { raw: value.text.clone() }
+        }
+        .Str { value } => {
+            check_no_nul(value)?
+            .Str { value: value.clone() }
+        }
+        .List { items } => {
+            let out = Vec.with_capacity<nix_expr.value.Value>(items.len())
+            for i in 0..items.len() {
+                out.push(from_json(items[i])?)
+            }
+            .List { items: out }
+        }
+        .Object { keys, values } => {
+            let entries = Vec.with_capacity<(str, nix_expr.value.Value)>(keys.len())
+            for i in 0..keys.len() {
+                check_no_nul(keys[i])?
+                entries.push((keys[i].clone(), from_json(values[i])?))
+            }
+            .Attrs { entries: entries }
+        }
+    }
+}
+
+/// Parses a JSON string into a `nix_expr.value.Value` (ports `builtins.fromJSON`).
+pub fn from_json_str(text: str) -> nix_expr.value.Value fails { JsonValueError } {
+    let parsed = std.json.Value.parse(text) catch {
+        err => { fail .Parse { message: "${err}" } }
+    }
+    from_json(parsed)?
+}
+
+/// Encodes a `nix_expr.value.Value` into canonical JSON (ports `builtins.toJSON`).
+pub fn to_json(v: nix_expr.value.Value) -> std.json.Value {
+    match v {
+        .Null => .Null
+        .Bool { value } => .Bool { value: value }
+        .Int { value } => std.json.Value.from_i64(value)
+        .Float { raw } => .Number { value: std.json.Number { text: raw.clone() } }
+        .Str { value } => .Str { value: value.clone() }
+        .Path { value } => .Str { value: value.clone() }
+        .List { items } => {
+            let out = std.buf.new<std.json.Value>()
+            for i in 0..items.len() {
+                std.buf.push(mut out, to_json(items[i]))
+            }
+            .List { items: out }
+        }
+        .Attrs { entries } => {
+            let sorted = std.BTreeMap.new<str, nix_expr.value.Value>()
+            for i in 0..entries.len() {
+                let _ = sorted.insert(entries[i].0.clone(), entries[i].1.clone())
+            }
+            let pairs = sorted.entries_cloned()
+            let kb = std.buf.new<str>()
+            let vb = std.buf.new<std.json.Value>()
+            for j in 0..pairs.len() {
+                std.buf.push(mut kb, pairs[j].0.clone())
+                std.buf.push(mut vb, to_json(pairs[j].1))
+            }
+            .Object { keys: kb, values: vb }
+        }
+    }
+}
+
+/// Encodes a `nix_expr.value.Value` into a compact JSON string.
+pub fn to_json_str(v: nix_expr.value.Value) -> str {
+    std.json.Value.encode(to_json(v))
+}

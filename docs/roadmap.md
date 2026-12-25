@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | 6.1–6.5 `nix_util` (`78`) · `nix_util_os` (`1`) · `nix_store` (`13`) · `nix_expr` (`7`) | In progress (235 / 235 tests) |
+| Phase 6 | 6.1–6.5 `nix_util` (`78`) · `nix_util_os` (`1`) · `nix_store` (`13`) · `nix_expr` (`8`) | 100 modules (236 / 236 tests) |
 
 ## Easy — Pure Logic (18 / 18 files · 3,136 C++ lines)
 
@@ -165,6 +165,7 @@ Remaining in 6.2 (deferred POSIX/`nix-util-os`):
 | `parser/lexer.cc` *(core tokenizer)* | `nix-expr/lexer.blood` | — | `lexer_tests.blood` (keywords, ints/floats, strings, indented strings, `<spath>`, ops, comments) |
 | `value.cc` + `print-ambiguous.cc` *(strict)* | `nix-expr/value.blood` | — | `value_tests.blood` (`type_name`, `attr_get`, canonical `nix eval` formatting) |
 | `eval.cc` + `parser/` *(strict core)* | `nix-expr/eval_core.blood` | — | `eval_core_tests.blood` (`let`, `rec`, `if`, `assert`, ops, select/`or`/`?`; verified vs `nix eval`) |
+| `json-to-value.cc` + `value-to-json.cc` | `nix-expr/json_value.blood` | 217 + 176 | `json_value_tests.blood` (`fromJSON`/`toJSON`, `i64` range & NUL checks, `eval_core` integration) |
 
 ### 6.6 — `libcmd` / `nix` CLI
 - Incremental subcommands alongside `bloody-nix-hash`

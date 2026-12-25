@@ -34,6 +34,7 @@ bloody-nix/
 │   ├── package.blood
 │   ├── attr_path.blood
 │   ├── eval_core.blood
+│   ├── json_value.blood
 │   ├── lexer.blood
 │   ├── print_literal.blood
 │   ├── search_path.blood
@@ -256,6 +257,7 @@ bloody-nix/
 | `nix_expr.lexer` | `${...}` antiquotation, URI/path literals | Zero-FFI tokenizer with 1-based `(line, col)` spans, comments, keywords, ints/floats, strings, indented `''...''`, `<spath>`, ops |
 | `nix_expr.value` | Thunks, closures, GC | Strict `Value` enum (`Null`/`Bool`/`Int`/`Float`/`Str`/`Path`/`List`/`Attrs`), `type_name`, `attr_get`, canonical `print` |
 | `nix_expr.eval_core` | Lazy thunks, lambdas, `with`, `inherit`, primops | Recursive-descent parser + strict evaluator (short-circuit `if`/`&&`/`||`/`->`, `let`/`rec`, checked i64 arithmetic, verified vs `nix eval`) |
+| `nix_expr.json_value` | Store path copying context | `from_json`/`to_json` matching Nix `i64` range, NUL-byte rejection, and sorted keys |
 
 ## Toolchain Notes
 

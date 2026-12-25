@@ -1,0 +1,36 @@
+namespace nix_expr.json_value
+
+// Tests for `nix_expr.json_value` (`builtins.fromJSON` / `builtins.toJSON`).
+
+test "from_json_str and to_json_str round-trip Nix values and enforce range/NUL checks" {
+    let raw = "{\"z\":[1,true,null,\"hi\"],\"a\":-7,\"f\":1.5}"
+    let v = from_json_str(raw)?
+    assert v.print() == "{ a = -7; f = 1.5; z = [ 1 true null \"hi\" ]; }"
+    assert to_json_str(v) == "{\"a\":-7,\"f\":1.5,\"z\":[1,true,null,\"hi\"]}"
+
+    // Signed i64 overflow rejected per json-to-value.cc.
+    let too_big = try {
+        let _ = from_json_str("9223372036854775808")?
+        false
+    } catch {
+        JsonValueError.IntOutOfRange { .. } => true
+        JsonValueError.Parse { .. } => false
+        JsonValueError.NulByte => false
+    }
+    assert too_big
+
+    // NUL byte inside JSON string rejected.
+    let nul = try {
+        let _ = from_json_str("\"a\\u0000b\"")?
+        false
+    } catch {
+        JsonValueError.NulByte => true
+        JsonValueError.Parse { .. } => false
+        JsonValueError.IntOutOfRange { .. } => false
+    }
+    assert nul
+
+    // Round-trip directly with eval_core output!
+    let evaluated = nix_expr.eval_core.eval_str("let x = 2; in { b = [ 1 x ]; a = \"ok\"; }")?
+    assert to_json_str(evaluated) == "{\"a\":\"ok\",\"b\":[1,2]}"
+}
