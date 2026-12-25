@@ -113,11 +113,9 @@ Ground truth against `upstream/nix/src/libutil`: **`64` top-level `.cc` files** 
 | `pos-idx.hh` | `crates/nix-util/pos_idx.blood` | 65 | `pos_idx_tests.blood` (`NO_POS`, `is_valid`, `Ord`, `Eq`, `hash_u64`) |
 | `memory-source-accessor/json.cc` | `crates/nix-util/memory_source_accessor_json.blood` | 171 | `memory_source_accessor_json_tests.blood` (`NarNode`/`NarListing`/`ShallowNarListing` JSON + validation) |
 
-Remaining top-level `.cc` in 6.1 (**1 file**, Tier C `nix_util_os`):
-- `bump-memory-resource.cc` (`130` — `mmap`/`munmap`/`madvise`/`getrlimit`)
+All 64/64 top-level `libutil/*.cc` files are accounted for (zero-FFI `bump_memory_resource.blood` and `thread_pool.blood` are ported in `crates/nix-util/`).
 
-Remaining pure-logic header-only utilities in 6.1:
-- `file-system-at.hh` (`270` lines + `file-system-at.cc` test — `*at` FDs, Phase 6.2)
+Remaining header-only utility in 6.1:
 - `widecharwidth/` (`1` file, `419` lines — compact subset currently in `terminal.blood`)
 
 ### 6.2 — OS & IPC primitives (Linux-first · all 4 top-level `.cc` zero-FFI subsets done)
@@ -137,7 +135,7 @@ Remaining in 6.2 (deferred POSIX/`nix-util-os`):
 - Deferred platform backends: `darwin/` (`140`), `freebsd/` (`125`), `windows/` (`1,805`)
 - Deferred POSIX parts of `file-descriptor.cc` (`retryOnBlock`/`poll`, `fcntl`, `Pipe`/`SelfPipe`, `dupDescriptor`, `closeExtraFDs`, `pty` `EIO`) and `file-system.cc` (`chmod`/`chown`, `setWriteTime`, `O_TMPFILE`/`mkstemp`)
 
-### 6.3 — Concurrency & streaming (1 `.cc` + 1 subdir + `closure.hh` done)
+### 6.3 — Concurrency & streaming (all zero-FFI items done)
 - `closure.hh` (`184`) -> `crates/nix-util/closure.blood` + `closure_tests.blood` (synchronous iterative closure + cycle/dedup/sorted output)
 - `async/util.cc` (`34`) -> `crates/nix-util/async_util.blood` + `async_util_tests.blood` (cancellation/interruption classification)
 - `bump-memory-resource.cc` (`130`) -> `crates/nix-util/bump_memory_resource.blood` + `bump_memory_resource_tests.blood` (zero-FFI bounded arena, overflow/alignment guards)
