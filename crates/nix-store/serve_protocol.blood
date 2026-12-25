@@ -1,0 +1,346 @@
+namespace nix_store.serve_protocol
+
+// Zero-FFI port of `src/libstore/include/nix/store/serve-protocol.hh` (`236` lines),
+// `src/libstore/serve-protocol.cc` (`263` lines), and handshake/framing from
+// `src/libstore/serve-protocol-connection.cc` (`107` lines).
+//
+// Used by `ssh://` remote stores (`nix-store --serve`).
+//
+// Deferred: `BuildResult` wire serializer (legacy v2.6 JSON map compat) and
+// `ssh://` subprocess transport (isolated outside zero-FFI `nix_store`).
+
+pub const SERVE_MAGIC_1: u64 = 0x390c9debu64
+pub const SERVE_MAGIC_2: u64 = 0x5452eecbu64
+
+pub const SERVE_PROTOCOL_VERSION: u64 = (2u64 << 8u8) | 8u64
+pub const MIN_SERVE_PROTOCOL_VERSION: u64 = (2u64 << 8u8) | 5u64
+
+/// Extracts the major serve protocol version byte.
+pub fn protocol_major(wire: u64) -> u64 {
+    (wire & 0xff00u64) >> 8u8
+}
+
+/// Extracts the minor serve protocol version byte.
+pub fn protocol_minor(wire: u64) -> u64 {
+    wire & 0x00ffu64
+}
+
+/// Packs `(major, minor)` into the serve protocol wire integer.
+pub fn protocol_version(major: u64, minor: u64) -> u64 {
+    ((major & 0xffu64) << 8u8) | (minor & 0xffu64)
+}
+
+/// Errors raised while encoding or decoding serve-protocol frames.
+@derive(Eq, Show)
+pub enum ServeProtoError {
+    BadMagic { got: u64 }
+    UnsupportedVersion { got: u64, min: u64 }
+    UnknownCommand { raw: u64 }
+    Common { err: nix_store.common_protocol.CommonProtoError }
+    BadHash { raw: str, reason: str }
+    BadSignature { raw: str, reason: str }
+    TooOldForCa { version: u64 }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn ServeProtoError.message(err: ServeProtoError) -> str {
+    match err {
+        .BadMagic { got } => "'nix-store --serve' protocol mismatch (got ${got})"
+        .UnsupportedVersion { got, min } => "unsupported serve protocol version ${protocol_major(got)}.${protocol_minor(got)} (minimum ${protocol_major(min)}.${protocol_minor(min)})"
+        .UnknownCommand { raw } => "unknown serve protocol command ${raw}"
+        .Common { err: c } => c.message()
+        .BadHash { raw, reason } => "invalid hash '${raw}' in serve protocol: ${reason}"
+        .BadSignature { raw, reason } => "invalid signature '${raw}' in serve protocol: ${reason}"
+        .TooOldForCa { version } => "serve protocol ${protocol_major(version)}.${protocol_minor(version)} is too old (< 2.8) to support content-addressing derivations"
+    }
+}
+
+/// Serve protocol command codes (ports `ServeProto::Command`).
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Command {
+    QueryValidPaths
+    QueryPathInfos
+    DumpStorePath
+    ImportPaths
+    BuildPaths
+    QueryClosure
+    BuildDerivation
+    AddToStoreNar
+}
+
+/// Encodes `cmd` to its exact upstream `uint64_t` wire value.
+pub fn Command.to_wire(cmd: Command) -> u64 {
+    match cmd {
+        .QueryValidPaths => 1u64
+        .QueryPathInfos => 2u64
+        .DumpStorePath => 3u64
+        .ImportPaths => 4u64
+        .BuildPaths => 6u64
+        .QueryClosure => 7u64
+        .BuildDerivation => 8u64
+        .AddToStoreNar => 9u64
+    }
+}
+
+/// Decodes a wire `uint64_t` into a `Command`.
+pub fn command_from_wire(raw: u64) -> Command fails { ServeProtoError } {
+    if raw == 1u64 { return .QueryValidPaths }
+    if raw == 2u64 { return .QueryPathInfos }
+    if raw == 3u64 { return .DumpStorePath }
+    if raw == 4u64 { return .ImportPaths }
+    if raw == 6u64 { return .BuildPaths }
+    if raw == 7u64 { return .QueryClosure }
+    if raw == 8u64 { return .BuildDerivation }
+    if raw == 9u64 { return .AddToStoreNar }
+    fail .UnknownCommand { raw: raw }
+}
+
+/// Build options sent on `BuildPaths` and `BuildDerivation` (ports `ServeProto::BuildOptions`).
+@derive(Copy, Eq, Show)
+pub struct BuildOptions {
+    pub max_silent_time: i64
+    pub build_timeout: i64
+    pub max_log_size: u64
+    pub nr_repeats: u64
+    pub enforce_determinism: bool
+    pub keep_failed: bool
+}
+
+/// Encodes the client greeting `(SERVE_MAGIC_1, local_version)`.
+pub fn encode_client_greeting(local_version: u64) -> Vec<u8> {
+    let w = nix_util.serialise.writer_with_capacity(16u64)
+    w.write_u64_le(SERVE_MAGIC_1)
+    w.write_u64_le(local_version)
+    w.into_vec()
+}
+
+/// Parses a server greeting `(SERVE_MAGIC_2, remote_version)` and returns the
+/// negotiated version (`min(remote_version, local_version)`).
+pub fn decode_server_greeting(data: [u8], local_version: u64) -> u64 fails { ServeProtoError } {
+    let r = nix_util.serialise.reader_from_slice(data)
+    let magic = r.read_u64_le() catch {
+        err => { fail .Common { err: .Wire { err: err } } }
+    }
+    if magic != SERVE_MAGIC_2 {
+        fail .BadMagic { got: magic }
+    }
+    let remote_ver = r.read_u64_le() catch {
+        err => { fail .Common { err: .Wire { err: err } } }
+    }
+    if protocol_major(remote_ver) != 2u64 || remote_ver < MIN_SERVE_PROTOCOL_VERSION {
+        fail .UnsupportedVersion { got: remote_ver, min: MIN_SERVE_PROTOCOL_VERSION }
+    }
+    if remote_ver < local_version { remote_ver } else { local_version }
+}
+
+/// Encodes `ServeProto::BuildOptions` conditioned on `version`.
+pub fn write_build_options(
+    mut w: nix_util.serialise.WireWriter,
+    version: u64,
+    opts: BuildOptions,
+) {
+    w.write_u64_le(opts.max_silent_time.to_u64())
+    w.write_u64_le(opts.build_timeout.to_u64())
+    if protocol_minor(version) >= 2u64 {
+        w.write_u64_le(opts.max_log_size)
+    }
+    if protocol_minor(version) >= 3u64 {
+        w.write_u64_le(opts.nr_repeats)
+        w.write_u64_le(if opts.enforce_determinism { 1u64 } else { 0u64 })
+    }
+    if protocol_minor(version) >= 7u64 {
+        w.write_u64_le(if opts.keep_failed { 1u64 } else { 0u64 })
+    }
+}
+
+/// Decodes `ServeProto::BuildOptions` conditioned on `version`.
+pub fn read_build_options(
+    mut r: nix_util.serialise.WireReader,
+    version: u64,
+) -> BuildOptions fails { ServeProtoError } {
+    let max_silent_time = (r.read_u64_le() catch { err => { fail .Common { err: .Wire { err: err } } } }).to_i64()
+    let build_timeout = (r.read_u64_le() catch { err => { fail .Common { err: .Wire { err: err } } } }).to_i64()
+    let max_log_size: u64 = 0u64
+    let nr_repeats: u64 = 0u64
+    let enforce_determinism = false
+    let keep_failed = false
+    if protocol_minor(version) >= 2u64 {
+        max_log_size = r.read_u64_le() catch { err => { fail .Common { err: .Wire { err: err } } } }
+    }
+    if protocol_minor(version) >= 3u64 {
+        nr_repeats = r.read_u64_le() catch { err => { fail .Common { err: .Wire { err: err } } } }
+        enforce_determinism = (r.read_u64_le() catch { err => { fail .Common { err: .Wire { err: err } } } }) != 0u64
+    }
+    if protocol_minor(version) >= 7u64 {
+        keep_failed = (r.read_u64_le() catch { err => { fail .Common { err: .Wire { err: err } } } }) != 0u64
+    }
+    BuildOptions {
+        max_silent_time: max_silent_time,
+        build_timeout: build_timeout,
+        max_log_size: max_log_size,
+        nr_repeats: nr_repeats,
+        enforce_determinism: enforce_determinism,
+        keep_failed: keep_failed,
+    }
+}
+
+/// Encodes `UnkeyedValidPathInfo` for the serve protocol (ports `ServeProto::Serialise<UnkeyedValidPathInfo>`).
+pub fn write_path_info(
+    mut w: nix_util.serialise.WireWriter,
+    store: nix_store.store_dir_config.StoreDirConfig,
+    version: u64,
+    info: nix_store.path_info.ValidPathInfo,
+) {
+    nix_store.common_protocol.write_opt_store_path(mut w, store, info.deriver)
+    let refs = Vec.with_capacity<str>(info.references.len())
+    for i in 0..info.references.len() {
+        refs.push(store.print_store_path(info.references[i]))
+    }
+    w.write_strings(refs.view_of())
+    w.write_u64_le(info.nar_size) // downloadSize
+    w.write_u64_le(info.nar_size)
+    if protocol_minor(version) >= 4u64 {
+        w.write_str(info.nar_hash.to_str(.Nix32, true))
+        nix_store.common_protocol.write_opt_content_address(mut w, info.ca)
+        let sig_strs = Vec.with_capacity<str>(info.sigs.len())
+        for j in 0..info.sigs.len() {
+            sig_strs.push(info.sigs[j].format())
+        }
+        w.write_strings(sig_strs.view_of())
+    }
+}
+
+/// Decodes `UnkeyedValidPathInfo` for the serve protocol.
+pub fn read_path_info(
+    mut r: nix_util.serialise.WireReader,
+    store: nix_store.store_dir_config.StoreDirConfig,
+    version: u64,
+    path: nix_store.store_path.StorePath,
+) -> nix_store.path_info.ValidPathInfo fails { ServeProtoError } {
+    let deriver = nix_store.common_protocol.read_opt_store_path(mut r, store) catch {
+        err => { fail .Common { err: err } }
+    }
+    let ref_strs = r.read_strings() catch {
+        err => { fail .Common { err: .Wire { err: err } } }
+    }
+    let refs = Vec.with_capacity<nix_store.store_path.StorePath>(ref_strs.len())
+    for i in 0..ref_strs.len() {
+        let parsed = store.parse_store_path(ref_strs[i]) catch {
+            e => { fail .Common { err: .StoreDir { err: e } } }
+        }
+        refs.push(parsed)
+    }
+    let _download_size = r.read_u64_le() catch { err => { fail .Common { err: .Wire { err: err } } } }
+    let nar_size = r.read_u64_le() catch { err => { fail .Common { err: .Wire { err: err } } } }
+    let nar_hash = nix_util.hash.zero(.SHA256)
+    let ca: Option<nix_store.content_address.ContentAddress> = .None
+    let sigs = Vec.new<nix_store.path_info.NamedSignature>()
+    if protocol_minor(version) >= 4u64 {
+        let hash_str = r.read_string() catch { err => { fail .Common { err: .Wire { err: err } } } }
+        if !hash_str.is_empty() {
+            nar_hash = nix_util.hash.parse_any_prefixed(hash_str) catch {
+                e => { fail .BadHash { raw: hash_str.clone(), reason: "${e}" } }
+            }
+        }
+        ca = nix_store.common_protocol.read_opt_content_address(mut r) catch {
+            err => { fail .Common { err: err } }
+        }
+        let sig_strs = r.read_strings() catch { err => { fail .Common { err: .Wire { err: err } } } }
+        for j in 0..sig_strs.len() {
+            let s = nix_store.path_info.parse_named_signature(sig_strs[j]) catch {
+                e => { fail .BadSignature { raw: sig_strs[j].clone(), reason: e.message() } }
+            }
+            sigs.push(s)
+        }
+    }
+    nix_store.path_info.ValidPathInfo {
+        path: path.clone(),
+        deriver: deriver,
+        nar_hash: nar_hash,
+        references: refs,
+        registration_time: 0u64,
+        nar_size: nar_size,
+        ultimate: false,
+        sigs: sigs,
+        ca: ca,
+    }
+}
+
+/// Encodes `DrvOutput` (requires serve protocol >= 2.8).
+pub fn write_drv_output(
+    mut w: nix_util.serialise.WireWriter,
+    store: nix_store.store_dir_config.StoreDirConfig,
+    version: u64,
+    id: nix_store.realisation.DrvOutput,
+) fails { ServeProtoError } {
+    if version < SERVE_PROTOCOL_VERSION {
+        fail .TooOldForCa { version: version }
+    }
+    nix_store.common_protocol.write_store_path(mut w, store, id.drv_path)
+    w.write_str(id.output_name)
+}
+
+/// Decodes `DrvOutput` (requires serve protocol >= 2.8).
+pub fn read_drv_output(
+    mut r: nix_util.serialise.WireReader,
+    store: nix_store.store_dir_config.StoreDirConfig,
+    version: u64,
+) -> nix_store.realisation.DrvOutput fails { ServeProtoError } {
+    if version < SERVE_PROTOCOL_VERSION {
+        fail .TooOldForCa { version: version }
+    }
+    let drv_path = nix_store.common_protocol.read_store_path(mut r, store) catch {
+        err => { fail .Common { err: err } }
+    }
+    let output_name = r.read_string() catch {
+        err => { fail .Common { err: .Wire { err: err } } }
+    }
+    nix_store.realisation.DrvOutput {
+        drv_path: drv_path,
+        output_name: output_name,
+    }
+}
+
+/// Encodes `Realisation` (`DrvOutput` + `outPath` + `signatures`; requires >= 2.8).
+pub fn write_realisation(
+    mut w: nix_util.serialise.WireWriter,
+    store: nix_store.store_dir_config.StoreDirConfig,
+    version: u64,
+    r: nix_store.realisation.Realisation,
+) fails { ServeProtoError } {
+    write_drv_output(mut w, store, version, r.id)?
+    nix_store.common_protocol.write_store_path(mut w, store, r.out_path)
+    let sig_strs = Vec.with_capacity<str>(r.signatures.len())
+    for i in 0..r.signatures.len() {
+        sig_strs.push(r.signatures[i].format())
+    }
+    w.write_strings(sig_strs.view_of())
+}
+
+/// Decodes `Realisation` (`DrvOutput` + `outPath` + `signatures`; requires >= 2.8).
+pub fn read_realisation(
+    mut r: nix_util.serialise.WireReader,
+    store: nix_store.store_dir_config.StoreDirConfig,
+    version: u64,
+) -> nix_store.realisation.Realisation fails { ServeProtoError } {
+    let id = read_drv_output(mut r, store, version)?
+    let out_path = nix_store.common_protocol.read_store_path(mut r, store) catch {
+        err => { fail .Common { err: err } }
+    }
+    let sig_strs = r.read_strings() catch {
+        err => { fail .Common { err: .Wire { err: err } } }
+    }
+    let sigs = Vec.with_capacity<nix_store.path_info.NamedSignature>(sig_strs.len())
+    for i in 0..sig_strs.len() {
+        let s = nix_store.path_info.parse_named_signature(sig_strs[i]) catch {
+            e => { fail .BadSignature { raw: sig_strs[i].clone(), reason: e.message() } }
+        }
+        sigs.push(s)
+    }
+    nix_store.realisation.Realisation {
+        id: id,
+        out_path: out_path,
+        signatures: sigs,
+        dependent_realisations: Vec.new<(nix_store.realisation.DrvOutput, nix_store.store_path.StorePath)>(),
+    }
+}

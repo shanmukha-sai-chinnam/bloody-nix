@@ -1,0 +1,133 @@
+namespace nix_store.serve_protocol
+
+// Tests for `nix_store.serve_protocol`.
+
+test "ServeProto magic, version negotiation, and Command wire codes match upstream" {
+    assert SERVE_MAGIC_1 == 0x390c9debu64
+    assert SERVE_MAGIC_2 == 0x5452eecbu64
+    assert protocol_major(SERVE_PROTOCOL_VERSION) == 2u64
+    assert protocol_minor(SERVE_PROTOCOL_VERSION) == 8u64
+
+    assert command_from_wire(1u64)? == .QueryValidPaths
+    assert command_from_wire(2u64)? == .QueryPathInfos
+    assert command_from_wire(3u64)? == .DumpStorePath
+    assert command_from_wire(4u64)? == .ImportPaths
+    assert command_from_wire(6u64)? == .BuildPaths
+    assert command_from_wire(7u64)? == .QueryClosure
+    assert command_from_wire(8u64)? == .BuildDerivation
+    assert command_from_wire(9u64)? == .AddToStoreNar
+
+    let bad_cmd = try {
+        let _ = command_from_wire(5u64)?
+        false
+    } catch {
+        ServeProtoError.UnknownCommand { raw } => raw == 5u64
+        ServeProtoError.BadMagic { .. } => false
+        ServeProtoError.UnsupportedVersion { .. } => false
+        ServeProtoError.Common { .. } => false
+        ServeProtoError.BadHash { .. } => false
+        ServeProtoError.BadSignature { .. } => false
+        ServeProtoError.TooOldForCa { .. } => false
+    }
+    assert bad_cmd
+
+    let cg = encode_client_greeting(SERVE_PROTOCOL_VERSION)
+    let cr = nix_util.serialise.reader_from_slice(cg.view_of())
+    assert cr.read_u64_le()? == SERVE_MAGIC_1
+    assert cr.read_u64_le()? == SERVE_PROTOCOL_VERSION
+
+    let sg = nix_util.serialise.writer()
+    sg.write_u64_le(SERVE_MAGIC_2)
+    sg.write_u64_le(protocol_version(2u64, 6u64))
+    assert decode_server_greeting(sg.into_vec().view_of(), SERVE_PROTOCOL_VERSION)? == protocol_version(2u64, 6u64)
+
+    let old_g = nix_util.serialise.writer()
+    old_g.write_u64_le(SERVE_MAGIC_2)
+    old_g.write_u64_le(protocol_version(2u64, 4u64))
+    let too_old = try {
+        let _ = decode_server_greeting(old_g.into_vec().view_of(), SERVE_PROTOCOL_VERSION)?
+        false
+    } catch {
+        ServeProtoError.UnsupportedVersion { .. } => true
+        ServeProtoError.BadMagic { .. } => false
+        ServeProtoError.UnknownCommand { .. } => false
+        ServeProtoError.Common { .. } => false
+        ServeProtoError.BadHash { .. } => false
+        ServeProtoError.BadSignature { .. } => false
+        ServeProtoError.TooOldForCa { .. } => false
+    }
+    assert too_old
+}
+
+test "ServeProto round-trips BuildOptions, ValidPathInfo, and DrvOutput with v2.8 CA guard" {
+    let opts = BuildOptions {
+        max_silent_time: 100i64,
+        build_timeout: 3600i64,
+        max_log_size: 4096u64,
+        nr_repeats: 2u64,
+        enforce_determinism: true,
+        keep_failed: false,
+    }
+    let bw = nix_util.serialise.writer()
+    write_build_options(mut bw, SERVE_PROTOCOL_VERSION, opts)
+    let br = nix_util.serialise.reader_from_slice(bw.into_vec().view_of())
+    assert read_build_options(mut br, SERVE_PROTOCOL_VERSION)? == opts
+    assert br.remaining() == 0u64
+
+    let store = nix_store.store_dir_config.default_config()
+    let sp = nix_store.store_path.parse("00000000000000000000000000000000-hello")?
+    let drv = nix_store.store_path.parse("11111111111111111111111111111111-hello.drv")?
+    let info = nix_store.path_info.ValidPathInfo {
+        path: sp.clone(),
+        deriver: .Some(drv.clone()),
+        nar_hash: nix_util.hash.hash_str(.SHA256, "nar"),
+        references: Vec.new<nix_store.store_path.StorePath>(),
+        registration_time: 0u64,
+        nar_size: 123u64,
+        ultimate: false,
+        sigs: Vec.new<nix_store.path_info.NamedSignature>(),
+        ca: .None,
+    }
+    let iw = nix_util.serialise.writer()
+    write_path_info(mut iw, store, SERVE_PROTOCOL_VERSION, info)
+    let ir = nix_util.serialise.reader_from_slice(iw.into_vec().view_of())
+    let decoded = read_path_info(mut ir, store, SERVE_PROTOCOL_VERSION, sp)?
+    assert decoded.deriver == .Some(drv.clone())
+    assert decoded.nar_size == 123u64
+    assert decoded.nar_hash == info.nar_hash
+    assert ir.remaining() == 0u64
+
+    let out_id = nix_store.realisation.DrvOutput { drv_path: drv, output_name: "out" }
+    let dw = nix_util.serialise.writer()
+    write_drv_output(mut dw, store, SERVE_PROTOCOL_VERSION, out_id)?
+    let dr = nix_util.serialise.reader_from_slice(dw.into_vec().view_of())
+    assert read_drv_output(mut dr, store, SERVE_PROTOCOL_VERSION)? == out_id
+
+    let real = nix_store.realisation.Realisation {
+        id: out_id.clone(),
+        out_path: sp.clone(),
+        signatures: Vec.new<nix_store.path_info.NamedSignature>(),
+        dependent_realisations: Vec.new<(nix_store.realisation.DrvOutput, nix_store.store_path.StorePath)>(),
+    }
+    let rw = nix_util.serialise.writer()
+    write_realisation(mut rw, store, SERVE_PROTOCOL_VERSION, real)?
+    let rr = nix_util.serialise.reader_from_slice(rw.into_vec().view_of())
+    let real_dec = read_realisation(mut rr, store, SERVE_PROTOCOL_VERSION)?
+    assert real_dec == real
+    assert rr.remaining() == 0u64
+
+    let old_ca = try {
+        let ow = nix_util.serialise.writer()
+        write_drv_output(mut ow, store, protocol_version(2u64, 7u64), out_id)?
+        false
+    } catch {
+        ServeProtoError.TooOldForCa { .. } => true
+        ServeProtoError.BadMagic { .. } => false
+        ServeProtoError.UnsupportedVersion { .. } => false
+        ServeProtoError.UnknownCommand { .. } => false
+        ServeProtoError.Common { .. } => false
+        ServeProtoError.BadHash { .. } => false
+        ServeProtoError.BadSignature { .. } => false
+    }
+    assert old_ca
+}
