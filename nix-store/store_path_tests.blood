@@ -1,0 +1,93 @@
+namespace nix_store.store_path
+
+// Tests for `nix_store.store_path`.
+
+test "StorePath parses valid paths, extracts hash/name, and detects .drv" {
+    let p = parse("00000000000000000000000000000000-hello-2.12.drv")?
+    assert p.hash_part() == "00000000000000000000000000000000"
+    assert p.name() == "hello-2.12.drv"
+    assert p.is_derivation()
+    p.require_derivation()?
+
+    let non_drv = dummy()
+    assert non_drv.to_str() == "ffffffffffffffffffffffffffffffff-x"
+    assert non_drv.name() == "x"
+    assert !non_drv.is_derivation()
+
+    let not_drv = try {
+        non_drv.require_derivation()?
+        false
+    } catch {
+        StorePathError.NotDerivation { .. } => true
+        StorePathError.BadName { .. } => false
+        StorePathError.BadPath { .. } => false
+    }
+    assert not_drv
+
+    // Build from a real 20-byte compressed SHA-256 hash.
+    let raw = nix_util.hash.hash_str(.SHA256, "hello")
+    let compressed = nix_util.hash.compress_hash(raw, 20u64)
+    let from_h = from_hash(compressed, "hello")?
+    assert from_h.name() == "hello"
+    assert from_h.hash_part().len() == 32u64
+}
+
+test "StorePath rejects invalid names, bad nix32 chars, missing dash, and too-long names" {
+    let bad_names = ["", ".", "..", ".-foo", "..-foo", "a/b", "a b", "bad@char"]
+    for i in 0..bad_names.len() {
+        let failed = try {
+            check_name(bad_names[i])?
+            false
+        } catch {
+            StorePathError.BadName { .. } => true
+            StorePathError.BadPath { .. } => false
+            StorePathError.NotDerivation { .. } => false
+        }
+        assert failed
+    }
+
+    // Valid dot-prefixed names that are NOT '.' or '..' or '.-'/'..-'.
+    check_name(".hidden")?
+    check_name("..hidden")?
+    check_name("foo+bar_1.2?=baz")?
+
+    // Max length boundary: 211 ok, 212 rejected.
+    let b211 = std.bytes.Bytes.with_capacity(211u64)
+    for _ in 0..211 {
+        b211.push_byte('a')
+    }
+    let s211 = b211.into_str_lossy()
+    check_name(s211)?
+    let b212 = std.bytes.Bytes.with_capacity(212u64)
+    for _ in 0..212 {
+        b212.push_byte('a')
+    }
+    let too_long = try {
+        check_name(b212.into_str_lossy())?
+        false
+    } catch {
+        StorePathError.BadName { .. } => true
+        StorePathError.BadPath { .. } => false
+        StorePathError.NotDerivation { .. } => false
+    }
+    assert too_long
+
+    // Illegal nix32 char ('e'), missing '-', and too short.
+    let bad_paths = [
+        "0000000000000000000000000000000e-foo",
+        "00000000000000000000000000000000_foo",
+        "00000000000000000000000000000000-",
+        "short-foo",
+    ]
+    for j in 0..bad_paths.len() {
+        let failed = try {
+            let _ = parse(bad_paths[j])?
+            false
+        } catch {
+            StorePathError.BadPath { .. } => true
+            StorePathError.BadName { .. } => false
+            StorePathError.NotDerivation { .. } => false
+        }
+        assert failed
+    }
+}

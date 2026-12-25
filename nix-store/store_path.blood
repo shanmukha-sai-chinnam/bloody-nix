@@ -1,0 +1,187 @@
+namespace nix_store.store_path
+
+// Zero-FFI port of `src/libstore/path.cc` (`121` lines) and
+// `src/libstore/include/nix/store/path.hh` (`167` lines).
+//
+// Deferred: `StorePath::random` (requires `std.sys.Random`; deterministic
+// `dummy()` and hash-based `from_hash` are provided).
+
+/// Length of the Nix32 hash prefix in a store path basename (160 bits = 32 chars).
+pub const HASH_LEN: u64 = 32u64
+
+/// Maximum length of the `<name>` suffix after `<hash>-`.
+pub const MAX_NAME_LEN: u64 = 211u64
+
+/// Maximum length of a full store path basename (`<32-char-hash>-<name>`).
+pub const MAX_BASENAME_LEN: u64 = HASH_LEN + 1u64 + MAX_NAME_LEN
+
+/// File extension of serialized derivations.
+pub const DRV_EXTENSION: str = ".drv"
+
+/// Errors raised when validating or constructing a `StorePath`.
+@derive(Eq, Show)
+pub enum StorePathError {
+    BadName { name: str, reason: str }
+    BadPath { path: str, reason: str }
+    NotDerivation { path: str }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn StorePathError.message(err: StorePathError) -> str {
+    match err {
+        .BadName { name, reason } => "name '${name}' is not valid: ${reason}"
+        .BadPath { path, reason } => "path '${path}' is not a valid store path: ${reason}"
+        .NotDerivation { path } => "store path '${path}' is not a valid derivation path"
+    }
+}
+
+priv fn is_valid_name_char(c: u8) -> bool {
+    (c >= '0' && c <= '9')
+        || (c >= 'a' && c <= 'z')
+        || (c >= 'A' && c <= 'Z')
+        || c == '+'
+        || c == '-'
+        || c == '.'
+        || c == '_'
+        || c == '?'
+        || c == '='
+}
+
+priv fn is_valid_nix32_char(c: u8) -> bool {
+    if c == 'e' || c == 'o' || c == 'u' || c == 't' {
+        return false
+    }
+    (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z')
+}
+
+/// Validates a store path name component (ports `nix::checkName`).
+pub fn check_name(name: str) fails { StorePathError } {
+    if name.is_empty() {
+        fail .BadName { name: "", reason: "name must not be empty" }
+    }
+    let bytes = std.bytes.of_str(name)
+    let bv = bytes.view_of()
+    if bv.len() > MAX_NAME_LEN {
+        fail .BadName {
+            name: name.clone(),
+            reason: "must be no longer than ${MAX_NAME_LEN} characters",
+        }
+    }
+    if bv[0] == '.' {
+        if bv.len() == 1u64 {
+            fail .BadName { name: name.clone(), reason: "must not be '.'" }
+        }
+        if bv[1] == '-' {
+            fail .BadName {
+                name: name.clone(),
+                reason: "first dash-separated component must not be '.'",
+            }
+        }
+        if bv[1] == '.' {
+            if bv.len() == 2u64 {
+                fail .BadName { name: name.clone(), reason: "must not be '..'" }
+            }
+            if bv[2] == '-' {
+                fail .BadName {
+                    name: name.clone(),
+                    reason: "first dash-separated component must not be '..'",
+                }
+            }
+        }
+    }
+    for i in 0..bv.len() {
+        if !is_valid_name_char(bv[i]) {
+            let bad = name[i..(i + 1u64)].clone()
+            fail .BadName {
+                name: name.clone(),
+                reason: "contains illegal character '${bad}'",
+            }
+        }
+    }
+}
+
+priv fn check_path_name(path: str, name: str) fails { StorePathError } {
+    check_name(name) catch {
+        err => {
+            fail .BadPath { path: path.clone(), reason: err.message() }
+        }
+    }
+}
+
+/// Validated Nix store path basename (`<32-char-nix32-hash>-<name>`)
+/// (ports `nix::StorePath`).
+@derive(Eq, Ord, Hash, Show)
+pub struct StorePath {
+    pub base_name: str
+}
+
+/// Parses and validates a store path basename (ports `StorePath(std::string_view)`).
+pub fn parse(base_name: str) -> StorePath fails { StorePathError } {
+    let bytes = std.bytes.of_str(base_name)
+    let bv = bytes.view_of()
+    if bv.len() < HASH_LEN + 1u64 {
+        fail .BadPath {
+            path: base_name.clone(),
+            reason: "too short to be a valid store path basename",
+        }
+    }
+    for i in 0..HASH_LEN {
+        if !is_valid_nix32_char(bv[i]) {
+            let bad = base_name[i..(i + 1u64)].clone()
+            fail .BadPath {
+                path: base_name.clone(),
+                reason: "contains illegal base-32 character '${bad}'",
+            }
+        }
+    }
+    if bv[HASH_LEN] != '-' {
+        fail .BadPath {
+            path: base_name.clone(),
+            reason: "hash part is not followed by '-'",
+        }
+    }
+    let suffix = base_name[(HASH_LEN + 1u64)..bv.len()].clone()
+    check_path_name(base_name, suffix)?
+    StorePath { base_name: base_name.clone() }
+}
+
+/// Constructs a `StorePath` from a Nix `Hash` and name (ports `StorePath(const Hash&, name)`).
+pub fn from_hash(h: nix_util.hash.Hash, name: str) -> StorePath fails { StorePathError } {
+    let encoded = nix_util.base_nix32.encode(h.bytes.view_of())
+    let full = "${encoded}-${name}"
+    check_path_name(full, name)?
+    parse(full)?
+}
+
+/// Returns the canonical dummy store path (ports `StorePath::dummy`).
+pub fn dummy() -> StorePath {
+    StorePath { base_name: "ffffffffffffffffffffffffffffffff-x" }
+}
+
+/// Returns the full basename `<hash>-<name>` (ports `StorePath::to_string`).
+pub fn StorePath.to_str(p: StorePath) -> str {
+    p.base_name.clone()
+}
+
+/// Returns the 32-character Nix32 hash prefix (ports `StorePath::hashPart`).
+pub fn StorePath.hash_part(p: StorePath) -> str {
+    p.base_name[0..HASH_LEN].clone()
+}
+
+/// Returns the name suffix after `<hash>-` (ports `StorePath::name`).
+pub fn StorePath.name(p: StorePath) -> str {
+    p.base_name[(HASH_LEN + 1u64)..p.base_name.len()].clone()
+}
+
+/// Returns `true` when the store path ends with `.drv` (ports `StorePath::isDerivation`).
+pub fn StorePath.is_derivation(p: StorePath) -> bool {
+    p.base_name.ends_with(DRV_EXTENSION)
+}
+
+/// Fails with `StorePathError.NotDerivation` unless `p` ends with `.drv`
+/// (ports `StorePath::requireDerivation`).
+pub fn StorePath.require_derivation(p: StorePath) fails { StorePathError } {
+    if !p.is_derivation() {
+        fail .NotDerivation { path: p.base_name.clone() }
+    }
+}

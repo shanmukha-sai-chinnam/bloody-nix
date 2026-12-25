@@ -30,6 +30,10 @@ bloody-nix/
 ├── bloody-nix-hash/
 │   ├── package.blood
 │   └── main.blood
+├── nix-store/
+│   ├── package.blood
+│   ├── store_path.blood
+│   └── *_tests.blood
 ├── nix-util-os/
 │   ├── package.blood
 │   ├── file_system_at.blood
@@ -210,6 +214,7 @@ bloody-nix/
 | `async_util` | `std::exception_ptr` + Boost.Asio `error_code` | Typed `AsyncErrorKind` (`OperationAborted`, `ChannelCancelled`, `Interrupted`, `Cancelled`, `Other`) + `classify_signal_error` |
 | `memory_source_accessor_json` | `nlohmann::adl_serializer` specializations | Explicit `nar_node_*`, `nar_listing_*`, `shallow_nar_listing_*` JSON codecs reusing `json_utils` + `filename.parse`; collapses `narOffset: 0` to `None` |
 | `nix_util_os.file_system_at` | `openat2`, `fchmodat2`, `memfd_create` | Isolated in `nix_util_os` (`ffi: Ffi { symbols: [] }`) using linear `std.os.DirFd`; iterative `open_dir_at_nofollow` walk + `AT_SYMLINK_NOFOLLOW` `fstatat` check |
+| `nix_store.store_path` | `StorePath::random` | Zero-FFI `nix_store` crate; exact `check_name`/`parse`/`from_hash`/`is_derivation` rules |
 
 ## Toolchain Notes
 

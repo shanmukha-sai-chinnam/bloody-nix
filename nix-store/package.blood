@@ -1,0 +1,7 @@
+Package {
+    name: "nix_store"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "nix_util", source: .Path { path: "../nix-util" }, caps: [.Fs, .Env] }
+    ]
+}
