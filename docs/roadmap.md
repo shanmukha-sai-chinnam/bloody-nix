@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | Split into 6.1–6.6 (6.1: 14 `.cc` + 11 `.hh` · 6.2: 5 zero-FFI · 6.3: `closure`) | In progress (202 / 202 tests) |
+| Phase 6 | Split into 6.1–6.6 (6.1: 14 `.cc` + 11 `.hh` · 6.2: 5 zero-FFI · 6.3: `closure`, `async_util`) | In progress (203 / 203 tests) |
 
 ## Easy — Pure Logic (18 / 18 files · 3,136 C++ lines)
 
@@ -131,7 +131,8 @@ Remaining in 6.2 (deferred POSIX/`nix-util-os`):
 
 ### 6.3 — Concurrency & streaming (1 `.cc` + 1 subdir + `closure.hh` done)
 - `closure.hh` (`184`) -> `nix-util/closure.blood` + `closure_tests.blood` (synchronous iterative closure + cycle/dedup/sorted output)
-- `thread-pool.cc` (`167`), `async/` (`2` files, `81` lines)
+- `async/util.cc` (`34`) -> `nix-util/async_util.blood` + `async_util_tests.blood` (cancellation/interruption classification)
+- Remaining: `thread-pool.cc` (`167`), `async/stream-descriptor.cc` (`47`, Tier C)
 - Deferred OS FD and coroutine streams from `serialise.cc`
 
 ### 6.4 — `libstore`

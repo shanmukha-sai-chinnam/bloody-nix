@@ -1,0 +1,25 @@
+namespace nix_util.async_util
+
+// Tests for `nix_util.async_util`.
+
+test "is_cancellation_error and is_interruption_error match async/util.cc semantics" {
+    assert is_cancellation_error(.OperationAborted)
+    assert is_cancellation_error(.ChannelCancelled)
+    assert !is_cancellation_error(.Interrupted)
+    assert !is_cancellation_error(.Cancelled)
+    assert !is_cancellation_error(.Other)
+
+    assert is_interruption_error(.OperationAborted)
+    assert is_interruption_error(.ChannelCancelled)
+    assert is_interruption_error(.Interrupted)
+    assert is_interruption_error(.Cancelled)
+    assert !is_interruption_error(.Other)
+
+    assert classify_signal_error(nix_util.signals.SignalError.Interrupted { message: "stop" }) == .Interrupted
+    assert classify_signal_error(nix_util.signals.SignalError.Cancelled { message: "cancel" }) == .Cancelled
+    assert classify_signal_error(
+        nix_util.signals.SignalError.Io {
+            err: std.sys.IoError { kind: .BrokenPipe, path: "" },
+        },
+    ) == .Other
+}

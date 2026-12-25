@@ -1,0 +1,51 @@
+namespace nix_util.async_util
+
+// Zero-FFI port of `src/libutil/async/util.cc` (`34` lines) and
+// `src/libutil/include/nix/util/async/util.hh`.
+//
+// Adapts Boost.Asio exception classification (`operation_aborted`,
+// `channel_cancelled`, `Interrupted`, `Cancelled`) to Blood's typed
+// `AsyncOutcome` / `SignalError` model.
+
+/// Classification of cancellation and interruption signals for async tasks.
+@derive(Copy, Eq, Show)
+pub enum AsyncErrorKind {
+    OperationAborted
+    ChannelCancelled
+    Interrupted
+    Cancelled
+    Other
+}
+
+/// Returns `true` for cancellation errors (`operation_aborted`, `channel_cancelled`)
+/// (ports `nix::isCancellationException`).
+pub fn is_cancellation_error(kind: AsyncErrorKind) -> bool {
+    match kind {
+        .OperationAborted => true
+        .ChannelCancelled => true
+        .Interrupted => false
+        .Cancelled => false
+        .Other => false
+    }
+}
+
+/// Returns `true` for both interruption and cancellation errors
+/// (ports `nix::isInterruptionException`).
+pub fn is_interruption_error(kind: AsyncErrorKind) -> bool {
+    match kind {
+        .OperationAborted => true
+        .ChannelCancelled => true
+        .Interrupted => true
+        .Cancelled => true
+        .Other => false
+    }
+}
+
+/// Classifies a `nix_util.signals.SignalError` into an `AsyncErrorKind`.
+pub fn classify_signal_error(err: nix_util.signals.SignalError) -> AsyncErrorKind {
+    match err {
+        .Interrupted { .. } => .Interrupted
+        .Cancelled { .. } => .Cancelled
+        .Io { .. } => .Other
+    }
+}

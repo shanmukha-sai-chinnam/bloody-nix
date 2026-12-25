@@ -37,6 +37,7 @@ bloody-nix/
     ├── alignment.blood
     ├── ansicolor.blood
     ├── args.blood
+    ├── async_util.blood
     ├── base16.blood
     ├── base64.blood
     ├── base_nix32.blood
@@ -201,6 +202,7 @@ bloody-nix/
 | `unix_domain_socket` | `SCM_RIGHTS` FD passing, `/proc/self/fd`/fork+chdir long-path fallback | Zero-FFI `std.sys.Unix` (`create_listening_socket`, `connect`, `accept`, `pair`, `pair_nonblocking`, `peer_credentials`) with `MAX_SUN_PATH = 107` check |
 | `current_process` | `restoreProcessContext` (`restoreSignals`, `restoreMountNamespace`, `setrlimit`) | Zero-FFI `std.sys.Process` (`get_pid`, `get_self_exe`) and `get_max_cpu` reusing `nix_util.cgroup` parsers |
 | `closure` | Boost.Asio coroutines/strands (`maxConcurrent = 1024`) | Synchronous iterative BFS worklist + `std.BTreeMap<str, bool>` returning sorted reachable closure (`compute_closure<E>`, `compute_closure_map`) |
+| `async_util` | `std::exception_ptr` + Boost.Asio `error_code` | Typed `AsyncErrorKind` (`OperationAborted`, `ChannelCancelled`, `Interrupted`, `Cancelled`, `Other`) + `classify_signal_error` |
 
 ## Toolchain Notes
 
