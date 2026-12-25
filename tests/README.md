@@ -1,20 +1,23 @@
-# `bloody-nix` Language & Store Test Suite
+# `bloody-nix` Verification & Evaluation Suite
 
-Six-layer verification strategy tailored to `bloody-nix`:
+Full multi-layer testing strategy covering unit invariants, language evals, CLI integration, differential parity against `nix 2.35.6`, fuzzing, sanitizers, and performance checks:
 
-| Layer | Location | Runner |
-|---|---|---|
-| Lexer & parser unit tests | `crates/nix-expr/*_tests.blood` | `blood test --release` |
-| Golden snapshots | `tests/eval/*.{nix,out,json}`, `tests/store/*.{drv,expected-path}` | `scripts/test_suite.sh` |
-| Negative / span-error tests | `tests/parse/err_*.{nix,err}`, `tests/eval/err_*.{nix,err}` | `scripts/test_suite.sh` |
-| Differential tests vs `nix 2.35.6` | `tests/eval/*.nix` (stdout + `--json` + exit code) & `bloody-nix-hash` vs `nix hash` | `scripts/test_suite.sh` |
-| Property & fuzz tests | `crates/*/fuzz_tests.blood` + `blood test --fuzz` | `scripts/check.sh` / `scripts/test_suite.sh --fuzz` |
-| Benchmarks & memory checks | `scripts/bench.sh` + `--guard` / `--ubsan` / `--asan` | `scripts/check.sh --sanitizers` |
+| Layer | Location | Runner | Current Coverage |
+|---|---|---|---|
+| Unit & invariant tests | `crates/*/*_tests.blood` | `blood test --release` | 246 / 246 across all 4 library crates (incl. `misc_unit_tests`, `invariants_tests`, `i64::MIN / -1`, shadowing) |
+| Golden snapshots | `tests/eval/*.{nix,out,json}`, `tests/store/*.{drv,expected-path}` | `scripts/test_suite.sh` | 8 multi-feature `.nix` programs (precedence, scoping, escapes, assoc, `rec`, `//`, `++`, `or`, `?`) |
+| Negative / exact-span tests | `tests/parse/err_*.{nix,err}`, `tests/eval/err_*.{nix,err}` | `scripts/test_suite.sh` | 18 error fixtures (lex spans incl. `4:3`, `2:1`, `2:7`, `1:1`; overflow, div0, type errors, syntax errors) |
+| End-to-end CLI integration | `tests/integration/run.sh` | `scripts/test_suite.sh` | 83 checks (`bloody-nix-hash` 5 algos × 6 chunk sizes + binary + complex NAR tree + `convert` matrix + adversarial flags; `bloody-nix-eval` flag order, depth limit, adversarial args) |
+| Differential grammar fuzzer | `scripts/diff_fuzz.py` | `scripts/test_suite.sh` | 80 seeded random valid Nix exprs verified byte-for-byte vs `nix eval` & `nix eval --json` |
+| Deterministic parser/eval fuzz | `crates/*/fuzz_tests.blood` | `scripts/test_suite.sh --fuzz` / CI | 4 VM/native fuzz tests (mutated lexer tokens, random grammar fragments, `MAX_DEPTH`, `.drv` truncations) |
+| Benchmarks & memory checks | `scripts/bench.sh` + `--guard`/`--ubsan`/`--asan` | `scripts/check.sh --sanitizers` | Release compile times, CLI throughput, peak RSS, and 3 native sanitizer lanes |
 
 Run locally:
 
 ```sh
-./scripts/test_suite.sh          # golden, negative span, differential vs nix, lib/*.nix syntax check
-./scripts/test_suite.sh --fuzz   # also run deterministic fuzz tests on the VM engine
-./scripts/bench.sh               # build time, CLI throughput, and peak RSS
+./scripts/check.sh              # check, lint, VM + native tests, CLI smoke, 42 golden/store/lib + 83 integration + 80 diff fuzz + docs
+./scripts/check.sh --sanitizers # also run --guard, --ubsan, and --asan (all 246 tests)
+./scripts/test_suite.sh --fuzz  # also run deterministic fuzz tests on the VM engine
+python3 ./scripts/diff_fuzz.py --eval-bin <path> --count 250 --seed 42
+./scripts/bench.sh              # build time, CLI throughput, and peak RSS
 ```

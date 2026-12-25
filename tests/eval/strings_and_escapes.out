@@ -1,0 +1,1 @@
+{ concat = "abcdef"; empty = ""; esc_nl = "a\nb"; esc_quote = "say \"hi\""; esc_slash = "a\\b"; esc_tab = "a\tb"; quoted_key = 42; }

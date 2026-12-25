@@ -1,0 +1,61 @@
+namespace nix_store.store_dir_config
+
+// Cross-module integration test covering the `nix_store` pipeline end-to-end:
+// `store_dir_config` -> `store_path` -> `derivations` -> `path_with_outputs` ->
+// `path_info` -> `nar_info` -> `store_reference`.
+
+test "integration: full nix_store derivation -> path_info -> nar_info pipeline" {
+    let store = default_config()
+    let aterm = "Derive([(\"out\",\"/nix/store/hl92rk1zbw4h1rba0b3c3dlxl76n47na-bloody-test\",\"\",\"\")],[],[],\"x86_64-linux\",\"/bin/sh\",[\"-c\",\"echo hi > $$out\"],[(\"builder\",\"/bin/sh\"),(\"name\",\"bloody-test\"),(\"out\",\"/nix/store/hl92rk1zbw4h1rba0b3c3dlxl76n47na-bloody-test\"),(\"system\",\"x86_64-linux\")])"
+    let drv = nix_store.derivations.parse(store, aterm, "bloody-test")?
+    let drv_path = nix_store.derivations.compute_store_path(store, drv)?
+    assert drv_path.is_derivation()
+    drv_path.require_derivation()?
+    assert store.print_store_path(drv_path) == "/nix/store/4cc4b40kmlcb550hrw60ccwsq1n6fmgy-bloody-test.drv"
+
+    // Parse and format path-with-outputs referencing the computed derivation path.
+    let spec_str = "${store.print_store_path(drv_path)}!out,dev,out"
+    let pwo = nix_store.path_with_outputs.parse(store, spec_str)?
+    assert pwo.path == drv_path
+    assert pwo.to_str(store) == "${store.print_store_path(drv_path)}!dev,out"
+
+    // Verify store_reference parses local store URI with params cleanly.
+    let empty_params = Map.new<str, str>()
+    let sref = nix_store.store_reference.parse("local?root=/tmp/s", empty_params)?
+    assert sref.render(true) == "local://?root=/tmp/s"
+
+    // Sign a ValidPathInfo for the output and round-trip through NarInfo.
+    let out_path = store.parse_store_path("/nix/store/hl92rk1zbw4h1rba0b3c3dlxl76n47na-bloody-test")?
+    let nar_h = nix_util.hash.hash_str(.SHA256, "pipeline-nar-bytes")
+    let info = nix_store.path_info.ValidPathInfo {
+        path: out_path.clone(),
+        deriver: .Some(drv_path.clone()),
+        nar_hash: nar_h,
+        references: [],
+        registration_time: 0u64,
+        nar_size: 18u64,
+        ultimate: true,
+        sigs: [],
+        ca: .None,
+    }
+    let seed: [u8; 32] = [1u8; 32]
+    let sk = nix_util.crypto.secret_key_from_seed(seed)
+    let pk = sk.public_key()
+    info.sign(store, "bloody-cache-1", sk)?
+    let trusted = Map.new<str, nix_util.crypto.PublicKey>()
+    let _ = trusted.insert("bloody-cache-1", pk)
+    assert info.check_signatures(store, trusted)? == 1u64
+
+    let ni = nix_store.nar_info.NarInfo {
+        info: info,
+        url: "nar/pipeline.nar",
+        compression: .None,
+        file_hash: .None,
+        file_size: 18u64,
+    }
+    let rendered = ni.to_str(store)
+    let reparsed = nix_store.nar_info.parse(store, rendered, "pipeline.narinfo")?
+    assert reparsed.info.path == out_path
+    assert reparsed.info.deriver == .Some(drv_path)
+    assert reparsed.info.check_signatures(store, trusted)? == 1u64
+}

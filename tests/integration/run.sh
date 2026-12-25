@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$ROOT"
+
+if [[ -d "$HOME/.blood/bin" ]]; then
+  export PATH="$HOME/.blood/bin:$PATH"
+fi
+
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+EVAL_BIN="${BLOODY_NIX_EVAL:-$TMP_DIR/bloody-nix-eval}"
+HASH_BIN="${BLOODY_NIX_HASH:-$TMP_DIR/bloody-nix-hash}"
+
+if [[ ! -x "$EVAL_BIN" ]]; then
+  blood build bloody_nix_eval.main --release -o "$EVAL_BIN"
+fi
+if [[ ! -x "$HASH_BIN" ]]; then
+  blood build bloody_nix_hash.main --release -o "$HASH_BIN"
+fi
+
+HAS_NIX=0
+if command -v nix >/dev/null 2>&1; then
+  HAS_NIX=1
+fi
+
+checks=0
+ok() { checks=$((checks + 1)); }
+fail() { echo "INTEGRATION FAIL: $*" >&2; exit 1; }
+
+expect_fail() {
+  local label="$1"
+  shift
+  if "$@" >/dev/null 2>"$TMP_DIR/err"; then
+    fail "$label (expected non-zero exit)"
+  fi
+  test -s "$TMP_DIR/err" || fail "$label (expected stderr diagnostic)"
+  ok
+}
+
+echo "==> integration: bloody-nix-hash CLI"
+"$HASH_BIN" --version >/dev/null; ok
+"$HASH_BIN" --help >/dev/null; ok
+
+# Chunk-boundary fixture files (0, 1, 1024, 1025, 65536, 100000 bytes)
+mkdir -p "$TMP_DIR/files" "$TMP_DIR/tree/sub dir" "$TMP_DIR/empty_dir"
+: > "$TMP_DIR/files/sz_0"
+printf 'x' > "$TMP_DIR/files/sz_1"
+head -c 1024 /dev/zero | tr '\0' 'A' > "$TMP_DIR/files/sz_1024"
+head -c 1025 /dev/zero | tr '\0' 'B' > "$TMP_DIR/files/sz_1025"
+head -c 65536 /dev/zero | tr '\0' 'C' > "$TMP_DIR/files/sz_65536"
+head -c 100000 /dev/zero | tr '\0' 'D' > "$TMP_DIR/files/sz_100000"
+printf '\x00\x01\xfe\xffhello' > "$TMP_DIR/files/binary.bin"
+
+# Complex NAR tree: regular file, exec script, file with spaces, symlink, dangling symlink, subdir
+printf '#!/bin/sh\necho ok\n' > "$TMP_DIR/tree/run.sh"
+chmod +x "$TMP_DIR/tree/run.sh"
+printf 'space content\n' > "$TMP_DIR/tree/sub dir/hello world.txt"
+ln -s "run.sh" "$TMP_DIR/tree/link-to-exec"
+ln -s "nonexistent-target" "$TMP_DIR/tree/dangling-link"
+
+for algo in md5 sha1 sha256 sha512 blake3; do
+  # convert round-trip matrix: sri -> base16 -> nix32 -> base64 -> sri
+  sri="$("$HASH_BIN" file --type "$algo" --sri "$TMP_DIR/files/sz_1025")"
+  b16="$("$HASH_BIN" convert --from sri --to base16 "$sri")"
+  n32="$("$HASH_BIN" convert --hash-algo "$algo" --from base16 --to nix32 "$b16")"
+  b64="$("$HASH_BIN" convert --hash-algo "$algo" --from nix32 --to base64 "$n32")"
+  back="$("$HASH_BIN" convert --hash-algo "$algo" --from base64 --to sri "$b64")"
+  [[ "$back" == "$sri" ]] || fail "convert round-trip failed for $algo: $sri vs $back"
+  ok
+
+  if [[ "$HAS_NIX" -eq 1 ]]; then
+    for sz in sz_0 sz_1 sz_1024 sz_1025 sz_65536 sz_100000 binary.bin; do
+      ours="$("$HASH_BIN" file --type "$algo" --sri "$TMP_DIR/files/$sz")"
+      theirs="$(nix --extra-experimental-features blake3-hashes hash file --type "$algo" --sri "$TMP_DIR/files/$sz")"
+      [[ "$ours" == "$theirs" ]] || fail "hash file $algo $sz: ours=$ours nix=$theirs"
+      ok
+    done
+    for p in "$TMP_DIR/empty_dir" "$TMP_DIR/tree" "$TMP_DIR/tree/run.sh" "$TMP_DIR/tree/dangling-link" "$TMP_DIR/tree/link-to-exec"; do
+      ours="$("$HASH_BIN" path --type "$algo" --sri "$p")"
+      theirs="$(nix --extra-experimental-features blake3-hashes hash path --type "$algo" --sri "$p")"
+      [[ "$ours" == "$theirs" ]] || fail "hash path $algo $p: ours=$ours nix=$theirs"
+      ok
+    done
+  fi
+done
+
+# Adversarial hash CLI cases
+expect_fail "hash /dev/null rejected" "$HASH_BIN" path --type sha256 /dev/null
+expect_fail "hash missing file" "$HASH_BIN" file --type sha256 "$TMP_DIR/does-not-exist"
+expect_fail "hash unknown subcommand" "$HASH_BIN" bogus
+expect_fail "hash dangling --type" "$HASH_BIN" file --type
+expect_fail "hash dangling --to" "$HASH_BIN" convert --from sri --to
+expect_fail "hash algo mismatch" "$HASH_BIN" convert --hash-algo sha1 --from sri --to base16 "sha256-ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0="
+expect_fail "hash extra positional arg" "$HASH_BIN" file --type sha256 "$TMP_DIR/files/sz_0" "$TMP_DIR/files/sz_1"
+expect_fail "hash unknown algo" "$HASH_BIN" file --type sha999 "$TMP_DIR/files/sz_0"
+
+echo "==> integration: bloody-nix-eval CLI"
+"$EVAL_BIN" --version >/dev/null; ok
+"$EVAL_BIN" --help >/dev/null; ok
+
+# Flag order independence
+out1="$("$EVAL_BIN" --json --expr '{ a = 1; b = [ 2 3 ]; }')"
+out2="$("$EVAL_BIN" --expr '{ a = 1; b = [ 2 3 ]; }' --json)"
+[[ "$out1" == '{"a":1,"b":[2,3]}' && "$out1" == "$out2" ]] || fail "eval --json flag ordering mismatch"
+ok
+
+# Deep nesting fails cleanly with DepthExceeded (no crash)
+deep="$(python3 -c 'print("(" * 200 + "1" + ")" * 200)')"
+expect_fail "eval depth limit" "$EVAL_BIN" --expr "$deep"
+
+# Adversarial eval CLI cases
+expect_fail "eval no args" "$EVAL_BIN"
+expect_fail "eval missing --expr arg" "$EVAL_BIN" --expr
+expect_fail "eval unknown flag" "$EVAL_BIN" --nope '1'
+expect_fail "eval i64::MIN / -1 overflow" "$EVAL_BIN" --expr '(-9223372036854775807 - 1) / (-1)'
+
+echo "ok: integration suite passed ($checks checks, differential nix=$HAS_NIX)"

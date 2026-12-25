@@ -51,3 +51,6 @@ jobs:
 
       - name: Run memory-guard lane
         run: blood test --engine native --release --guard
+
+      - name: Run VM deterministic fuzz lane
+        run: blood test --engine vm -k "fuzz:"

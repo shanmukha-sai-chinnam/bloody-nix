@@ -149,4 +149,10 @@ if [[ "$RUN_FUZZ" -eq 1 ]]; then
   blood test --engine vm -k "fuzz:"
 fi
 
-echo "ok: test_suite passed ($pass_count checks, differential nix=$HAS_NIX)"
+echo "==> end-to-end CLI integration tests (tests/integration/run.sh)"
+BLOODY_NIX_EVAL="$EVAL_BIN" BLOODY_NIX_HASH="$HASH_BIN" ./tests/integration/run.sh
+
+echo "==> differential grammar fuzzing (scripts/diff_fuzz.py)"
+python3 ./scripts/diff_fuzz.py --eval-bin "$EVAL_BIN" --count 80 --seed 20261225
+
+echo "ok: test_suite passed ($pass_count golden/store/lib checks + integration + diff fuzz, differential nix=$HAS_NIX)"

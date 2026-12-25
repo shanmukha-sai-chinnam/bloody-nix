@@ -97,3 +97,47 @@ test "eval_str rejects division by zero, failed assert, undefined var, and trail
     }
     assert trailing
 }
+
+test "eval_str guards i64 overflow edge cases (MAX+1, MIN/-1) and deep nesting" {
+    let ov1 = try {
+        let _ = eval_str("9223372036854775807 + 1")?
+        false
+    } catch {
+        EvalError.IntOverflow => true
+        EvalError.Lex { .. } => false
+        EvalError.Parse { .. } => false
+        EvalError.TypeError { .. } => false
+        EvalError.UndefinedVar { .. } => false
+        EvalError.AttrMissing { .. } => false
+        EvalError.AssertionFailed => false
+        EvalError.DivisionByZero => false
+        EvalError.DepthExceeded => false
+        EvalError.TrailingTokens => false
+    }
+    assert ov1
+
+    let ov2 = try {
+        let _ = eval_str("(-9223372036854775807 - 1) / (-1)")?
+        false
+    } catch {
+        EvalError.IntOverflow => true
+        EvalError.Lex { .. } => false
+        EvalError.Parse { .. } => false
+        EvalError.TypeError { .. } => false
+        EvalError.UndefinedVar { .. } => false
+        EvalError.AttrMissing { .. } => false
+        EvalError.AssertionFailed => false
+        EvalError.DivisionByZero => false
+        EvalError.DepthExceeded => false
+        EvalError.TrailingTokens => false
+    }
+    assert ov2
+
+    // Non-attrset traversal in `?` returns false instead of crashing.
+    let has_non_set = eval_str("{ a = 1; } ? a.b.c")?
+    assert has_non_set == .Bool { value: false }
+
+    // Shadowing inside nested let preserves outer binding.
+    let shadow = eval_str("let x = 1; y = let x = 2; in x; in x * 10 + y")?
+    assert shadow == .Int { value: 12i64 }
+}

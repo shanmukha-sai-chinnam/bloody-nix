@@ -1,0 +1,64 @@
+namespace nix_util.exit
+
+// Direct unit tests for small utility modules that previously had no dedicated
+// `*_tests.blood` file: `exit`, `repair_flag`, `ansicolor`, `base16`,
+// `compute_levels`, and `merkle_files`.
+
+test "exit, repair_flag, and ansicolor constants behave as expected" {
+    let ok_exit = ok()
+    let err_exit = with_status(42i32)
+    assert ok_exit.status == 0i32
+    assert err_exit.status == 42i32
+
+    let r0 = nix_util.repair_flag.RepairFlag.NoRepair
+    let r1 = nix_util.repair_flag.RepairFlag.Repair
+    assert r0 != r1
+    assert !r0.is_repair()
+    assert r1.is_repair()
+
+    assert !nix_util.ansicolor.NORMAL.is_empty()
+    assert !nix_util.ansicolor.RED.is_empty()
+    assert !nix_util.ansicolor.GREEN.is_empty()
+    assert !nix_util.ansicolor.CYAN.is_empty()
+}
+
+test "base16 encodes, decodes, and rejects odd-length or invalid hex" {
+    let raw: [u8; 4] = [0x00u8, 0x0fu8, 0xa5u8, 0xffu8]
+    assert nix_util.base16.encoded_len(4u64) == 8u64
+    let enc = nix_util.base16.encode(raw)
+    assert enc == "000fa5ff"
+    let dec = nix_util.base16.decode(enc)?
+    assert dec.len() == 4u64
+    assert dec[0] == 0x00u8
+    assert dec[1] == 0x0fu8
+    assert dec[2] == 0xa5u8
+    assert dec[3] == 0xffu8
+
+    // Odd length must fail with OddLength.
+    let odd = try {
+        let _ = nix_util.base16.decode("abc")?
+        false
+    } catch {
+        nix_util.FormatError { kind, .. } => kind == nix_util.FormatErrorKind.OddLength
+    }
+    assert odd
+
+    // Invalid hex digit must fail with InvalidChar.
+    let bad = try {
+        let _ = nix_util.base16.decode("zz")?
+        false
+    } catch {
+        nix_util.FormatError { kind, .. } => kind == nix_util.FormatErrorKind.InvalidChar { ch: 'z' }
+    }
+    assert bad
+}
+
+test "compute_levels and merkle_files mode helpers round-trip" {
+    let levels = nix_util.compute_levels.compute_levels()
+    assert levels.len() == 0u64
+
+    let reg = nix_util.merkle_files.Mode.Regular
+    let raw_reg = nix_util.merkle_files.raw_mode(reg)
+    assert nix_util.merkle_files.decode_mode(raw_reg) == .Some(reg)
+    assert nix_util.merkle_files.mode_octal(reg) == "100644"
+}
