@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | 6.1–6.5 `nix_util` (`78`) · `nix_util_os` (`1`) · `nix_store` (`13`) · `nix_expr` (`6`) | In progress (233 / 233 tests) |
+| Phase 6 | 6.1–6.5 `nix_util` (`78`) · `nix_util_os` (`1`) · `nix_store` (`13`) · `nix_expr` (`7`) | In progress (235 / 235 tests) |
 
 ## Easy — Pure Logic (18 / 18 files · 3,136 C++ lines)
 
@@ -164,6 +164,7 @@ Remaining in 6.2 (deferred POSIX/`nix-util-os`):
 | `attr-path.cc` *(parse/format)* | `nix-expr/attr_path.blood` | 156 | `attr_path_tests.blood` (dotted/quoted segments, unclosed quote guard) |
 | `parser/lexer.cc` *(core tokenizer)* | `nix-expr/lexer.blood` | — | `lexer_tests.blood` (keywords, ints/floats, strings, indented strings, `<spath>`, ops, comments) |
 | `value.cc` + `print-ambiguous.cc` *(strict)* | `nix-expr/value.blood` | — | `value_tests.blood` (`type_name`, `attr_get`, canonical `nix eval` formatting) |
+| `eval.cc` + `parser/` *(strict core)* | `nix-expr/eval_core.blood` | — | `eval_core_tests.blood` (`let`, `rec`, `if`, `assert`, ops, select/`or`/`?`; verified vs `nix eval`) |
 
 ### 6.6 — `libcmd` / `nix` CLI
 - Incremental subcommands alongside `bloody-nix-hash`

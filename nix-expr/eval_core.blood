@@ -1,0 +1,571 @@
+namespace nix_expr.eval_core
+
+// Zero-FFI recursive-descent parser and strict core evaluator for Nix expressions,
+// built directly on `nix_expr.lexer`, `nix_expr.value`, and `nix_util.checked_arithmetic`.
+//
+// Supports:
+// - Literals: int, float, string, indented string, true, false, null
+// - Lists `[ a b c ]` and attribute sets `{ a = 1; b = 2; }` (incl. `rec { ... }`)
+// - `let x = 1; y = x + 2; in ...`, `if c then a else b`, `assert c; body`
+// - Selection `s.a.b`, default `s.a or default`, has-attr `s ? a`
+// - Operators (Nix precedence): `->`, `||`, `&&`, `==`, `!=`, `<`, `<=`, `>`, `>=`,
+//   `//`, `!`, `++`, `+`, `-`, `*`, `/`, unary `-`
+// - Checked i64 arithmetic (overflow and division-by-zero return typed errors)
+//
+// Deferred: lazy thunks, lambdas/closures, `with`, `inherit`, `import`, primops.
+
+/// Errors raised while parsing or evaluating a Nix expression.
+@derive(Eq, Show)
+pub enum EvalError {
+    Lex { err: nix_expr.lexer.LexError }
+    Parse { message: str }
+    TypeError { expected: str, got: str }
+    UndefinedVar { name: str }
+    AttrMissing { name: str }
+    AssertionFailed
+    IntOverflow
+    DivisionByZero
+    DepthExceeded
+    TrailingTokens
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn EvalError.message(err: EvalError) -> str {
+    match err {
+        .Lex { err: l } => l.message()
+        .Parse { message } => "syntax error: ${message}"
+        .TypeError { expected, got } => "type error: expected ${expected}, got ${got}"
+        .UndefinedVar { name } => "undefined variable '${name}'"
+        .AttrMissing { name } => "attribute '${name}' missing"
+        .AssertionFailed => "assertion failed"
+        .IntOverflow => "integer overflow"
+        .DivisionByZero => "division by zero"
+        .DepthExceeded => "maximum evaluation depth exceeded"
+        .TrailingTokens => "unexpected trailing tokens after expression"
+    }
+}
+
+pub const MAX_DEPTH: u64 = 128u64
+
+priv struct Parser {
+    pub tokens: Vec<nix_expr.lexer.Token>
+    pub pos: u64
+    pub depth: u64
+}
+
+priv fn Parser.peek(p: Parser) -> nix_expr.lexer.TokenKind {
+    if p.pos >= p.tokens.len() {
+        .Eof
+    } else {
+        p.tokens[p.pos].kind.clone()
+    }
+}
+
+priv fn Parser.bump(mut p: Parser) -> nix_expr.lexer.TokenKind {
+    if p.pos >= p.tokens.len() {
+        return .Eof
+    }
+    let k = p.tokens[p.pos].kind.clone()
+    p.pos += 1u64
+    k
+}
+
+priv fn Parser.expect(mut p: Parser, want: nix_expr.lexer.TokenKind, label: str) fails { EvalError } {
+    let got = p.bump()
+    if got != want {
+        fail .Parse { message: "expected ${label}" }
+    }
+}
+
+priv fn env_lookup(env: Vec<(str, nix_expr.value.Value)>, name: str) -> Option<nix_expr.value.Value> {
+    let i = env.len()
+    while i > 0u64 {
+        i -= 1u64
+        if env[i].0 == name {
+            return .Some(env[i].1.clone())
+        }
+    }
+    .None
+}
+
+priv fn expect_int(v: nix_expr.value.Value) -> i64 fails { EvalError } {
+    match v {
+        .Int { value } => value
+        other => { fail .TypeError { expected: "int", got: other.type_name() } }
+    }
+}
+
+priv fn expect_bool(v: nix_expr.value.Value) -> bool fails { EvalError } {
+    match v {
+        .Bool { value } => value
+        other => { fail .TypeError { expected: "bool", got: other.type_name() } }
+    }
+}
+
+priv fn checked_i64(r: nix_util.checked_arithmetic.CheckedResult<i64>) -> i64 fails { EvalError } {
+    if r.divide_by_zero() {
+        fail .DivisionByZero
+    }
+    match r.value_checked() {
+        .Some(v) => v
+        .None => { fail .IntOverflow }
+    }
+}
+
+priv fn enter(mut p: Parser) fails { EvalError } {
+    if p.depth >= MAX_DEPTH {
+        fail .DepthExceeded
+    }
+    p.depth += 1u64
+}
+
+priv fn leave(mut p: Parser) {
+    if p.depth > 0u64 {
+        p.depth -= 1u64
+    }
+}
+
+priv fn parse_expr(mut p: Parser, env: Vec<(str, nix_expr.value.Value)>) -> nix_expr.value.Value fails { EvalError } {
+    enter(mut p)?
+    let res = match p.peek() {
+        .If => {
+            let _ = p.bump()
+            let cond = expect_bool(parse_expr(mut p, env)?)?
+            p.expect(.Then, "'then'")?
+            let t_val = if cond { parse_expr(mut p, env)? } else { skip_expr(mut p); nix_expr.value.Value.Null }
+            p.expect(.Else, "'else'")?
+            let e_val = if !cond { parse_expr(mut p, env)? } else { skip_expr(mut p); nix_expr.value.Value.Null }
+            if cond { t_val } else { e_val }
+        }
+        .Assert => {
+            let _ = p.bump()
+            let cond = expect_bool(parse_expr(mut p, env)?)?
+            p.expect(.Semicolon, "';'")?
+            if !cond {
+                fail .AssertionFailed
+            }
+            parse_expr(mut p, env)?
+        }
+        .Let => {
+            let _ = p.bump()
+            let local_env = env.clone()
+            while p.peek() != .In {
+                let name = parse_attr_name(mut p)?
+                p.expect(.Assign, "'='")?
+                let val = parse_expr(mut p, local_env)?
+                p.expect(.Semicolon, "';'")?
+                local_env.push((name, val))
+            }
+            p.expect(.In, "'in'")?
+            parse_expr(mut p, local_env)?
+        }
+        _ => parse_impl(mut p, env)?
+    }
+    leave(mut p)
+    res
+}
+
+// Skips an untaken `if` branch syntactically (keeps short-circuit semantics).
+priv fn skip_expr(mut p: Parser) {
+    let depth_paren: u64 = 0u64
+    let depth_brack: u64 = 0u64
+    let depth_brace: u64 = 0u64
+    let depth_if: u64 = 0u64
+    while true {
+        let k = p.peek()
+        if k == .Eof {
+            break
+        }
+        if depth_paren == 0u64 && depth_brack == 0u64 && depth_brace == 0u64 {
+            if depth_if == 0u64 && (k == .Then || k == .Else || k == .Semicolon || k == .RParen || k == .RBracket || k == .RBrace || k == .In) {
+                break
+            }
+            if k == .If {
+                depth_if += 1u64
+            } else if k == .Else && depth_if > 0u64 {
+                depth_if -= 1u64
+            }
+        }
+        if k == .LParen { depth_paren += 1u64 }
+        else if k == .RParen && depth_paren > 0u64 { depth_paren -= 1u64 }
+        else if k == .LBracket { depth_brack += 1u64 }
+        else if k == .RBracket && depth_brack > 0u64 { depth_brack -= 1u64 }
+        else if k == .LBrace { depth_brace += 1u64 }
+        else if k == .RBrace && depth_brace > 0u64 { depth_brace -= 1u64 }
+        let _ = p.bump()
+    }
+}
+
+priv fn parse_attr_name(mut p: Parser) -> str fails { EvalError } {
+    match p.bump() {
+        .Id { name } => name
+        .StrLit { value } => value
+        .OrKw => "or"
+        _ => { fail .Parse { message: "expected attribute name" } }
+    }
+}
+
+priv fn parse_impl(mut p: Parser, env: Vec<(str, nix_expr.value.Value)>) -> nix_expr.value.Value fails { EvalError } {
+    let lhs = parse_or(mut p, env)?
+    if p.peek() == .Impl {
+        let _ = p.bump()
+        let lb = expect_bool(lhs)?
+        if !lb {
+            skip_expr(mut p)
+            return .Bool { value: true }
+        }
+        let rhs = parse_impl(mut p, env)?
+        let rb = expect_bool(rhs)?
+        return .Bool { value: rb }
+    }
+    lhs
+}
+
+priv fn parse_or(mut p: Parser, env: Vec<(str, nix_expr.value.Value)>) -> nix_expr.value.Value fails { EvalError } {
+    let lhs = parse_and(mut p, env)?
+    while p.peek() == .Or {
+        let _ = p.bump()
+        let lb = expect_bool(lhs)?
+        if lb {
+            skip_or_rhs(mut p)
+            lhs = .Bool { value: true }
+        } else {
+            let rb = expect_bool(parse_and(mut p, env)?)?
+            lhs = .Bool { value: rb }
+        }
+    }
+    lhs
+}
+
+priv fn skip_or_rhs(mut p: Parser) {
+    let dp: u64 = 0u64
+    let db: u64 = 0u64
+    let dc: u64 = 0u64
+    while true {
+        let k = p.peek()
+        if k == .Eof { break }
+        if dp == 0u64 && db == 0u64 && dc == 0u64
+            && (k == .Or || k == .Impl || k == .Then || k == .Else || k == .Semicolon || k == .In || k == .RParen || k == .RBracket || k == .RBrace) {
+            break
+        }
+        if k == .LParen { dp += 1u64 }
+        else if k == .RParen && dp > 0u64 { dp -= 1u64 }
+        else if k == .LBracket { db += 1u64 }
+        else if k == .RBracket && db > 0u64 { db -= 1u64 }
+        else if k == .LBrace { dc += 1u64 }
+        else if k == .RBrace && dc > 0u64 { dc -= 1u64 }
+        let _ = p.bump()
+    }
+}
+
+priv fn parse_and(mut p: Parser, env: Vec<(str, nix_expr.value.Value)>) -> nix_expr.value.Value fails { EvalError } {
+    let lhs = parse_eq(mut p, env)?
+    while p.peek() == .And {
+        let _ = p.bump()
+        let lb = expect_bool(lhs)?
+        if !lb {
+            skip_and_rhs(mut p)
+            lhs = .Bool { value: false }
+        } else {
+            let rb = expect_bool(parse_eq(mut p, env)?)?
+            lhs = .Bool { value: rb }
+        }
+    }
+    lhs
+}
+
+priv fn skip_and_rhs(mut p: Parser) {
+    let dp: u64 = 0u64
+    let db: u64 = 0u64
+    let dc: u64 = 0u64
+    while true {
+        let k = p.peek()
+        if k == .Eof { break }
+        if dp == 0u64 && db == 0u64 && dc == 0u64
+            && (k == .And || k == .Or || k == .Impl || k == .Then || k == .Else || k == .Semicolon || k == .In || k == .RParen || k == .RBracket || k == .RBrace) {
+            break
+        }
+        if k == .LParen { dp += 1u64 }
+        else if k == .RParen && dp > 0u64 { dp -= 1u64 }
+        else if k == .LBracket { db += 1u64 }
+        else if k == .RBracket && db > 0u64 { db -= 1u64 }
+        else if k == .LBrace { dc += 1u64 }
+        else if k == .RBrace && dc > 0u64 { dc -= 1u64 }
+        let _ = p.bump()
+    }
+}
+
+priv fn parse_eq(mut p: Parser, env: Vec<(str, nix_expr.value.Value)>) -> nix_expr.value.Value fails { EvalError } {
+    let lhs = parse_cmp(mut p, env)?
+    if p.peek() == .Eq {
+        let _ = p.bump()
+        let rhs = parse_cmp(mut p, env)?
+        return .Bool { value: lhs == rhs }
+    }
+    if p.peek() == .Neq {
+        let _ = p.bump()
+        let rhs = parse_cmp(mut p, env)?
+        return .Bool { value: lhs != rhs }
+    }
+    lhs
+}
+
+priv fn parse_cmp(mut p: Parser, env: Vec<(str, nix_expr.value.Value)>) -> nix_expr.value.Value fails { EvalError } {
+    let lhs = parse_update(mut p, env)?
+    let k = p.peek()
+    if k == .Lt || k == .Leq || k == .Gt || k == .Geq {
+        let _ = p.bump()
+        let rhs = parse_update(mut p, env)?
+        let li = expect_int(lhs)?
+        let ri = expect_int(rhs)?
+        let res = if k == .Lt { li < ri }
+            else if k == .Leq { li <= ri }
+            else if k == .Gt { li > ri }
+            else { li >= ri }
+        return .Bool { value: res }
+    }
+    lhs
+}
+
+priv fn parse_update(mut p: Parser, env: Vec<(str, nix_expr.value.Value)>) -> nix_expr.value.Value fails { EvalError } {
+    let lhs = parse_not(mut p, env)?
+    if p.peek() == .Update {
+        let _ = p.bump()
+        let rhs = parse_update(mut p, env)?
+        let .Attrs { entries: le } = lhs else {
+            fail .TypeError { expected: "set", got: lhs.type_name() }
+        }
+        let .Attrs { entries: re } = rhs else {
+            fail .TypeError { expected: "set", got: rhs.type_name() }
+        }
+        let merged = std.BTreeMap.new<str, nix_expr.value.Value>()
+        for i in 0..le.len() {
+            let _ = merged.insert(le[i].0.clone(), le[i].1.clone())
+        }
+        for j in 0..re.len() {
+            let _ = merged.insert(re[j].0.clone(), re[j].1.clone())
+        }
+        return .Attrs { entries: merged.entries_cloned() }
+    }
+    lhs
+}
+
+priv fn parse_not(mut p: Parser, env: Vec<(str, nix_expr.value.Value)>) -> nix_expr.value.Value fails { EvalError } {
+    if p.peek() == .Bang {
+        let _ = p.bump()
+        let v = expect_bool(parse_not(mut p, env)?)?
+        return .Bool { value: !v }
+    }
+    parse_concat(mut p, env)?
+}
+
+priv fn parse_concat(mut p: Parser, env: Vec<(str, nix_expr.value.Value)>) -> nix_expr.value.Value fails { EvalError } {
+    let lhs = parse_add(mut p, env)?
+    if p.peek() == .Concat {
+        let _ = p.bump()
+        let rhs = parse_concat(mut p, env)?
+        let .List { items: li } = lhs else {
+            fail .TypeError { expected: "list", got: lhs.type_name() }
+        }
+        let .List { items: ri } = rhs else {
+            fail .TypeError { expected: "list", got: rhs.type_name() }
+        }
+        let combined = Vec.with_capacity<nix_expr.value.Value>(li.len() + ri.len())
+        for i in 0..li.len() {
+            combined.push(li[i].clone())
+        }
+        for j in 0..ri.len() {
+            combined.push(ri[j].clone())
+        }
+        return .List { items: combined }
+    }
+    lhs
+}
+
+priv fn parse_add(mut p: Parser, env: Vec<(str, nix_expr.value.Value)>) -> nix_expr.value.Value fails { EvalError } {
+    let lhs = parse_mul(mut p, env)?
+    while p.peek() == .Plus || p.peek() == .Minus {
+        let op = p.bump()
+        let rhs = parse_mul(mut p, env)?
+        if op == .Plus {
+            match lhs {
+                .Str { value: ls } => {
+                    match rhs {
+                        .Str { value: rs } => {
+                            lhs = .Str { value: "${ls}${rs}" }
+                        }
+                        other => { fail .TypeError { expected: "string", got: other.type_name() } }
+                    }
+                }
+                .Int { value: li } => {
+                    let ri = expect_int(rhs)?
+                    lhs = .Int { value: checked_i64(nix_util.checked_arithmetic.add_i64(li, ri))? }
+                }
+                other => { fail .TypeError { expected: "int or string", got: other.type_name() } }
+            }
+        } else {
+            let li = expect_int(lhs)?
+            let ri = expect_int(rhs)?
+            lhs = .Int { value: checked_i64(nix_util.checked_arithmetic.sub_i64(li, ri))? }
+        }
+    }
+    lhs
+}
+
+priv fn parse_mul(mut p: Parser, env: Vec<(str, nix_expr.value.Value)>) -> nix_expr.value.Value fails { EvalError } {
+    let lhs = parse_neg(mut p, env)?
+    while p.peek() == .Star || p.peek() == .Slash {
+        let op = p.bump()
+        let rhs = parse_neg(mut p, env)?
+        let li = expect_int(lhs)?
+        let ri = expect_int(rhs)?
+        if op == .Star {
+            lhs = .Int { value: checked_i64(nix_util.checked_arithmetic.mul_i64(li, ri))? }
+        } else {
+            lhs = .Int { value: checked_i64(nix_util.checked_arithmetic.div_i64(li, ri))? }
+        }
+    }
+    lhs
+}
+
+priv fn parse_neg(mut p: Parser, env: Vec<(str, nix_expr.value.Value)>) -> nix_expr.value.Value fails { EvalError } {
+    if p.peek() == .Minus {
+        let _ = p.bump()
+        let v = expect_int(parse_neg(mut p, env)?)?
+        return .Int { value: checked_i64(nix_util.checked_arithmetic.sub_i64(0i64, v))? }
+    }
+    parse_has_attr(mut p, env)?
+}
+
+priv fn parse_has_attr(mut p: Parser, env: Vec<(str, nix_expr.value.Value)>) -> nix_expr.value.Value fails { EvalError } {
+    let lhs = parse_select(mut p, env)?
+    if p.peek() == .Question {
+        let _ = p.bump()
+        let name = parse_attr_name(mut p)?
+        let cur = lhs
+        let found = cur.attr_get(name)
+        let ok = found.is_some()
+        while p.peek() == .Dot {
+            let _ = p.bump()
+            let next_name = parse_attr_name(mut p)?
+            if ok {
+                match found {
+                    .Some(v) => {
+                        found = v.attr_get(next_name)
+                        ok = found.is_some()
+                    }
+                    .None => { ok = false }
+                }
+            }
+        }
+        return .Bool { value: ok }
+    }
+    lhs
+}
+
+priv fn parse_select(mut p: Parser, env: Vec<(str, nix_expr.value.Value)>) -> nix_expr.value.Value fails { EvalError } {
+    let lhs = parse_atom(mut p, env)?
+    if p.peek() != .Dot {
+        return lhs
+    }
+    let cur: Option<nix_expr.value.Value> = .Some(lhs)
+    let missing_name = ""
+    while p.peek() == .Dot {
+        let _ = p.bump()
+        let attr = parse_attr_name(mut p)?
+        if cur is .Some(v) {
+            match v.attr_get(attr) {
+                .Some(next) => { cur = .Some(next) }
+                .None => {
+                    cur = .None
+                    missing_name = attr
+                }
+            }
+        }
+    }
+    if p.peek() == .OrKw {
+        let _ = p.bump()
+        if cur is .Some(v) {
+            skip_or_rhs(mut p)
+            return v
+        }
+        return parse_select(mut p, env)?
+    }
+    match cur {
+        .Some(v) => v
+        .None => { fail .AttrMissing { name: missing_name } }
+    }
+}
+
+priv fn parse_atom(mut p: Parser, env: Vec<(str, nix_expr.value.Value)>) -> nix_expr.value.Value fails { EvalError } {
+    match p.bump() {
+        .IntLit { value } => .Int { value: value }
+        .FloatLit { raw } => .Float { raw: raw }
+        .StrLit { value } => .Str { value: value }
+        .IndStrLit { value } => .Str { value: value }
+        .Id { name } => {
+            if name == "true" { return .Bool { value: true } }
+            if name == "false" { return .Bool { value: false } }
+            if name == "null" { return .Null }
+            match env_lookup(env, name) {
+                .Some(v) => v
+                .None => { fail .UndefinedVar { name: name } }
+            }
+        }
+        .LParen => {
+            let inner = parse_expr(mut p, env)?
+            p.expect(.RParen, "')'")?
+            inner
+        }
+        .LBracket => {
+            let items = Vec.new<nix_expr.value.Value>()
+            while p.peek() != .RBracket {
+                items.push(parse_select(mut p, env)?)
+            }
+            p.expect(.RBracket, "']'")?
+            .List { items: items }
+        }
+        .Rec => {
+            p.expect(.LBrace, "'{'")?
+            let local_env = env.clone()
+            let entries = Vec.new<(str, nix_expr.value.Value)>()
+            while p.peek() != .RBrace {
+                let k = parse_attr_name(mut p)?
+                p.expect(.Assign, "'='")?
+                let v = parse_expr(mut p, local_env)?
+                p.expect(.Semicolon, "';'")?
+                local_env.push((k.clone(), v.clone()))
+                entries.push((k, v))
+            }
+            p.expect(.RBrace, "'}'")?
+            .Attrs { entries: entries }
+        }
+        .LBrace => {
+            let entries = Vec.new<(str, nix_expr.value.Value)>()
+            while p.peek() != .RBrace {
+                let k = parse_attr_name(mut p)?
+                p.expect(.Assign, "'='")?
+                let v = parse_expr(mut p, env)?
+                p.expect(.Semicolon, "';'")?
+                entries.push((k, v))
+            }
+            p.expect(.RBrace, "'}'")?
+            .Attrs { entries: entries }
+        }
+        _ => { fail .Parse { message: "unexpected token in expression" } }
+    }
+}
+
+/// Parses and evaluates a Nix expression string into a strict `Value`.
+pub fn eval_str(src: str) -> nix_expr.value.Value fails { EvalError } {
+    let tokens = nix_expr.lexer.tokenize(src) catch {
+        err => { fail .Lex { err: err } }
+    }
+    let p = Parser { tokens: tokens, pos: 0u64, depth: 0u64 }
+    let env = Vec.new<(str, nix_expr.value.Value)>()
+    let val = parse_expr(mut p, env)?
+    if p.peek() != .Eof {
+        fail .TrailingTokens
+    }
+    val
+}

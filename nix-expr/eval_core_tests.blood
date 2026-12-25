@@ -1,0 +1,99 @@
+namespace nix_expr.eval_core
+
+// Tests for `nix_expr.eval_core` (cross-checked against `nix eval --expr`).
+
+test "eval_str evaluates let, rec, operators, lists, attrsets, selection, and assert" {
+    let v1 = eval_str("let x = 2; y = 3; in { sum = x + y * 4; ok = x < y && !(false); list = [ 1 2 ] ++ [ 3 ]; }")?
+    assert v1.print() == "{ list = [ 1 2 3 ]; ok = true; sum = 14; }"
+
+    let v2 = eval_str("rec { a = 10; b = a + 5; }.b")?
+    assert v2 == .Int { value: 15i64 }
+
+    let v3 = eval_str("if 1 == 1 then \"yes\" else 1 / 0")?
+    assert v3 == .Str { value: "yes" }
+
+    let v4 = eval_str("({ a = 1; } // { b = 2; }).b")?
+    assert v4 == .Int { value: 2i64 }
+
+    let v5 = eval_str("{ a = 1; }.missing or 99")?
+    assert v5 == .Int { value: 99i64 }
+
+    let v6 = eval_str("{ a = { b = 1; }; } ? a.b")?
+    assert v6 == .Bool { value: true }
+
+    let v7 = eval_str("assert 2 + 2 == 4; \"hi\" + \"!\"")?
+    assert v7 == .Str { value: "hi!" }
+
+    let v8 = eval_str("false -> 1 / 0")?
+    assert v8 == .Bool { value: true }
+}
+
+test "eval_str rejects division by zero, failed assert, undefined var, and trailing tokens" {
+    let div0 = try {
+        let _ = eval_str("10 / 0")?
+        false
+    } catch {
+        EvalError.DivisionByZero => true
+        EvalError.Lex { .. } => false
+        EvalError.Parse { .. } => false
+        EvalError.TypeError { .. } => false
+        EvalError.UndefinedVar { .. } => false
+        EvalError.AttrMissing { .. } => false
+        EvalError.AssertionFailed => false
+        EvalError.IntOverflow => false
+        EvalError.DepthExceeded => false
+        EvalError.TrailingTokens => false
+    }
+    assert div0
+
+    let bad_assert = try {
+        let _ = eval_str("assert false; 1")?
+        false
+    } catch {
+        EvalError.AssertionFailed => true
+        EvalError.Lex { .. } => false
+        EvalError.Parse { .. } => false
+        EvalError.TypeError { .. } => false
+        EvalError.UndefinedVar { .. } => false
+        EvalError.AttrMissing { .. } => false
+        EvalError.IntOverflow => false
+        EvalError.DivisionByZero => false
+        EvalError.DepthExceeded => false
+        EvalError.TrailingTokens => false
+    }
+    assert bad_assert
+
+    let undef = try {
+        let _ = eval_str("nope")?
+        false
+    } catch {
+        EvalError.UndefinedVar { name } => name == "nope"
+        EvalError.Lex { .. } => false
+        EvalError.Parse { .. } => false
+        EvalError.TypeError { .. } => false
+        EvalError.AttrMissing { .. } => false
+        EvalError.AssertionFailed => false
+        EvalError.IntOverflow => false
+        EvalError.DivisionByZero => false
+        EvalError.DepthExceeded => false
+        EvalError.TrailingTokens => false
+    }
+    assert undef
+
+    let trailing = try {
+        let _ = eval_str("1 2")?
+        false
+    } catch {
+        EvalError.TrailingTokens => true
+        EvalError.Lex { .. } => false
+        EvalError.Parse { .. } => false
+        EvalError.TypeError { .. } => false
+        EvalError.UndefinedVar { .. } => false
+        EvalError.AttrMissing { .. } => false
+        EvalError.AssertionFailed => false
+        EvalError.IntOverflow => false
+        EvalError.DivisionByZero => false
+        EvalError.DepthExceeded => false
+    }
+    assert trailing
+}
