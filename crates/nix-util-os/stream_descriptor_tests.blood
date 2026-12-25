@@ -1,0 +1,88 @@
+namespace nix_util_os.stream_descriptor
+
+// Tests for `nix_util_os.stream_descriptor` using `std.sys.Unix.pair()`.
+
+priv fn send_and_close(move s: AutoCloseStreamFd, data: [u8]) needs { std.sys.Fs } fails { StreamFdError } {
+    let maybe_err: Option<StreamFdError> = try {
+        s.write_all(data)?
+        Option.None
+    } catch {
+        err => Option.Some { value: err }
+    }
+    match maybe_err {
+        .None => s.close()?
+        .Some { value: err } => {
+            s.close_quiet()
+            fail err
+        }
+    }
+}
+
+test "AutoCloseStreamFd drains >4096 bytes across a Unix socket pair and enforces limit" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.Unix.Live } {
+        let (tx, rx) = std.sys.Unix.pair()?
+        let tx_stream = assign(move tx)
+        let rx_stream = assign(move rx)
+        defer rx_stream.close_quiet()
+
+        // Build 5000 bytes (> DRAIN_CHUNK_SIZE = 4096) with a deterministic pattern.
+        let payload = std.bytes.Bytes.with_capacity(5000u64)
+        for i in 0u64..5000u64 {
+            payload.push_byte(((i * 37u64 + 13u64) & 0xffu64).to_u8())
+        }
+        send_and_close(move tx_stream, payload.view_of())?
+
+        let drained = rx_stream.drain_into_bytes(8192u64)?
+        assert drained.len() == 5000u64
+        assert drained.view_of() == payload.view_of()
+    }
+}
+
+test "AutoCloseStreamFd read_exact succeeds on exact length and reports UnexpectedEof" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.Unix.Live } {
+        let (tx, rx) = std.sys.Unix.pair()?
+        let tx_stream = assign(move tx)
+        let rx_stream = assign(move rx)
+        defer rx_stream.close_quiet()
+
+        let msg = std.bytes.of_str("nix-daemon")
+        send_and_close(move tx_stream, msg.view_of())?
+
+        let got = rx_stream.read_exact(4u64)?
+        assert std.text.from_utf8_slice(got.view_of())? == "nix-"
+
+        let eof_hit = try {
+            let _ = rx_stream.read_exact(32u64)?
+            false
+        } catch {
+            StreamFdError.UnexpectedEof { wanted, got: n } => wanted == 32u64 && n == 6u64
+            StreamFdError.Errno { .. } => false
+            StreamFdError.Io { .. } => false
+            StreamFdError.LimitExceeded { .. } => false
+        }
+        assert eof_hit
+    }
+}
+
+test "AutoCloseStreamFd drain_into_bytes enforces max_bytes guard" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.Unix.Live } {
+        let (tx, rx) = std.sys.Unix.pair()?
+        let tx_stream = assign(move tx)
+        let rx_stream = assign(move rx)
+        defer rx_stream.close_quiet()
+
+        let msg = std.bytes.of_str("0123456789abcdef")
+        send_and_close(move tx_stream, msg.view_of())?
+
+        let limited = try {
+            let _ = rx_stream.drain_into_bytes(8u64)?
+            false
+        } catch {
+            StreamFdError.LimitExceeded { max_bytes } => max_bytes == 8u64
+            StreamFdError.Errno { .. } => false
+            StreamFdError.Io { .. } => false
+            StreamFdError.UnexpectedEof { .. } => false
+        }
+        assert limited
+    }
+}

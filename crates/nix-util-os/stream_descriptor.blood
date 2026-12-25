@@ -1,0 +1,165 @@
+namespace nix_util_os.stream_descriptor
+
+// OS-level port of `src/libutil/async/stream-descriptor.cc` (`47` lines) and
+// `src/libutil/include/nix/util/async/stream-descriptor.hh` (`64` lines).
+//
+// Blood provides linear ownership of `std.os.Fd` natively, so `AutoCloseStreamFd`
+// wraps `std.os.Fd` directly and provides synchronous chunked draining (`4096`-byte
+// chunks, retrying `EINTR`) plus exact-length read/write helpers for Unix sockets
+// and pipes (used by the Nix daemon `worker_protocol` client).
+//
+// Note: Boost.Asio `awaitable<void>` / `operation_aborted` cancellation is omitted
+// because Blood uses structured effects rather than Boost.Asio coroutines.
+
+/// Default read chunk size matching `AutoCloseStreamFD::drainInto` (`4096` bytes).
+pub const DRAIN_CHUNK_SIZE: u64 = 4096u64
+
+/// Errors raised while draining or framing a stream file descriptor.
+@derive(Eq, Show)
+pub enum StreamFdError {
+    Errno { op: str, code: i32 }
+    Io { op: str, err: std.sys.IoError }
+    UnexpectedEof { wanted: u64, got: u64 }
+    LimitExceeded { max_bytes: u64 }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn StreamFdError.message(err: StreamFdError) -> str {
+    match err {
+        .Errno { op, code } => "${op} failed (errno ${code})"
+        .Io { op, err: io } => "${op} (${nix_util.error.io_kind_label(io.kind)}): ${io.path}"
+        .UnexpectedEof { wanted, got } => "unexpected EOF reading stream (wanted ${wanted} bytes, got ${got})"
+        .LimitExceeded { max_bytes } => "stream exceeded maximum size of ${max_bytes} bytes"
+    }
+}
+
+/// Linear wrapper around a stream `std.os.Fd` (ports `AutoCloseStreamFD`).
+pub linear struct AutoCloseStreamFd {
+    priv fd: std.os.Fd
+}
+
+/// Takes ownership of `fd` (ports `AutoCloseStreamFD::assign`).
+pub fn assign(move fd: std.os.Fd) -> AutoCloseStreamFd {
+    AutoCloseStreamFd { fd: move fd }
+}
+
+/// Releases and returns the underlying `std.os.Fd`.
+pub fn AutoCloseStreamFd.into_fd(move s: AutoCloseStreamFd) -> std.os.Fd {
+    match move s {
+        AutoCloseStreamFd { fd } => move fd
+    }
+}
+
+/// Closes the stream file descriptor, surfacing any I/O error
+/// (ports `AutoCloseStreamFD::close`).
+pub fn AutoCloseStreamFd.close(move s: AutoCloseStreamFd) needs { std.sys.Fs } fails { StreamFdError } {
+    let fd = s.into_fd()
+    std.sys.Fs.close(move fd) catch {
+        err => { fail .Io { op: "de-registering stream file descriptor", err: err } }
+    }
+}
+
+/// Closes the stream file descriptor without propagating close errors.
+pub fn AutoCloseStreamFd.close_quiet(move s: AutoCloseStreamFd) needs { std.sys.Fs } {
+    let fd = s.into_fd()
+    std.sys.Fs.close_quiet(move fd)
+}
+
+/// Reads up to `max_bytes` from `fd` into `sink` until EOF, retrying `EINTR`
+/// (ports `AutoCloseStreamFD::drainInto`).
+pub fn drain_fd(
+    fd: std.os.Fd,
+    max_bytes: u64,
+    mut sink: std.bytes.Bytes,
+) -> u64 needs { std.os.Libc } fails { StreamFdError } {
+    let total: u64 = 0u64
+    let buf: [u8; 4096] = [0u8; 4096]
+    while true {
+        let got = try {
+            std.os.Fd.read(fd, mut buf)?
+        } catch {
+            err => {
+                if err.code == std.os.EINTR {
+                    continue
+                }
+                fail .Errno { op: "reading from stream", code: err.code }
+            }
+        }
+        if got == 0u64 {
+            return total
+        }
+        if got > max_bytes - total {
+            fail .LimitExceeded { max_bytes: max_bytes }
+        }
+        sink.push_bytes(buf[0..got])
+        total += got
+    }
+    total
+}
+
+/// Drains `s` into a freshly allocated `std.bytes.Bytes` up to `max_bytes`.
+pub fn AutoCloseStreamFd.drain_into_bytes(
+    s: AutoCloseStreamFd,
+    max_bytes: u64,
+) -> std.bytes.Bytes needs { std.os.Libc } fails { StreamFdError } {
+    let cap = if max_bytes < DRAIN_CHUNK_SIZE { max_bytes } else { DRAIN_CHUNK_SIZE }
+    let buf = std.bytes.Bytes.with_capacity(cap)
+    let _ = drain_fd(s.fd, max_bytes, mut buf)?
+    move buf
+}
+
+/// Reads exactly `len` bytes from `fd`, retrying `EINTR` and short reads.
+pub fn read_exact_fd(
+    fd: std.os.Fd,
+    len: u64,
+) -> std.bytes.Bytes needs { std.os.Libc } fails { StreamFdError } {
+    let out = std.bytes.Bytes.with_capacity(len)
+    let buf: [u8; 4096] = [0u8; 4096]
+    let total: u64 = 0u64
+    while total < len {
+        let rem = len - total
+        let want = if rem < DRAIN_CHUNK_SIZE { rem } else { DRAIN_CHUNK_SIZE }
+        let got = try {
+            std.os.Fd.read(fd, mut buf[0..want])?
+        } catch {
+            err => {
+                if err.code == std.os.EINTR {
+                    continue
+                }
+                fail .Errno { op: "reading exact bytes from stream", code: err.code }
+            }
+        }
+        if got == 0u64 {
+            fail .UnexpectedEof { wanted: len, got: total }
+        }
+        out.push_bytes(buf[0..got])
+        total += got
+    }
+    move out
+}
+
+/// Reads exactly `len` bytes from `s`.
+pub fn AutoCloseStreamFd.read_exact(
+    s: AutoCloseStreamFd,
+    len: u64,
+) -> std.bytes.Bytes needs { std.os.Libc } fails { StreamFdError } {
+    read_exact_fd(s.fd, len)?
+}
+
+/// Writes all bytes in `data` to `fd` via `std.sys.Fs.write_all`.
+pub fn write_all_fd(
+    fd: std.os.Fd,
+    data: [u8],
+) needs { std.sys.Fs } fails { StreamFdError } {
+    std.sys.Fs.write_all(fd, data) catch {
+        err => { fail .Io { op: "writing to stream", err: err } }
+    }
+}
+
+/// Writes all bytes in `data` to `s`.
+pub fn AutoCloseStreamFd.write_all(
+    s: AutoCloseStreamFd,
+    data: [u8],
+) needs { std.sys.Fs } fails { StreamFdError } {
+    write_all_fd(s.fd, data)?
+}
