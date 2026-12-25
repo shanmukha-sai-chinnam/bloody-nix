@@ -140,15 +140,7 @@ priv fn dump_node(mut w: nix_util.serialise.WireWriter, node: NarNode, depth: u6
             w.write_bytes_framed(contents.view_of())
         }
         .Symlink { target } => {
-            let tb: [u8] = target
-            if tb.len() == 0 {
-                fail BadArchive.InvalidSymlinkTarget
-            }
-            for i in 0..tb.len() {
-                if tb[i] == 0 {
-                    fail BadArchive.InvalidSymlinkTarget
-                }
-            }
+            validate_symlink_target(target)?
             w.write_str("type")
             w.write_str("symlink")
             w.write_str("target")

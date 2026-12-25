@@ -202,6 +202,7 @@ pub fn parse_tree_body(data: [u8], mut pos: u64, algo: nix_util.hash.HashAlgorit
     let end = pos + tree_size
     let hash_size = nix_util.hash.regular_hash_size(algo)
     let out: Vec<ParsedTreeEntry> = []
+    let seen = Set.new<str>()
 
     while pos < end {
         let mode_str = read_until(data, mut pos, ' ')?
@@ -213,11 +214,10 @@ pub fn parse_tree_body(data: [u8], mut pos: u64, algo: nix_util.hash.HashAlgorit
         if nix_util.filename.why_invalid(name).is_some() {
             fail GitError.InvalidFilename { name: name }
         }
-        for existing in out {
-            if existing.name == name {
-                fail GitError.DuplicateEntry { name: name }
-            }
+        if seen.contains(name) {
+            fail GitError.DuplicateEntry { name: name }
         }
+        let _ = seen.insert(name.clone())
         if hash_size > end - pos {
             fail GitError.UnexpectedEof
         }

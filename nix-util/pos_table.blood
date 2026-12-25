@@ -102,7 +102,10 @@ pub fn add(entry: OriginEntry, byte_offset: u64) -> PosIdx {
 /// Returns the `Origin` for `pos`, or `.None` if invalid.
 pub fn PosTable.origin_of(t: PosTable, pos: PosIdx) -> nix_util.position.Origin {
     if find_origin_idx(t.origins.view_of(), pos) is .Some(idx) {
-        return t.origins[idx].origin.clone()
+        let entry = t.origins[idx]
+        if pos.id - 1 - entry.offset <= entry.size {
+            return entry.origin.clone()
+        }
     }
     .None
 }
@@ -114,6 +117,9 @@ pub fn PosTable.lookup(mut t: PosTable, pos: PosIdx) -> nix_util.position.Pos {
     }
     let entry = t.origins[origin_idx].clone()
     let byte_offset = pos.id - 1 - entry.offset
+    if byte_offset > entry.size {
+        return nix_util.position.Pos { line: 0, column: 0, origin: .None }
+    }
     let result = nix_util.position.Pos { line: 0, column: 0, origin: entry.origin.clone() }
 
     if !t.line_starts.contains(entry.offset) {

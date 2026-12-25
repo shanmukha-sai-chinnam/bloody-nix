@@ -42,4 +42,9 @@ test "pos_table resolves line and column across multiple origins" {
     let p_there = t.lookup(nix_util.pos_table.add(e1, 3))
     assert p_there.line == 2 && p_there.column == 1
     assert p_there.origin == .String { source: "hi\nthere" }
+
+    // Out-of-range fabricated PosIdx must not alias the last origin.
+    let bogus = nix_util.pos_table.PosIdx { id: 9999 }
+    assert t.lookup(bogus).line == 0
+    assert t.origin_of(bogus) == .None
 }
