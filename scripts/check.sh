@@ -69,6 +69,12 @@ test "$got_conv" = "1b8m03r63zqhnjf7l5wnldhh7c134ap5vpj0850ymkq1iyzicy5s"
 ! "$TMP_CLI/bloody-nix-hash" path --type sha256 /dev/null 2>/dev/null
 ! "$TMP_CLI/bloody-nix-hash" bogus 2>/dev/null
 
+echo "==> bloody-nix-eval CLI build & smoke test"
+blood build bloody_nix_eval.main --release -o "$TMP_CLI/bloody-nix-eval"
+test "$("$TMP_CLI/bloody-nix-eval" --expr 'let x = 2; in { a = x + 3; b = [ 1 ] ++ [ 2 ]; }')" = "{ a = 5; b = [ 1 2 ]; }"
+test "$("$TMP_CLI/bloody-nix-eval" --json --expr 'let x = 2; in { a = x + 3; b = [ 1 ] ++ [ 2 ]; }')" = '{"a":5,"b":[1,2]}'
+! "$TMP_CLI/bloody-nix-eval" --expr '1 / 0' 2>/dev/null
+
 echo "==> docs & asset checks"
 if command -v python3 >/dev/null 2>&1; then
   MOD_COUNT="$(ls nix-util/*.blood | grep -v '_tests\.blood$' | grep -v -E '^nix-util/(lib|package)\.blood$' | wc -l | tr -d ' ')"

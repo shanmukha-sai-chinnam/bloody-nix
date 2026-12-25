@@ -1,0 +1,67 @@
+namespace bloody_nix_eval
+
+// Minimal zero-FFI `nix eval` CLI built on `nix_expr.eval_core` and `nix_expr.json_value`.
+// Usage:
+//   bloody-nix-eval --expr '<nix-expr>'
+//   bloody-nix-eval --json --expr '<nix-expr>'
+//   bloody-nix-eval --version
+
+pub const VERSION: str = "bloody-nix-eval 0.1.0 (Blood 0.0.23, zero C FFI)"
+
+priv fn usage() -> str {
+    "usage: bloody-nix-eval [--json] --expr <expr> | --version"
+}
+
+fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let as_json = false
+    let expr_opt: Option<str> = .None
+    let i: u64 = 0u64
+
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "--version" || arg == "-V" {
+            std.sys.Stdio.write_out("${VERSION}\n")?
+            return 0u8
+        }
+        if arg == "--help" || arg == "-h" {
+            std.sys.Stdio.write_out("${usage()}\n")?
+            return 0u8
+        }
+        if arg == "--json" {
+            as_json = true
+            i += 1u64
+            continue
+        }
+        if arg == "--expr" {
+            if i + 1u64 >= args.len() {
+                std.sys.Stdio.eprintln("error: --expr requires an argument")
+                return 1u8
+            }
+            expr_opt = .Some(args[i + 1u64].clone())
+            i += 2u64
+            continue
+        }
+        std.sys.Stdio.eprintln("error: unknown argument '${arg}'\n${usage()}")
+        return 1u8
+    }
+
+    let .Some(expr) = expr_opt else {
+        std.sys.Stdio.eprintln(usage())
+        return 1u8
+    }
+
+    let val = nix_expr.eval_core.eval_str(expr) catch {
+        err => {
+            std.sys.Stdio.eprintln("error: ${err.message()}")
+            return 1u8
+        }
+    }
+
+    if as_json {
+        std.sys.Stdio.write_out("${nix_expr.json_value.to_json_str(val)}\n")?
+    } else {
+        std.sys.Stdio.write_out("${val.print()}\n")?
+    }
+    0u8
+}

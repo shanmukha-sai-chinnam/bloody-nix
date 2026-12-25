@@ -27,6 +27,9 @@ bloody-nix/
 │   ├── architecture.md
 │   ├── benchmarks.md
 │   └── roadmap.md
+├── bloody-nix-eval/
+│   ├── package.blood
+│   └── main.blood
 ├── bloody-nix-hash/
 │   ├── package.blood
 │   └── main.blood
