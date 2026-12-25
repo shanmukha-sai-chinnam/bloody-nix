@@ -584,6 +584,8 @@ priv fn make_builtins() -> nix_expr.value.Value {
     entries.push(primop_entry("stringLength", 1u64))
     entries.push(primop_entry("compareVersions", 2u64))
     entries.push(primop_entry("parseDrvName", 1u64))
+    entries.push(primop_entry("hashString", 2u64))
+    entries.push(primop_entry("derivation", 1u64))
     entries.push(primop_entry("throw", 1u64))
     entries.push(primop_entry("abort", 1u64))
     .Attrs { entries: entries }
@@ -620,6 +622,12 @@ priv fn value_to_nix_string(v: nix_expr.value.Value) -> str fails { EvalError } 
                 out.push_str(value_to_nix_string(items[i])?)
             }
             out.into_str_lossy()
+        }
+        .Attrs { .. } => {
+            if v.attr_get("outPath") is .Some(op) {
+                return value_to_nix_string(op)?
+            }
+            fail .TypeError { expected: "string", got: "set" }
         }
         other => { fail .TypeError { expected: "string", got: other.type_name() } }
     }
@@ -818,6 +826,125 @@ priv fn eval_primop(
         entries.push(("name", .Str { value: d.name }))
         entries.push(("version", .Str { value: d.version }))
         return .Attrs { entries: entries }
+    }
+    if name == "hashString" {
+        let algo_str = expect_str_val(args[0])?
+        let body = expect_str_val(args[1])?
+        let algo = nix_util.hash.parse_hash_algo(algo_str) catch {
+            _ => { fail .Parse { message: "unknown hash algorithm '${algo_str}'" } }
+        }
+        let h = nix_util.hash.hash_str(algo, body)
+        return .Str { value: h.to_str(.Base16, false) }
+    }
+    if name == "derivation" {
+        let .Attrs { entries } = args[0] else {
+            fail .TypeError { expected: "set", got: args[0].type_name() }
+        }
+        let .Some(nv) = args[0].attr_get("name") else {
+            fail .AttrMissing { name: "name" }
+        }
+        let .Some(sv) = args[0].attr_get("system") else {
+            fail .AttrMissing { name: "system" }
+        }
+        let .Some(bv) = args[0].attr_get("builder") else {
+            fail .AttrMissing { name: "builder" }
+        }
+        let drv_name = expect_str_val(nv)?
+        let platform = expect_str_val(sv)?
+        let builder = expect_str_val(bv)?
+        let drv_args = Vec.new<str>()
+        if args[0].attr_get("args") is .Some(av) {
+            let raw_args = expect_list_val(av)?
+            for i in 0..raw_args.len() {
+                drv_args.push(value_to_nix_string(raw_args[i])?)
+            }
+        }
+        let store = nix_store.store_dir_config.default_config()
+        let env_map = std.BTreeMap.new<str, str>()
+        for i in 0..entries.len() {
+            let k = entries[i].0
+            if k != "args" {
+                let _ = env_map.insert(k.clone(), value_to_nix_string(entries[i].1)?)
+            }
+        }
+        let _ = env_map.insert("builder", builder.clone())
+        let _ = env_map.insert("name", drv_name.clone())
+        let _ = env_map.insert("system", platform.clone())
+        // First pass: masked ATerm with empty out path for input-addressed hash.
+        let _ = env_map.insert("out", "")
+        let masked_env = env_map.entries_cloned()
+        let masked_outs = Vec.new<nix_store.derivations.NamedOutput>()
+        masked_outs.push(nix_store.derivations.NamedOutput {
+            name: "out",
+            output: .CAFloating { method: .NixArchive, hash_algo: .SHA256 },
+        })
+        let masked_drv = nix_store.derivations.Derivation {
+            name: drv_name.clone(),
+            outputs: masked_outs,
+            input_drvs: Vec.new<nix_store.derivations.InputDrv>(),
+            input_srcs: Vec.new<nix_store.store_path.StorePath>(),
+            platform: platform.clone(),
+            builder: builder.clone(),
+            args: drv_args.clone(),
+            env: masked_env,
+        }
+        // Build upstream-compatible masked input-addressed derivation ATerm:
+        // Derive([("out","","","")],[],[],platform,builder,args,env)
+        let deferred_outs = Vec.new<nix_store.derivations.NamedOutput>()
+        deferred_outs.push(nix_store.derivations.NamedOutput {
+            name: "out",
+            output: .Deferred,
+        })
+        let pre_drv = nix_store.derivations.Derivation {
+            name: drv_name.clone(),
+            outputs: deferred_outs,
+            input_drvs: Vec.new<nix_store.derivations.InputDrv>(),
+            input_srcs: Vec.new<nix_store.store_path.StorePath>(),
+            platform: platform.clone(),
+            builder: builder.clone(),
+            args: drv_args.clone(),
+            env: masked_drv.env.clone(),
+        }
+        let pre_aterm = pre_drv.unparse(store) catch {
+            err => { fail .Parse { message: err.message() } }
+        }
+        let pre_hash = nix_util.hash.hash_str(.SHA256, pre_aterm)
+        let out_sp = store.make_output_path("out", pre_hash, drv_name) catch {
+            err => { fail .Parse { message: err.message() } }
+        }
+        let out_path_str = store.print_store_path(out_sp)
+        let _ = env_map.insert("out", out_path_str.clone())
+        let final_outs = Vec.new<nix_store.derivations.NamedOutput>()
+        final_outs.push(nix_store.derivations.NamedOutput {
+            name: "out",
+            output: .InputAddressed { path: out_sp },
+        })
+        let final_drv = nix_store.derivations.Derivation {
+            name: drv_name.clone(),
+            outputs: final_outs,
+            input_drvs: Vec.new<nix_store.derivations.InputDrv>(),
+            input_srcs: Vec.new<nix_store.store_path.StorePath>(),
+            platform: platform.clone(),
+            builder: builder.clone(),
+            args: drv_args,
+            env: env_map.entries_cloned(),
+        }
+        let drv_sp = nix_store.derivations.compute_store_path(store, final_drv) catch {
+            err => { fail .Parse { message: err.message() } }
+        }
+        let drv_path_str = store.print_store_path(drv_sp)
+        let res = Vec.new<(str, nix_expr.value.Value)>()
+        for i in 0..entries.len() {
+            res.push((entries[i].0.clone(), entries[i].1.clone()))
+        }
+        res.push(("type", .Str { value: "derivation" }))
+        res.push(("name", .Str { value: drv_name }))
+        res.push(("system", .Str { value: platform }))
+        res.push(("builder", .Str { value: builder }))
+        res.push(("outputName", .Str { value: "out" }))
+        res.push(("outPath", .Str { value: out_path_str }))
+        res.push(("drvPath", .Str { value: drv_path_str }))
+        return .Attrs { entries: res }
     }
     if name == "throw" || name == "abort" {
         let msg = expect_str_val(args[0])?
@@ -1481,6 +1608,7 @@ pub fn eval_str(src: str) -> nix_expr.value.Value fails { EvalError } {
     }
     let env = Vec.new<(str, nix_expr.value.Value)>()
     env.push(("builtins", make_builtins()))
+    env.push(("derivation", .PrimOp { name: "derivation", arity: 1u64, args: Vec.new<nix_expr.value.Value>() }))
     let val = parse_expr(mut p, env)?
     if p.peek() != .Eof {
         fail .TrailingTokens

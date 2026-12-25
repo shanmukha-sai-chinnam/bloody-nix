@@ -207,3 +207,13 @@ test "eval_str rejects missing/unexpected lambda args and non-function calls" {
         assert rejected
     }
 }
+
+test "eval_str computes derivation hashes and blake3 hashString identically to nix 2.35.6" {
+    let d = eval_str("derivation { name = \"bloody-test\"; system = \"x86_64-linux\"; builder = \"/bin/sh\"; args = [ \"-c\" \"echo hi > $$out\" ]; }")?
+    assert d.print() == "«derivation /nix/store/4cc4b40kmlcb550hrw60ccwsq1n6fmgy-bloody-test.drv»"
+    assert d.attr_get("outPath") == .Some(.Str { value: "/nix/store/hl92rk1zbw4h1rba0b3c3dlxl76n47na-bloody-test" })
+    assert d.attr_get("drvPath") == .Some(.Str { value: "/nix/store/4cc4b40kmlcb550hrw60ccwsq1n6fmgy-bloody-test.drv" })
+
+    let b3 = eval_str("builtins.hashString \"blake3\" \"abc\"")?
+    assert b3 == .Str { value: "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85" }
+}
