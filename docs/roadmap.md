@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`1`) · `nix_store` (`19`) · `nix_expr` (`8`) · `bloody-nix-eval` | 108 modules (262 / 262 tests) |
+| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`1`) · `nix_store` (`19`) · `nix_expr` (`10`) · `bloody-nix-eval` | 110 modules (264 / 264 tests) |
 | Phase A | Store engine, daemon RPC, SQLite DB & GC (`nix_store`, `nix_util_os`, `nix_store_os`) | Next |
 | Phase B | Full lazy evaluator (`${...}`, closures, thunks, contexts, `builtins.*`, `--file`) | Planned |
 | Phase C | Sandboxed Linux builder (`crates/nix-builder`, namespaces, FODs, build logs) | Planned |
@@ -179,6 +179,8 @@ Remaining in 6.2 (deferred POSIX/`nix-util-os`):
 | `value.cc` + `print-ambiguous.cc` *(strict)* | `crates/nix-expr/value.blood` | — | `value_tests.blood` (`type_name`, `attr_get`, canonical `nix eval` formatting) |
 | `eval.cc` + `parser/` *(strict core)* | `crates/nix-expr/eval_core.blood` | — | `eval_core_tests.blood` (`let`, `rec`, `if`, `assert`, ops, select/`or`/`?`; verified vs `nix eval`) |
 | `json-to-value.cc` + `value-to-json.cc` | `crates/nix-expr/json_value.blood` | 217 + 176 | `json_value_tests.blood` (`fromJSON`/`toJSON`, `i64` range & NUL checks, `eval_core` integration) |
+| `diagnose.cc` | `crates/nix-expr/diagnose.blood` | 55 | `diagnose_tests.blood` (`ignore`/`warn`/`fatal` parse, format, error) |
+| `function-trace.cc` | `crates/nix-expr/function_trace.blood` | 22 | `function_trace_tests.blood` (`enter`/`exit` trace formatting & ordering) |
 
 ### 6.6 — `libcmd` / `nix` CLI *(started)*
 - `bloody-nix-hash` (`file`, `path`, `convert`; `376 KB`, zero C FFI)

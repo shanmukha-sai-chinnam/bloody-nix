@@ -1,0 +1,41 @@
+namespace nix_expr.diagnose
+
+// Zero-FFI port of `src/libexpr/diagnose.cc` (`55` lines) and
+// `src/libexpr/include/nix/expr/diagnose.hh`.
+
+/// Diagnostic severity setting (ports `nix::Diagnose`).
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Diagnose {
+    Ignore
+    Warn
+    Fatal
+}
+
+/// Error raised when parsing an invalid `Diagnose` setting string.
+@derive(Eq, Show)
+pub struct DiagnoseParseError {
+    pub option_name: str
+    pub value: str
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn DiagnoseParseError.message(err: DiagnoseParseError) -> str {
+    "option '${err.option_name}' has invalid value '${err.value}' (expected 'ignore', 'warn', or 'fatal')"
+}
+
+/// Parses `"ignore"`, `"warn"`, or `"fatal"` (ports `BaseSetting<Diagnose>::parse`).
+pub fn parse(option_name: str, raw: str) -> Diagnose fails { DiagnoseParseError } {
+    if raw == "ignore" { return .Ignore }
+    if raw == "warn" { return .Warn }
+    if raw == "fatal" { return .Fatal }
+    fail DiagnoseParseError { option_name: option_name.clone(), value: raw.clone() }
+}
+
+/// Formats `d` to its canonical setting string (ports `BaseSetting<Diagnose>::to_string`).
+pub fn Diagnose.to_str(d: Diagnose) -> str {
+    match d {
+        .Ignore => "ignore"
+        .Warn => "warn"
+        .Fatal => "fatal"
+    }
+}

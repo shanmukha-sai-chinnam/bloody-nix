@@ -1,0 +1,36 @@
+namespace nix_expr.function_trace
+
+// Zero-FFI port of `src/libexpr/function-trace.cc` (`22` lines) and
+// `src/libexpr/include/nix/expr/function-trace.hh`.
+//
+// Formats entry/exit trace lines with position strings and nanosecond timestamps.
+
+/// Formats a function-call entry trace line (ports `preFunctionCallHook`).
+pub fn format_enter(pos: str, timestamp_ns: u64) -> str {
+    "function-trace entered ${pos} at ${timestamp_ns}"
+}
+
+/// Formats a function-call exit trace line (ports `postFunctionCallHook`).
+pub fn format_exit(pos: str, timestamp_ns: u64) -> str {
+    "function-trace exited ${pos} at ${timestamp_ns}"
+}
+
+/// Recorder storing function-call trace events in order.
+pub struct FunctionCallTrace {
+    pub events: Vec<str>
+}
+
+/// Creates an empty `FunctionCallTrace`.
+pub fn new_trace() -> FunctionCallTrace {
+    FunctionCallTrace { events: Vec.new<str>() }
+}
+
+/// Records an entry event.
+pub fn FunctionCallTrace.enter(mut t: FunctionCallTrace, pos: str, timestamp_ns: u64) {
+    t.events.push(format_enter(pos, timestamp_ns))
+}
+
+/// Records an exit event.
+pub fn FunctionCallTrace.exit(mut t: FunctionCallTrace, pos: str, timestamp_ns: u64) {
+    t.events.push(format_exit(pos, timestamp_ns))
+}

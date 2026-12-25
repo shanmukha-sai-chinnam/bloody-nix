@@ -1,0 +1,12 @@
+namespace nix_expr.function_trace
+
+// Tests for `nix_expr.function_trace`.
+
+test "FunctionCallTrace formats and records enter/exit events in order" {
+    let tr = new_trace()
+    tr.enter("foo.nix:10:3", 1000u64)
+    tr.exit("foo.nix:10:3", 2500u64)
+    assert tr.events.len() == 2u64
+    assert tr.events[0] == "function-trace entered foo.nix:10:3 at 1000"
+    assert tr.events[1] == "function-trace exited foo.nix:10:3 at 2500"
+}

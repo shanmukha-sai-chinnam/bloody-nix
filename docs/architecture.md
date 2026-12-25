@@ -52,7 +52,9 @@ bloody-nix/
     ├── nix-expr/
     │   ├── package.blood
     │   ├── attr_path.blood
+    │   ├── diagnose.blood
     │   ├── eval_core.blood
+    │   ├── function_trace.blood
     │   ├── json_value.blood
     │   ├── lexer.blood
     │   ├── print_literal.blood

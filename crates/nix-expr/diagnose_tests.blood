@@ -1,0 +1,21 @@
+namespace nix_expr.diagnose
+
+// Tests for `nix_expr.diagnose`.
+
+test "Diagnose parses, formats, and rejects invalid setting values" {
+    assert parse("warn-deprecated", "ignore")? == .Ignore
+    assert parse("warn-deprecated", "warn")? == .Warn
+    assert parse("warn-deprecated", "fatal")? == .Fatal
+
+    assert Diagnose.Ignore.to_str() == "ignore"
+    assert Diagnose.Warn.to_str() == "warn"
+    assert Diagnose.Fatal.to_str() == "fatal"
+
+    let bad = try {
+        let _ = parse("opt", "loud")?
+        false
+    } catch {
+        DiagnoseParseError { option_name, value } => option_name == "opt" && value == "loud"
+    }
+    assert bad
+}
