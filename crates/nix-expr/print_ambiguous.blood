@@ -11,7 +11,7 @@ namespace nix_expr.print_ambiguous
 // Deferred: `nThunk` / `nFailed` / `nExternal` (Phase B.4 lazy thunks).
 
 /// Errors raised by `print_ambiguous`.
-@derive(Eq, Show)
+@derive(Copy, Eq, Show)
 pub enum PrintError {
     StackOverflow { depth: u64, max_depth: u64 }
     InvalidUtf8
