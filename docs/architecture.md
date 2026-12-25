@@ -74,6 +74,7 @@ bloody-nix/
     │   ├── path_references.blood
     │   ├── path_with_outputs.blood
     │   ├── realisation.blood
+    │   ├── references.blood
     │   ├── store_dir_config.blood
     │   ├── store_path.blood
     │   ├── store_reference.blood

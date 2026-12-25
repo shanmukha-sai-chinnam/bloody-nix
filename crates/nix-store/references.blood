@@ -1,0 +1,167 @@
+namespace nix_store.references
+
+// Zero-FFI port of `src/libstore/references.cc` (`132` lines) and
+// `src/libstore/include/nix/store/references.hh`.
+//
+// Provides streaming/chunked reference scanning (`RefScanSink`), equal-length
+// string rewriting (`RewritingSink`), and self-reference-masked hashing
+// (`MaskedHashSink` — replaces occurrences of `modulus` with NUL bytes and
+// feeds match offsets `"|<pos>"` into the hash to prevent collision between
+// real self-refs and pre-zeroed bytes).
+
+/// Length of a Nix32 store path hash prefix (`32`).
+pub const REF_LENGTH: u64 = nix_store.store_path.HASH_LEN
+
+priv fn is_nix32_byte(b: u8) -> bool {
+    if b == 'e' || b == 'o' || b == 'u' || b == 't' {
+        return false
+    }
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z')
+}
+
+priv fn search_hashes(data: str, mut hashes: Map<str, bool>, mut seen: std.BTreeMap<str, bool>) {
+    let bytes = std.bytes.of_str(data)
+    let bv = bytes.view_of()
+    let n = bv.len()
+    let i: u64 = 0u64
+    while i <= n && n - i >= REF_LENGTH {
+        let matched = true
+        let j = REF_LENGTH
+        while j > 0u64 {
+            j -= 1u64
+            if !is_nix32_byte(bv[i + j]) {
+                i += j + 1u64
+                matched = false
+                break
+            }
+        }
+        if !matched {
+            continue
+        }
+        let cand = data[i..(i + REF_LENGTH)].clone()
+        if hashes.contains_str(cand) {
+            let _ = hashes.remove(cand)
+            let _ = seen.insert(cand, true)
+        }
+        i += 1u64
+    }
+}
+
+/// Streaming Nix32 store-path hash scanner (ports `nix::RefScanSink`).
+pub struct RefScanSink {
+    pub hashes: Map<str, bool>
+    pub seen: std.BTreeMap<str, bool>
+    pub tail: str
+}
+
+/// Creates a `RefScanSink` searching for `targets` (32-char Nix32 hash prefixes).
+pub fn new_ref_scan_sink(targets: Vec<str>) -> RefScanSink {
+    let hashes = Map.new<str, bool>()
+    for i in 0..targets.len() {
+        let _ = hashes.insert(targets[i].clone(), true)
+    }
+    RefScanSink {
+        hashes: hashes,
+        seen: std.BTreeMap.new<str, bool>(),
+        tail: "",
+    }
+}
+
+/// Feeds a chunk into `sink`, detecting references split across chunk boundaries.
+pub fn RefScanSink.feed(mut sink: RefScanSink, data: str) {
+    let tail_len = if data.len() < REF_LENGTH { data.len() } else { REF_LENGTH }
+    let bridge = "${sink.tail}${data[0..tail_len]}"
+    search_hashes(bridge, mut sink.hashes, mut sink.seen)
+    search_hashes(data, mut sink.hashes, mut sink.seen)
+
+    let rest = REF_LENGTH - tail_len
+    let kept = if rest < sink.tail.len() {
+        sink.tail[(sink.tail.len() - rest)..sink.tail.len()].clone()
+    } else {
+        sink.tail.clone()
+    }
+    sink.tail = "${kept}${data[(data.len() - tail_len)..data.len()]}"
+}
+
+/// Returns all matched reference hashes in sorted order.
+pub fn RefScanSink.found(sink: RefScanSink) -> Vec<str> {
+    let entries = sink.seen.entries_cloned()
+    let out = Vec.with_capacity<str>(entries.len())
+    for i in 0..entries.len() {
+        out.push(entries[i].0.clone())
+    }
+    out
+}
+
+/// Equal-length byte-rewriting result with recorded match offsets.
+pub struct RewriteResult {
+    pub output: Vec<u8>
+    pub matches: Vec<u64>
+}
+
+/// Replaces all non-overlapping occurrences of `from` with equal-length `to`
+/// inside `input`, recording every starting byte offset in `matches`
+/// (ports the core of `nix::RewritingSink` / `rewriteStrings`).
+pub fn rewrite_equal_bytes(input: [u8], from: [u8], to: [u8]) -> Option<RewriteResult> {
+    if from.len() != to.len() {
+        return .None
+    }
+    let out = Vec.with_capacity<u8>(input.len())
+    let matches = Vec.new<u64>()
+    let pat_len = from.len()
+    if pat_len == 0u64 {
+        for k in 0..input.len() {
+            out.push(input[k])
+        }
+        return .Some(RewriteResult { output: out, matches: matches })
+    }
+    let i: u64 = 0u64
+    let n = input.len()
+    while i < n {
+        let hit = false
+        if n - i >= pat_len {
+            hit = true
+            for j in 0..pat_len {
+                if input[i + j] != from[j] {
+                    hit = false
+                    break
+                }
+            }
+        }
+        if hit {
+            matches.push(i)
+            for j in 0..pat_len {
+                out.push(to[j])
+            }
+            i += pat_len
+        } else {
+            out.push(input[i])
+            i += 1u64
+        }
+    }
+    .Some(RewriteResult { output: out, matches: matches })
+}
+
+/// Computes the self-reference-masked hash of `data` using `algo` and `modulus`
+/// (ports `nix::MaskedHashSink`): replaces every occurrence of `modulus` with
+/// NUL bytes, hashes the rewritten bytes, then appends `"|<offset>"` for each
+/// match offset in ascending order.
+pub fn masked_hash(algo: nix_util.hash.HashAlgorithm, data: str, modulus: str) -> (nix_util.hash.Hash, u64) {
+    let db = std.bytes.of_str(data)
+    let mb = std.bytes.of_str(modulus)
+    let zeros = Vec.with_capacity<u8>(mb.len())
+    for _ in 0..mb.len() {
+        zeros.push(0u8)
+    }
+    let rw = rewrite_equal_bytes(db.view_of(), mb.view_of(), zeros.view_of())
+    let .Some(res) = rw else {
+        return (nix_util.hash.hash_bytes(algo, db.view_of()), db.len())
+    }
+    let hasher_buf = std.bytes.Bytes.with_capacity(res.output.len() + res.matches.len() * 12u64)
+    hasher_buf.push_bytes(res.output.view_of())
+    for i in 0..res.matches.len() {
+        hasher_buf.push_str("|${res.matches[i]}")
+    }
+    let h = nix_util.hash.hash_bytes(algo, hasher_buf.view_of())
+    (h, db.len())
+}

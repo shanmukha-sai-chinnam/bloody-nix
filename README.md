@@ -30,13 +30,13 @@
 | Phase 3 | Hashing + NAR (`hash`, `nar` via `std.crypto` + `std.hash.Blake3`) | Complete · verified vs `nix 2.35.6` |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Complete · see [benchmarks](docs/benchmarks.md) |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Complete · 145 / 145 tests |
-| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`1`) · `nix_store` (`14`) · `nix_expr` (`8`) · `bloody-nix-eval` | 103 modules · 251 / 251 tests |
+| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`1`) · `nix_store` (`15`) · `nix_expr` (`8`) · `bloody-nix-eval` | 104 modules · 254 / 254 tests |
 
 | Package | Contents | Verification |
 |---|---|---|
 | `nix_util` | 80 modules (`64/64` top-level `.cc`-backed + `async_util`, `cgroup`, `memory_source_accessor_json` + `alignment`, `ansicolor`, `chunked_vector`, `closure`, `lru_cache`, `memo`, `pool`, `pos_idx`, `repair_flag`, `sort`, `split`, `topo_sort`, `with_top`): see [roadmap](docs/roadmap.md) for the full 1-to-1 inventory against `upstream/nix/src/libutil` | 211 / 211 passing |
 | `nix_util_os` | Tier C FFI-isolated crate (`std.os.DirFd` / `std.os.Libc`): `file_system_at` (keeps `nix_util` 100% zero C FFI) | included in suite |
-| `nix_store` | Zero-FFI `libstore` crate (`14` modules): `store_path`, `content_address`, `store_dir_config`, `path_info`, `nar_info`, `derivations`, `outputs_spec`, `store_reference`, `downstream_placeholder`, `realisation`, `build_result`, `path_references`, `path_with_outputs`, `names` | included in suite |
+| `nix_store` | Zero-FFI `libstore` crate (`15` modules): `store_path`, `content_address`, `store_dir_config`, `path_info`, `nar_info`, `derivations`, `outputs_spec`, `store_reference`, `downstream_placeholder`, `realisation`, `build_result`, `path_references`, `path_with_outputs`, `names`, `references` | included in suite |
 | `nix_expr` | Zero-FFI `libexpr` crate (`8` modules): `search_path`, `symbol_table`, `print_literal`, `attr_path`, `lexer`, `value`, `eval_core`, `json_value` (verified vs `nix eval`) | included in suite |
 | `bloody_nix_hash` | Standalone CLI (`file`, `path`, `convert`; 376 KB release binary, zero C FFI) | 13 / 13 exact matches vs `nix 2.35.6` (MD5, SHA-1, SHA-256, SHA-512, BLAKE3) |
 | `bloody_nix_eval` | Standalone CLI (`--expr`, `--json`, `--version`; 273 KB release binary, zero C FFI) | Verified vs `nix eval` (`nix 2.35.6`) |

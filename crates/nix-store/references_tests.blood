@@ -1,0 +1,51 @@
+namespace nix_store.references
+
+// Tests for `nix_store.references`.
+
+test "RefScanSink detects Nix32 references across chunk boundaries" {
+    let r1 = "0123456789abcdfghijklmnpqrsvwxyz"
+    let r2 = "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+    let r3 = "11111111111111111111111111111111"
+    let targets = Vec.new<str>()
+    targets.push(r1.clone())
+    targets.push(r2.clone())
+    targets.push(r3)
+
+    let sink = new_ref_scan_sink(targets)
+    // Split r1 across two chunks and include r2 intact.
+    sink.feed("prefix-${r1[0..12]}")
+    sink.feed("${r1[12..32]}-mid-${r2}-end")
+    let found = sink.found()
+    assert found.len() == 2u64
+    assert found[0] == r1
+    assert found[1] == r2
+}
+
+test "rewrite_equal_bytes rejects unequal lengths and records offsets" {
+    let a = std.bytes.of_str("aa-bb-aa")
+    let f = std.bytes.of_str("aa")
+    let t = std.bytes.of_str("XX")
+    let bad = std.bytes.of_str("X")
+    assert rewrite_equal_bytes(a.view_of(), f.view_of(), bad.view_of()).is_none()
+
+    let .Some(res) = rewrite_equal_bytes(a.view_of(), f.view_of(), t.view_of()) else {
+        assert false
+        return
+    }
+    assert std.text.from_utf8_slice(res.output.view_of())? == "XX-bb-XX"
+    assert res.matches.len() == 2u64
+    assert res.matches[0] == 0u64
+    assert res.matches[1] == 6u64
+}
+
+test "masked_hash distinguishes real self-refs from pre-zeroed bytes" {
+    let modulus = "0123456789abcdfghijklmnpqrsvwxyz"
+    let real_data = "hello ${modulus} world"
+    let zero_pad = "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+    let pre_zeroed = "hello ${zero_pad} world"
+
+    let (h_real, len_real) = masked_hash(.SHA256, real_data, modulus)
+    let (h_zero, len_zero) = masked_hash(.SHA256, pre_zeroed, modulus)
+    assert len_real == len_zero
+    assert h_real != h_zero
+}
