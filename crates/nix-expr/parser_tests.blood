@@ -1,0 +1,54 @@
+namespace nix_expr.parser
+
+// Dedicated tests for `nix_expr.parser`.
+
+test "parser handles precedence, associativity, lambdas, let, rec, inherit, with, and interpolation" {
+    let a1 = parse_str("1 + 2 * 3")?
+    assert a1.format_sexpr(a1.root) == "(+ 1 (* 2 3))"
+
+    let a2 = parse_str("a -> b -> c")?
+    assert a2.format_sexpr(a2.root) == "(-> a (-> b c))"
+
+    let a3 = parse_str("let x = 1; inherit y; in x + y")?
+    assert a3.format_sexpr(a3.root) == "(let (x = 1; y = y) (+ x y))"
+
+    let a4 = parse_str("{ a, b ? 2, ... } @ args: a + b")?
+    assert a4.format_sexpr(a4.root) == "(lam args@{a,b?2,...} (+ a b))"
+
+    let a5 = parse_str("args @ { x }: x")?
+    assert a5.format_sexpr(a5.root) == "(lam args@{x} x)"
+
+    let a6 = parse_str("\"hi $${name}!\"")?
+    assert a6.format_sexpr(a6.root) == "(str \"hi \" (interp name) \"!\")"
+
+    let a7 = parse_str("rec { a = 1; b = a + 2; }.b or 0")?
+    assert a7.format_sexpr(a7.root) == "(or (select (rec a = 1; b = (+ a 2)) b) 0)"
+
+    let a8 = parse_str("with pkgs; [ a b ]")?
+    assert a8.format_sexpr(a8.root) == "(with pkgs (list a b))"
+}
+
+test "parser reports exact line:col spans on syntax errors and trailing tokens" {
+    let err_pos = try {
+        let _ = parse_str("1 +\n  )")?
+        (0u64, 0u64)
+    } catch {
+        ParseError.Syntax { line, col, .. } => (line, col)
+        ParseError.Lex { .. } => (99u64, 99u64)
+        ParseError.DepthExceeded { .. } => (98u64, 98u64)
+        ParseError.TrailingTokens { .. } => (97u64, 97u64)
+    }
+    assert err_pos == (2u64, 3u64)
+
+    let trail_ok = try {
+        let _ = parse_str("1 )")?
+        false
+    } catch {
+        ParseError.TrailingTokens { line: 1u64, col: 3u64 } => true
+        ParseError.TrailingTokens { .. } => false
+        ParseError.Syntax { .. } => false
+        ParseError.Lex { .. } => false
+        ParseError.DepthExceeded { .. } => false
+    }
+    assert trail_ok
+}

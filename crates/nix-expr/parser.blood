@@ -1,0 +1,715 @@
+namespace nix_expr.parser
+
+// Single-pass zero-FFI recursive-descent parser for Nix expressions.
+// Produces an arena-indexed `nix_expr.ast.Ast` with exact `Span` metadata
+// on every node, parsing `${...}` string interpolations and lambda bodies once.
+
+/// Errors raised while parsing Nix source text into an `Ast`.
+@derive(Eq, Show)
+pub enum ParseError {
+    Lex { err: nix_expr.lexer.LexError }
+    Syntax { message: str, line: u64, col: u64 }
+    DepthExceeded { line: u64, col: u64 }
+    TrailingTokens { line: u64, col: u64 }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn ParseError.message(err: ParseError) -> str {
+    match err {
+        .Lex { err: l } => l.message()
+        .Syntax { message, line, col } => "syntax error at ${line}:${col}: ${message}"
+        .DepthExceeded { line, col } => "maximum parse depth exceeded at ${line}:${col}"
+        .TrailingTokens { line, col } => "unexpected trailing token at ${line}:${col}"
+    }
+}
+
+pub const MAX_PARSE_DEPTH: u64 = 128u64
+
+priv struct State {
+    pub tokens: Vec<nix_expr.lexer.Token>
+    pub pos: u64
+    pub depth: u64
+    pub ast: nix_expr.ast.Ast
+}
+
+priv fn State.peek_at(s: State, offset: u64) -> nix_expr.lexer.TokenKind {
+    if offset > s.tokens.len() - s.pos {
+        return .Eof
+    }
+    let idx = s.pos + offset
+    if idx >= s.tokens.len() {
+        return .Eof
+    }
+    s.tokens[idx].kind.clone()
+}
+
+priv fn State.peek(s: State) -> nix_expr.lexer.TokenKind {
+    s.peek_at(0u64)
+}
+
+priv fn State.peek_span(s: State) -> nix_expr.lexer.Span {
+    if s.pos >= s.tokens.len() {
+        if s.tokens.len() == 0u64 {
+            return nix_expr.lexer.Span { start: 0u64, len: 0u64, line: 1u64, col: 1u64 }
+        }
+        return s.tokens[s.tokens.len() - 1u64].span
+    }
+    s.tokens[s.pos].span
+}
+
+priv fn State.bump(mut s: State) -> nix_expr.lexer.TokenKind {
+    let k = s.peek()
+    if s.pos < s.tokens.len() {
+        s.pos += 1u64
+    }
+    k
+}
+
+priv fn State.expect(mut s: State, want: nix_expr.lexer.TokenKind, label: str) fails { ParseError } {
+    let sp = s.peek_span()
+    let got = s.bump()
+    if got != want {
+        fail .Syntax { message: "expected ${label}", line: sp.line, col: sp.col }
+    }
+}
+
+priv fn enter(mut s: State) fails { ParseError } {
+    if s.depth >= MAX_PARSE_DEPTH {
+        let sp = s.peek_span()
+        fail .DepthExceeded { line: sp.line, col: sp.col }
+    }
+    s.depth += 1u64
+}
+
+priv fn leave(mut s: State) {
+    if s.depth > 0u64 {
+        s.depth -= 1u64
+    }
+}
+
+priv fn parse_string_parts(
+    mut s: State,
+    raw: str,
+    is_indented: bool,
+    base_span: nix_expr.lexer.Span,
+) -> Vec<nix_expr.ast.StringPart> fails { ParseError } {
+    let bytes = std.bytes.of_str(raw)
+    let bv = bytes.view_of()
+    let n = bv.len()
+    let parts = Vec.new<nix_expr.ast.StringPart>()
+    let buf = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+
+    while i < n {
+        let b = bv[i]
+        if !is_indented && b == '\\' && i + 1u64 < n {
+            let esc = bv[i + 1u64]
+            if esc == 'n' { buf.push_byte('\n') }
+            else if esc == 'r' { buf.push_byte('\r') }
+            else if esc == 't' { buf.push_byte('\t') }
+            else { buf.push_byte(esc) }
+            i += 2u64
+            continue
+        }
+        if is_indented && b == '\'' && i + 2u64 < n && bv[i + 1u64] == '\'' {
+            let esc = bv[i + 2u64]
+            if esc == '$' {
+                buf.push_byte('$')
+                i += 3u64
+                continue
+            }
+            if esc == '\'' {
+                buf.push_str("''")
+                i += 3u64
+                continue
+            }
+            if esc == '\\' && i + 3u64 < n {
+                let c = bv[i + 3u64]
+                if c == 'n' { buf.push_byte('\n') }
+                else if c == 'r' { buf.push_byte('\r') }
+                else if c == 't' { buf.push_byte('\t') }
+                else { buf.push_byte(c) }
+                i += 4u64
+                continue
+            }
+        }
+        if b == '$' && i + 1u64 < n && bv[i + 1u64] == '{' {
+            if buf.len() > 0u64 {
+                parts.push(.Lit { value: buf.into_str_lossy() })
+                buf = std.bytes.Bytes.new()
+            }
+            let expr_start = i + 2u64
+            let j = expr_start
+            let brace_depth: u64 = 1u64
+            while j < n && brace_depth > 0u64 {
+                if bv[j] == '{' {
+                    brace_depth += 1u64
+                } else if bv[j] == '}' {
+                    brace_depth -= 1u64
+                } else if bv[j] == '"' {
+                    j += 1u64
+                    while j < n && bv[j] != '"' {
+                        if bv[j] == '\\' && j + 1u64 < n {
+                            j += 2u64
+                        } else {
+                            j += 1u64
+                        }
+                    }
+                }
+                if brace_depth > 0u64 {
+                    j += 1u64
+                }
+            }
+            if brace_depth != 0u64 {
+                fail .Syntax {
+                    message: "unterminated string interpolation",
+                    line: base_span.line,
+                    col: base_span.col,
+                }
+            }
+            let expr_src = raw[expr_start..j].clone()
+            let sub_tokens = nix_expr.lexer.tokenize(expr_src) catch {
+                err => { fail .Lex { err: err } }
+            }
+            enter(mut s)?
+            let saved_tokens = s.tokens.clone()
+            let saved_pos = s.pos
+            s.tokens = sub_tokens
+            s.pos = 0u64
+            let expr_id = parse_expr(mut s)?
+            if s.peek() != .Eof {
+                let tsp = s.peek_span()
+                s.tokens = saved_tokens
+                s.pos = saved_pos
+                leave(mut s)
+                fail .TrailingTokens { line: tsp.line, col: tsp.col }
+            }
+            s.tokens = saved_tokens
+            s.pos = saved_pos
+            leave(mut s)
+            parts.push(.Interp { expr: expr_id })
+            i = j + 1u64
+            continue
+        }
+        buf.push_byte(b)
+        i += 1u64
+    }
+    if buf.len() > 0u64 {
+        parts.push(.Lit { value: buf.into_str_lossy() })
+    }
+    parts
+}
+
+priv fn looks_like_attrset_lambda(s: State) -> bool {
+    if s.peek() != .LBrace {
+        return false
+    }
+    let off: u64 = 1u64
+    let depth: u64 = 1u64
+    while depth > 0u64 {
+        let k = s.peek_at(off)
+        if k == .Eof {
+            return false
+        }
+        if k == .LBrace {
+            depth += 1u64
+        } else if k == .RBrace {
+            depth -= 1u64
+        }
+        off += 1u64
+    }
+    let after = s.peek_at(off)
+    after == .Colon || after == .At
+}
+
+priv fn parse_attr_name(mut s: State) -> nix_expr.ast.AttrName fails { ParseError } {
+    let sp = s.peek_span()
+    match s.peek() {
+        .Id { name } => {
+            let _ = s.bump()
+            .Static { name: name }
+        }
+        .OrKw => {
+            let _ = s.bump()
+            .Static { name: "or" }
+        }
+        .StrLit { value } => {
+            let _ = s.bump()
+            let parts = parse_string_parts(mut s, value, false, sp)?
+            if parts.len() == 0u64 {
+                return .Static { name: "" }
+            }
+            if parts.len() == 1u64 {
+                if parts[0] is .Lit { value: lit } {
+                    return .Static { name: lit.clone() }
+                }
+            }
+            let sid = s.ast.push(.Str { parts: parts, indented: false }, sp)
+            .Dynamic { expr: sid }
+        }
+        .DollarLBrace => {
+            let _ = s.bump()
+            let eid = parse_expr(mut s)?
+            s.expect(.RBrace, "'}'")?
+            .Dynamic { expr: eid }
+        }
+        _ => { fail .Syntax { message: "expected attribute name", line: sp.line, col: sp.col } }
+    }
+}
+
+priv fn parse_attr_path(mut s: State) -> Vec<nix_expr.ast.AttrName> fails { ParseError } {
+    let path = Vec.new<nix_expr.ast.AttrName>()
+    path.push(parse_attr_name(mut s)?)
+    while s.peek() == .Dot {
+        let _ = s.bump()
+        path.push(parse_attr_name(mut s)?)
+    }
+    path
+}
+
+priv fn parse_inherit(mut s: State, mut out: Vec<nix_expr.ast.AttrBinding>) fails { ParseError } {
+    let sp = s.peek_span()
+    s.expect(.Inherit, "'inherit'")?
+    let from_expr: Option<nix_expr.ast.ExprId> = if s.peek() == .LParen {
+        let _ = s.bump()
+        let e = parse_expr(mut s)?
+        s.expect(.RParen, "')'")?
+        .Some(e)
+    } else {
+        .None
+    }
+    while s.peek() != .Semicolon && s.peek() != .Eof {
+        let nsp = s.peek_span()
+        let name = match s.bump() {
+            .Id { name } => name
+            .OrKw => "or"
+            _ => { fail .Syntax { message: "expected identifier in inherit", line: nsp.line, col: nsp.col } }
+        }
+        let val_id = match from_expr {
+            .Some(src_id) => s.ast.push(
+                .Select {
+                    target: src_id,
+                    path: [.Static { name: name.clone() }],
+                    default: .None,
+                },
+                nsp,
+            )
+            .None => s.ast.push(.Var { name: name.clone() }, nsp)
+        }
+        out.push(nix_expr.ast.AttrBinding {
+            path: [.Static { name: name }],
+            value: val_id,
+            is_inherit: true,
+            span: sp,
+        })
+    }
+    s.expect(.Semicolon, "';'")?
+}
+
+priv fn parse_bindings(mut s: State, end_tok: nix_expr.lexer.TokenKind) -> Vec<nix_expr.ast.AttrBinding> fails { ParseError } {
+    let bindings = Vec.new<nix_expr.ast.AttrBinding>()
+    while s.peek() != end_tok && s.peek() != .Eof {
+        if s.peek() == .Inherit {
+            parse_inherit(mut s, mut bindings)?
+            continue
+        }
+        let sp = s.peek_span()
+        let path = parse_attr_path(mut s)?
+        s.expect(.Assign, "'='")?
+        let val = parse_expr(mut s)?
+        s.expect(.Semicolon, "';'")?
+        bindings.push(nix_expr.ast.AttrBinding {
+            path: path,
+            value: val,
+            is_inherit: false,
+            span: sp,
+        })
+    }
+    bindings
+}
+
+priv fn parse_attrset_lambda_param(mut s: State) -> nix_expr.ast.FormalParam fails { ParseError } {
+    s.expect(.LBrace, "'{'")?
+    let formals = Vec.new<(str, Option<nix_expr.ast.ExprId>)>()
+    let ellipsis = false
+    while s.peek() != .RBrace && s.peek() != .Eof {
+        if s.peek() == .Ellipsis {
+            let _ = s.bump()
+            ellipsis = true
+            break
+        }
+        let sp = s.peek_span()
+        let name = match s.bump() {
+            .Id { name } => name
+            _ => { fail .Syntax { message: "expected formal parameter name", line: sp.line, col: sp.col } }
+        }
+        let def_opt: Option<nix_expr.ast.ExprId> = if s.peek() == .Question {
+            let _ = s.bump()
+            .Some(parse_expr(mut s)?)
+        } else {
+            .None
+        }
+        formals.push((name, def_opt))
+        if s.peek() == .Comma {
+            let _ = s.bump()
+        } else {
+            break
+        }
+    }
+    s.expect(.RBrace, "'}'")?
+    let at_name: Option<str> = if s.peek() == .At {
+        let _ = s.bump()
+        let asp = s.peek_span()
+        match s.bump() {
+            .Id { name } => .Some(name)
+            _ => { fail .Syntax { message: "expected identifier after '@'", line: asp.line, col: asp.col } }
+        }
+    } else {
+        .None
+    }
+    s.expect(.Colon, "':'")?
+    .AttrSet { formals: formals, ellipsis: ellipsis, at_name: at_name }
+}
+
+priv fn can_start_atom(k: nix_expr.lexer.TokenKind) -> bool {
+    match k {
+        .Id { .. } => true
+        .IntLit { .. } => true
+        .FloatLit { .. } => true
+        .StrLit { .. } => true
+        .IndStrLit { .. } => true
+        .PathLit { .. } => true
+        .SPath { .. } => true
+        .LParen => true
+        .LBracket => true
+        .LBrace => true
+        .Rec => true
+        _ => false
+    }
+}
+
+priv fn parse_expr(mut s: State) -> nix_expr.ast.ExprId fails { ParseError } {
+    enter(mut s)?
+    let sp = s.peek_span()
+    let k = s.peek()
+
+    let out = if k == .If {
+        let _ = s.bump()
+        let cond = parse_expr(mut s)?
+        s.expect(.Then, "'then'")?
+        let then_b = parse_expr(mut s)?
+        s.expect(.Else, "'else'")?
+        let else_b = parse_expr(mut s)?
+        s.ast.push(.If { cond: cond, then_branch: then_b, else_branch: else_b }, sp)
+    } else if k == .Assert {
+        let _ = s.bump()
+        let cond = parse_expr(mut s)?
+        s.expect(.Semicolon, "';'")?
+        let body = parse_expr(mut s)?
+        s.ast.push(.Assert { cond: cond, body: body }, sp)
+    } else if k == .With {
+        let _ = s.bump()
+        let env_e = parse_expr(mut s)?
+        s.expect(.Semicolon, "';'")?
+        let body = parse_expr(mut s)?
+        s.ast.push(.With { env_expr: env_e, body: body }, sp)
+    } else if k == .Let {
+        let _ = s.bump()
+        let bindings = parse_bindings(mut s, .In)?
+        s.expect(.In, "'in'")?
+        let body = parse_expr(mut s)?
+        s.ast.push(.Let { bindings: bindings, body: body }, sp)
+    } else if looks_like_attrset_lambda(s) {
+        let param = parse_attrset_lambda_param(mut s)?
+        let body = parse_expr(mut s)?
+        s.ast.push(.Lambda { param: param, body: body }, sp)
+    } else if k is .Id { name } && s.peek_at(1u64) == .Colon {
+        let _ = s.bump()
+        let _ = s.bump()
+        let body = parse_expr(mut s)?
+        s.ast.push(.Lambda { param: .Ident { name: name.clone() }, body: body }, sp)
+    } else if k is .Id { name } && s.peek_at(1u64) == .At && s.peek_at(2u64) == .LBrace {
+        let _ = s.bump()
+        let _ = s.bump()
+        let p = parse_attrset_lambda_param(mut s)?
+        let param: nix_expr.ast.FormalParam = match p {
+            .AttrSet { formals, ellipsis, at_name: _ } => .AttrSet {
+                formals: formals,
+                ellipsis: ellipsis,
+                at_name: .Some(name.clone()),
+            }
+            .Ident { name: n } => .Ident { name: n }
+        }
+        let body = parse_expr(mut s)?
+        s.ast.push(.Lambda { param: param, body: body }, sp)
+    } else {
+        parse_impl(mut s)?
+    }
+    leave(mut s)
+    out
+}
+
+priv fn parse_impl(mut s: State) -> nix_expr.ast.ExprId fails { ParseError } {
+    let sp = s.peek_span()
+    let left = parse_or(mut s)?
+    if s.peek() == .Impl {
+        let _ = s.bump()
+        let right = parse_impl(mut s)?
+        return s.ast.push(.Binary { op: .Impl, left: left, right: right }, sp)
+    }
+    left
+}
+
+priv fn parse_or(mut s: State) -> nix_expr.ast.ExprId fails { ParseError } {
+    let sp = s.peek_span()
+    let left = parse_and(mut s)?
+    while s.peek() == .Or {
+        let _ = s.bump()
+        let right = parse_and(mut s)?
+        left = s.ast.push(.Binary { op: .Or, left: left, right: right }, sp)
+    }
+    left
+}
+
+priv fn parse_and(mut s: State) -> nix_expr.ast.ExprId fails { ParseError } {
+    let sp = s.peek_span()
+    let left = parse_eq(mut s)?
+    while s.peek() == .And {
+        let _ = s.bump()
+        let right = parse_eq(mut s)?
+        left = s.ast.push(.Binary { op: .And, left: left, right: right }, sp)
+    }
+    left
+}
+
+priv fn parse_eq(mut s: State) -> nix_expr.ast.ExprId fails { ParseError } {
+    let sp = s.peek_span()
+    let left = parse_cmp(mut s)?
+    if s.peek() == .Eq {
+        let _ = s.bump()
+        let right = parse_cmp(mut s)?
+        return s.ast.push(.Binary { op: .Eq, left: left, right: right }, sp)
+    }
+    if s.peek() == .Neq {
+        let _ = s.bump()
+        let right = parse_cmp(mut s)?
+        return s.ast.push(.Binary { op: .Neq, left: left, right: right }, sp)
+    }
+    left
+}
+
+priv fn parse_cmp(mut s: State) -> nix_expr.ast.ExprId fails { ParseError } {
+    let sp = s.peek_span()
+    let left = parse_update(mut s)?
+    let op_opt: Option<nix_expr.ast.BinOp> = match s.peek() {
+        .Lt => .Some(.Lt)
+        .Leq => .Some(.Leq)
+        .Gt => .Some(.Gt)
+        .Geq => .Some(.Geq)
+        _ => .None
+    }
+    if op_opt is .Some(op) {
+        let _ = s.bump()
+        let right = parse_update(mut s)?
+        return s.ast.push(.Binary { op: op, left: left, right: right }, sp)
+    }
+    left
+}
+
+priv fn parse_update(mut s: State) -> nix_expr.ast.ExprId fails { ParseError } {
+    let sp = s.peek_span()
+    let left = parse_not(mut s)?
+    if s.peek() == .Update {
+        let _ = s.bump()
+        let right = parse_update(mut s)?
+        return s.ast.push(.Binary { op: .Update, left: left, right: right }, sp)
+    }
+    left
+}
+
+priv fn parse_not(mut s: State) -> nix_expr.ast.ExprId fails { ParseError } {
+    let sp = s.peek_span()
+    if s.peek() == .Bang {
+        let _ = s.bump()
+        let operand = parse_not(mut s)?
+        return s.ast.push(.Unary { op: .Not, operand: operand }, sp)
+    }
+    parse_concat(mut s)?
+}
+
+priv fn parse_concat(mut s: State) -> nix_expr.ast.ExprId fails { ParseError } {
+    let sp = s.peek_span()
+    let left = parse_add(mut s)?
+    if s.peek() == .Concat {
+        let _ = s.bump()
+        let right = parse_concat(mut s)?
+        return s.ast.push(.Binary { op: .Concat, left: left, right: right }, sp)
+    }
+    left
+}
+
+priv fn parse_add(mut s: State) -> nix_expr.ast.ExprId fails { ParseError } {
+    let sp = s.peek_span()
+    let left = parse_mul(mut s)?
+    while s.peek() == .Plus || s.peek() == .Minus {
+        let op: nix_expr.ast.BinOp = if s.bump() == .Plus { .Add } else { .Sub }
+        let right = parse_mul(mut s)?
+        left = s.ast.push(.Binary { op: op, left: left, right: right }, sp)
+    }
+    left
+}
+
+priv fn parse_mul(mut s: State) -> nix_expr.ast.ExprId fails { ParseError } {
+    let sp = s.peek_span()
+    let left = parse_neg(mut s)?
+    while s.peek() == .Star || s.peek() == .Slash {
+        let op: nix_expr.ast.BinOp = if s.bump() == .Star { .Mul } else { .Div }
+        let right = parse_neg(mut s)?
+        left = s.ast.push(.Binary { op: op, left: left, right: right }, sp)
+    }
+    left
+}
+
+priv fn parse_neg(mut s: State) -> nix_expr.ast.ExprId fails { ParseError } {
+    let sp = s.peek_span()
+    if s.peek() == .Minus {
+        let _ = s.bump()
+        let operand = parse_neg(mut s)?
+        return s.ast.push(.Unary { op: .Neg, operand: operand }, sp)
+    }
+    parse_has_attr(mut s)?
+}
+
+priv fn parse_has_attr(mut s: State) -> nix_expr.ast.ExprId fails { ParseError } {
+    let sp = s.peek_span()
+    let target = parse_app(mut s)?
+    if s.peek() == .Question {
+        let _ = s.bump()
+        let path = parse_attr_path(mut s)?
+        return s.ast.push(.HasAttr { target: target, path: path }, sp)
+    }
+    target
+}
+
+priv fn parse_app(mut s: State) -> nix_expr.ast.ExprId fails { ParseError } {
+    let sp = s.peek_span()
+    let func = parse_select(mut s)?
+    while can_start_atom(s.peek()) {
+        let arg = parse_select(mut s)?
+        func = s.ast.push(.App { func: func, arg: arg }, sp)
+    }
+    func
+}
+
+priv fn parse_select(mut s: State) -> nix_expr.ast.ExprId fails { ParseError } {
+    let sp = s.peek_span()
+    let target = parse_atom(mut s)?
+    if s.peek() == .Dot {
+        let _ = s.bump()
+        let path = parse_attr_path(mut s)?
+        let default_opt: Option<nix_expr.ast.ExprId> = if s.peek() == .OrKw {
+            let _ = s.bump()
+            .Some(parse_select(mut s)?)
+        } else {
+            .None
+        }
+        return s.ast.push(.Select { target: target, path: path, default: default_opt }, sp)
+    }
+    target
+}
+
+priv fn parse_atom(mut s: State) -> nix_expr.ast.ExprId fails { ParseError } {
+    let sp = s.peek_span()
+    match s.peek() {
+        .Id { name } => {
+            let _ = s.bump()
+            if name == "null" {
+                return s.ast.push(.Null, sp)
+            }
+            if name == "true" {
+                return s.ast.push(.Bool { value: true }, sp)
+            }
+            if name == "false" {
+                return s.ast.push(.Bool { value: false }, sp)
+            }
+            s.ast.push(.Var { name: name }, sp)
+        }
+        .IntLit { value } => {
+            let _ = s.bump()
+            s.ast.push(.Int { value: value }, sp)
+        }
+        .FloatLit { raw } => {
+            let _ = s.bump()
+            s.ast.push(.Float { raw: raw }, sp)
+        }
+        .StrLit { value } => {
+            let _ = s.bump()
+            let parts = parse_string_parts(mut s, value, false, sp)?
+            s.ast.push(.Str { parts: parts, indented: false }, sp)
+        }
+        .IndStrLit { value } => {
+            let _ = s.bump()
+            let parts = parse_string_parts(mut s, value, true, sp)?
+            s.ast.push(.Str { parts: parts, indented: true }, sp)
+        }
+        .PathLit { value } => {
+            let _ = s.bump()
+            s.ast.push(.Path { value: value }, sp)
+        }
+        .SPath { value } => {
+            let _ = s.bump()
+            s.ast.push(.SPath { value: value }, sp)
+        }
+        .LParen => {
+            let _ = s.bump()
+            let inner = parse_expr(mut s)?
+            s.expect(.RParen, "')'")?
+            inner
+        }
+        .LBracket => {
+            let _ = s.bump()
+            let items = Vec.new<nix_expr.ast.ExprId>()
+            while s.peek() != .RBracket && s.peek() != .Eof {
+                items.push(parse_select(mut s)?)
+            }
+            s.expect(.RBracket, "']'")?
+            s.ast.push(.List { items: items }, sp)
+        }
+        .Rec => {
+            let _ = s.bump()
+            s.expect(.LBrace, "'{'")?
+            let bindings = parse_bindings(mut s, .RBrace)?
+            s.expect(.RBrace, "'}'")?
+            s.ast.push(.Attrs { recursive: true, bindings: bindings }, sp)
+        }
+        .LBrace => {
+            let _ = s.bump()
+            let bindings = parse_bindings(mut s, .RBrace)?
+            s.expect(.RBrace, "'}'")?
+            s.ast.push(.Attrs { recursive: false, bindings: bindings }, sp)
+        }
+        _ => {
+            fail .Syntax { message: "unexpected token in expression", line: sp.line, col: sp.col }
+        }
+    }
+}
+
+/// Parses a Nix expression string into a complete arena-indexed `Ast`.
+pub fn parse_str(src: str) -> nix_expr.ast.Ast fails { ParseError } {
+    let tokens = nix_expr.lexer.tokenize(src) catch {
+        err => { fail .Lex { err: err } }
+    }
+    let s = State {
+        tokens: tokens,
+        pos: 0u64,
+        depth: 0u64,
+        ast: nix_expr.ast.new_ast(),
+    }
+    let root = parse_expr(mut s)?
+    if s.peek() != .Eof {
+        let sp = s.peek_span()
+        fail .TrailingTokens { line: sp.line, col: sp.col }
+    }
+    s.ast.root = root
+    s.ast
+}
