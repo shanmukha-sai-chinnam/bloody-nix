@@ -1,0 +1,108 @@
+namespace nix_store.http_binary_cache_store
+
+// Tests for `nix_store.http_binary_cache_store`.
+
+test "http_binary_cache_store validates authority, trims trailing slashes, and resolves requests" {
+    let store_cfg = nix_store.store_dir_config.default_config()
+
+    // Empty authority rejected when force_http=false.
+    let bad = try {
+        let _ = make_config(store_cfg, "https:///cache", false)?
+        false
+    } catch {
+        HttpCacheError.MissingAuthority { scheme } => scheme == "https"
+        HttpCacheError.BadUrl { .. } => false
+        HttpCacheError.Disabled { .. } => false
+        HttpCacheError.Cycle { .. } => false
+        HttpCacheError.NoSuchFile { .. } => false
+        HttpCacheError.UploadFailed { .. } => false
+    }
+    assert bad
+
+    // file:// allowed when force_http=true.
+    let file_cfg = make_config(store_cfg, "file:///tmp/cache/", true)?
+    assert file_cfg.cache_uri.scheme == "file"
+
+    // Trailing slash trimmed; relative nar URL keeps path prefix and query param.
+    let cfg = make_config(store_cfg, "https://cache.example.org/nix///", false)?
+    cfg.tls_cert = .Some("/etc/ssl/client.pem")
+    cfg.tls_key = .Some("/etc/ssl/client.key")
+    cfg.retries = RetryOverrides {
+        delay_ms: .Some(50u64),
+        delay_rate_limited_ms: .None,
+        max_delay_ms: .Some(5000u64),
+        attempts: .Some(3u64),
+    }
+    let store = new_store(cfg)
+
+    let same = store.make_request("nar/abc.nar?hash=xyz")?
+    assert same.url.to_str()? == "https://cache.example.org/nix/nar/abc.nar?hash=xyz"
+    assert same.tls_cert == .Some("/etc/ssl/client.pem")
+    assert same.tls_key == .Some("/etc/ssl/client.key")
+    assert same.retries.attempts == .Some(3u64)
+
+    // Cross-origin absolute redirect strips TLS client cert/key.
+    let other = store.make_request("https://cdn.other.org/nar/abc.nar")?
+    assert other.tls_cert.is_none()
+    assert other.tls_key.is_none()
+
+    // S3 base query params inherited when relative path has none.
+    let s3_cfg = make_config(store_cfg, "s3://my-bucket/cache?region=eu-west-1", false)?
+    let s3_store = new_store(s3_cfg)
+    let s3_req = s3_store.make_request("nix-cache-info")?
+    assert s3_req.url.query.lookup("region") == .Some("eu-west-1")
+}
+
+test "http_binary_cache_store handles compression selection, 60s disable backoff, and topo sort" {
+    let store_cfg = nix_store.store_dir_config.default_config()
+    let cfg = make_config(store_cfg, "https://cache.nixos.org", false)?
+    cfg.narinfo_compression = .Some(.Zstd)
+    cfg.ls_compression = .Some(.Brotli)
+    cfg.log_compression = .Some(.Xz)
+    let store = new_store(cfg)
+
+    assert store.get_compression_method("abc.narinfo") == .Some(.Zstd)
+    assert store.get_compression_method("abc.ls") == .Some(.Brotli)
+    assert store.get_compression_method("log/drv.drv") == .Some(.Xz)
+    assert store.get_compression_method("nar/abc.nar") == .None
+
+    // Circuit breaker disables for 60s and auto-re-enables after now > until.
+    store.check_enabled(100i64)?
+    store.disable("503 Service Unavailable", 100i64)
+    let still_off = try {
+        store.check_enabled(160i64)?
+        false
+    } catch {
+        HttpCacheError.Disabled { until, .. } => until == 160i64
+        HttpCacheError.MissingAuthority { .. } => false
+        HttpCacheError.BadUrl { .. } => false
+        HttpCacheError.Cycle { .. } => false
+        HttpCacheError.NoSuchFile { .. } => false
+        HttpCacheError.UploadFailed { .. } => false
+    }
+    assert still_off
+    store.check_enabled(161i64)?
+
+    // topo_sort_paths orders dependents before dependencies and detects cycles.
+    let g = Map.new<str, Vec<str>>()
+    let _ = g.insert("b", ["a"])
+    let _ = g.insert("a", [])
+    let sorted = topo_sort_paths(["a", "b"], g)?
+    assert sorted == ["b", "a"]
+
+    let cyc = Map.new<str, Vec<str>>()
+    let _ = cyc.insert("a", ["b"])
+    let _ = cyc.insert("b", ["a"])
+    let saw_cycle = try {
+        let _ = topo_sort_paths(["a", "b"], cyc)?
+        false
+    } catch {
+        HttpCacheError.Cycle { .. } => true
+        HttpCacheError.MissingAuthority { .. } => false
+        HttpCacheError.BadUrl { .. } => false
+        HttpCacheError.Disabled { .. } => false
+        HttpCacheError.NoSuchFile { .. } => false
+        HttpCacheError.UploadFailed { .. } => false
+    }
+    assert saw_cycle
+}

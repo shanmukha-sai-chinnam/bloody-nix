@@ -1,0 +1,268 @@
+namespace nix_store.http_binary_cache_store
+
+// Zero-FFI port of `src/libstore/http-binary-cache-store.cc` (`385` lines).
+//
+// Models Nix's HTTP/HTTPS (and `_NIX_FORCE_HTTP=1` `file://`) binary cache store:
+// - Scheme allowlist and non-empty authority validation (trailing empty path
+//   segments stripped).
+// - `make_request`: trailing-slash relative URL resolution (preserving
+//   narinfo `?hash=...` query strings), S3 base-query inheritance, same-origin
+//   TLS client cert/key gating, and per-substituter retry overrides.
+// - Compression selection by path suffix/prefix (`.narinfo`, `.ls`, `log/`).
+// - Temporary `60`s circuit-breaker disable/re-enable (`disable`, `check_enabled`).
+// - `topo_sort_paths` reusing `nix_util.topo_sort.topo_sort`.
+//
+// Deferred: live libcurl/HTTP transport (`FileTransfer::download`/`upload`),
+// `UploadToHTTP` network streaming, and global `NarInfoDiskCache::get` singleton.
+
+/// Duration a failing HTTP substituter is disabled (`60`s, matching upstream).
+pub const DISABLE_DURATION_SECS: i64 = 60i64
+
+/// Errors raised by `HttpBinaryCacheStore` configuration and state checks.
+@derive(Eq, Show)
+pub enum HttpCacheError {
+    MissingAuthority { scheme: str }
+    BadUrl { err: nix_util.url.BadURL }
+    Disabled { uri: str, until: i64, cause: str }
+    Cycle { path: str, parent: str }
+    NoSuchFile { path: str, uri: str }
+    UploadFailed { uri: str, msg: str }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn HttpCacheError.message(err: HttpCacheError) -> str {
+    match err {
+        .MissingAuthority { scheme } => "`${scheme}` Store requires a non-empty authority in Store URL"
+        .BadUrl { err: e } => "${e}"
+        .Disabled { uri, cause, .. } => "substituter '${uri}' is temporarily disabled: ${cause}"
+        .Cycle { path, parent } => "cycle detected in the references of '${path}' from '${parent}'"
+        .NoSuchFile { path, uri } => "file '${path}' does not exist in binary cache '${uri}'"
+        .UploadFailed { uri, msg } => "while uploading to HTTP binary cache at '${uri}': ${msg}"
+    }
+}
+
+/// Optional per-substituter retry overrides (propagated onto each request).
+@derive(Copy, Eq, Show)
+pub struct RetryOverrides {
+    pub delay_ms: Option<u64>
+    pub delay_rate_limited_ms: Option<u64>
+    pub max_delay_ms: Option<u64>
+    pub attempts: Option<u64>
+}
+
+/// Returns empty `RetryOverrides`.
+pub fn no_retry_overrides() -> RetryOverrides {
+    RetryOverrides {
+        delay_ms: .None,
+        delay_rate_limited_ms: .None,
+        max_delay_ms: .None,
+        attempts: .None,
+    }
+}
+
+/// Configuration for an HTTP binary cache store.
+@derive(Eq, Show)
+pub struct HttpBinaryCacheConfig {
+    pub store_cfg: nix_store.store_dir_config.StoreDirConfig
+    pub cache_uri: nix_util.url.ParsedURL
+    pub narinfo_compression: Option<nix_util.compression_algo.CompressionAlgo>
+    pub ls_compression: Option<nix_util.compression_algo.CompressionAlgo>
+    pub log_compression: Option<nix_util.compression_algo.CompressionAlgo>
+    pub tls_cert: Option<str>
+    pub tls_key: Option<str>
+    pub retries: RetryOverrides
+}
+
+/// Prepared request returned by `make_request` (ports `FileTransferRequest`).
+@derive(Eq, Show)
+pub struct CacheRequest {
+    pub url: nix_util.url.ParsedURL
+    pub tls_cert: Option<str>
+    pub tls_key: Option<str>
+    pub retries: RetryOverrides
+}
+
+/// Circuit-breaker disabled state (ports `HttpBinaryCacheStore::Disabled`).
+@derive(Eq, Show)
+pub struct DisabledState {
+    pub until: i64
+    pub cause: str
+}
+
+/// HTTP binary cache store state.
+@derive(Eq, Show)
+pub struct HttpBinaryCacheStore {
+    pub config: HttpBinaryCacheConfig
+    pub disabled: Option<DisabledState>
+}
+
+/// Returns supported URI schemes (`["http", "https"]`, plus `"file"` if `force_http`).
+pub fn uri_schemes(force_http: bool) -> Vec<str> {
+    if force_http {
+        ["http", "https", "file"]
+    } else {
+        ["http", "https"]
+    }
+}
+
+/// Constructs a validated `HttpBinaryCacheConfig`, enforcing non-empty authority
+/// unless `force_http` is enabled and trimming trailing empty path segments.
+pub fn make_config(
+    store_cfg: nix_store.store_dir_config.StoreDirConfig,
+    raw_uri: str,
+    force_http: bool,
+) -> HttpBinaryCacheConfig fails { HttpCacheError } {
+    let parsed = nix_util.url.parse_url(raw_uri, false) catch {
+        err => { fail .BadUrl { err: err } }
+    }
+    let has_host = match parsed.authority {
+        .Some(a) => !a.host.is_empty()
+        .None => false
+    }
+    if !force_http && !has_host {
+        fail .MissingAuthority { scheme: parsed.scheme.clone() }
+    }
+    let path = parsed.path.clone()
+    while !path.is_empty() && path[path.len() - 1u64].is_empty() {
+        let _ = path.pop() ?? ""
+    }
+    let clean_uri = nix_util.url.ParsedURL {
+        scheme: parsed.scheme,
+        authority: parsed.authority,
+        path: path,
+        query: parsed.query,
+        fragment: parsed.fragment,
+    }
+    HttpBinaryCacheConfig {
+        store_cfg: store_cfg.clone(),
+        cache_uri: clean_uri,
+        narinfo_compression: .None,
+        ls_compression: .None,
+        log_compression: .None,
+        tls_cert: .None,
+        tls_key: .None,
+        retries: no_retry_overrides(),
+    }
+}
+
+/// Creates a new enabled `HttpBinaryCacheStore`.
+pub fn new_store(config: HttpBinaryCacheConfig) -> HttpBinaryCacheStore {
+    HttpBinaryCacheStore {
+        config: config.clone(),
+        disabled: .None,
+    }
+}
+
+/// Renders the human-readable cache URI string.
+pub fn HttpBinaryCacheConfig.human_uri(cfg: HttpBinaryCacheConfig) -> str fails { HttpCacheError } {
+    cfg.cache_uri.to_str() catch {
+        err => { fail .BadUrl { err: err } }
+    }
+}
+
+/// Selects the configured compression algorithm for `path`
+/// (ports `HttpBinaryCacheStore::getCompressionMethod`).
+pub fn HttpBinaryCacheStore.get_compression_method(
+    s: HttpBinaryCacheStore,
+    path: str,
+) -> Option<nix_util.compression_algo.CompressionAlgo> {
+    if path.ends_with(".narinfo") && s.config.narinfo_compression.is_some() {
+        return s.config.narinfo_compression
+    }
+    if path.ends_with(".ls") && s.config.ls_compression.is_some() {
+        return s.config.ls_compression
+    }
+    if path.starts_with("log/") && s.config.log_compression.is_some() {
+        return s.config.log_compression
+    }
+    .None
+}
+
+/// Disables the cache for `DISABLE_DURATION_SECS` (`60`s) if not already disabled
+/// (ports `HttpBinaryCacheStore::disable`).
+pub fn HttpBinaryCacheStore.disable(mut s: HttpBinaryCacheStore, cause: str, now: i64) {
+    if s.disabled.is_some() {
+        return
+    }
+    s.disabled = .Some(DisabledState {
+        until: now + DISABLE_DURATION_SECS,
+        cause: cause.clone(),
+    })
+}
+
+/// Verifies the cache is enabled, automatically re-enabling once `now > until`
+/// (ports `HttpBinaryCacheStore::checkEnabled`).
+pub fn HttpBinaryCacheStore.check_enabled(
+    mut s: HttpBinaryCacheStore,
+    now: i64,
+) fails { HttpCacheError } {
+    let .Some(st) = s.disabled else {
+        return
+    }
+    if now > st.until {
+        s.disabled = .None
+        return
+    }
+    let uri = s.config.human_uri()?
+    fail .Disabled { uri: uri, until: st.until, cause: st.cause }
+}
+
+/// Resolves a relative or absolute binary-cache path against `cache_uri`
+/// (ports `HttpBinaryCacheStore::makeRequest`).
+///
+/// - Appends a trailing empty segment when `cache_uri.path` is non-empty so the
+///   last prefix segment is preserved during RFC 3986 relative resolution.
+/// - Inherits `cache_uri.query` for `s3://` URLs when the relative URL has no query.
+/// - Attaches `tls_cert` / `tls_key` **only** when scheme and authority match.
+pub fn HttpBinaryCacheStore.make_request(
+    s: HttpBinaryCacheStore,
+    path: str,
+) -> CacheRequest fails { HttpCacheError } {
+    let base_path = s.config.cache_uri.path.clone()
+    if !base_path.is_empty() {
+        base_path.push("")
+    }
+    let base = nix_util.url.ParsedURL {
+        scheme: s.config.cache_uri.scheme.clone(),
+        authority: s.config.cache_uri.authority.clone(),
+        path: base_path,
+        query: s.config.cache_uri.query.clone(),
+        fragment: s.config.cache_uri.fragment.clone(),
+    }
+    let resolved = nix_util.url.parse_url_relative(path, base) catch {
+        err => { fail .BadUrl { err: err } }
+    }
+    if s.config.cache_uri.scheme == "s3" && resolved.query.is_empty() {
+        resolved = nix_util.url.ParsedURL {
+            scheme: resolved.scheme,
+            authority: resolved.authority,
+            path: resolved.path,
+            query: s.config.cache_uri.query.clone(),
+            fragment: resolved.fragment,
+        }
+    }
+    let same_origin = resolved.scheme == s.config.cache_uri.scheme
+        && resolved.authority == s.config.cache_uri.authority
+    let cert: Option<str> = if same_origin { s.config.tls_cert.clone() } else { .None }
+    let key: Option<str> = if same_origin { s.config.tls_key.clone() } else { .None }
+    CacheRequest {
+        url: resolved,
+        tls_cert: cert,
+        tls_key: key,
+        retries: s.config.retries,
+    }
+}
+
+/// Topologically sorts `paths` using `references_by_path` (ports `HttpBinaryCacheStore::topoSortPaths`),
+/// failing with `HttpCacheError.Cycle` on reference cycles.
+pub fn topo_sort_paths(
+    paths: [str],
+    references_by_path: Map<str, Vec<str>>,
+) -> Vec<str> fails { HttpCacheError } {
+    match nix_util.topo_sort.topo_sort(paths, references_by_path) {
+        .Sorted { items } => items
+        .CycleDetected { cycle } => {
+            fail .Cycle { path: cycle.path, parent: cycle.parent }
+        }
+    }
+}
