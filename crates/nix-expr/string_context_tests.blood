@@ -1,0 +1,76 @@
+namespace nix_expr.string_context
+
+// Dedicated tests for `nix_expr.string_context`.
+
+priv fn is_dyn_disabled(raw: str) -> bool {
+    try {
+        let _ = parse_elem(raw, false)?
+        false
+    } catch {
+        BadContextElem.DynamicDerivationsDisabled { .. } => true
+        BadContextElem.Empty { .. } => false
+        BadContextElem.MissingSecondBang { .. } => false
+        BadContextElem.UnexpectedBang { .. } => false
+        BadContextElem.EmptyOutput { .. } => false
+        BadContextElem.StorePath { .. } => false
+    }
+}
+
+priv fn check_err_kind(raw: str) -> str {
+    try {
+        let _ = parse_elem(raw, false)?
+        "ok"
+    } catch {
+        BadContextElem.Empty { .. } => "empty"
+        BadContextElem.MissingSecondBang { .. } => "missing_second_bang"
+        BadContextElem.UnexpectedBang { .. } => "unexpected_bang"
+        BadContextElem.EmptyOutput { .. } => "empty_output"
+        BadContextElem.DynamicDerivationsDisabled { .. } => "dyn_disabled"
+        BadContextElem.StorePath { .. } => "store_path"
+    }
+}
+
+test "string_context parses, formats, and displays Opaque, DrvDeep, and Built elements" {
+    let store = nix_store.store_dir_config.default_config()
+    let sp = "00000000000000000000000000000000-foo"
+    let drv = "11111111111111111111111111111111-bar.drv"
+
+    let op = parse_elem(sp, false)?
+    assert op.to_str() == sp
+    assert op.display(store) == "/nix/store/${sp}"
+
+    let dd = parse_elem("=${drv}", false)?
+    assert dd.to_str() == "=${drv}"
+    assert dd.display(store) == "/nix/store/${drv} (deep)"
+
+    let blt = parse_elem("!out!${drv}", false)?
+    assert blt.to_str() == "!out!${drv}"
+    assert blt.display(store) == "/nix/store/${drv}!out"
+
+    // Nested dynamic-derivation context gated on allow_dynamic_drvs.
+    let dyn_raw = "!out!inner!${drv}"
+    assert is_dyn_disabled(dyn_raw)
+    let dyn_ok = parse_elem(dyn_raw, true)?
+    assert dyn_ok.to_str() == dyn_raw
+    assert dyn_ok.display(store) == "/nix/store/${drv}!inner!out"
+
+    // Context set merges and deduplicates in sorted order.
+    let a = empty()
+    assert a.is_empty()
+    a.insert(op)
+    a.insert(blt)
+    let b = empty()
+    b.insert(dd)
+    a.merge(b)
+    assert a.len() == 3u64
+    assert a.keys_sorted() == ["!out!${drv}", sp, "=${drv}"]
+    a.clear()
+    assert a.is_empty()
+}
+
+test "string_context rejects empty, missing-second-bang, and unexpected-bang inputs" {
+    assert check_err_kind("") == "empty"
+    assert check_err_kind("!out") == "missing_second_bang"
+    assert check_err_kind("foo!bar") == "unexpected_bang"
+    assert check_err_kind("!!00000000000000000000000000000000-foo.drv") == "empty_output"
+}

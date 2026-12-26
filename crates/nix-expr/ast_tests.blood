@@ -1,0 +1,19 @@
+namespace nix_expr.ast
+
+// Dedicated tests for `nix_expr.ast`.
+
+test "ast arena stores spans and renders deterministic S-expression snapshots" {
+    let sp0 = nix_expr.lexer.Span { start: 0u64, len: 1u64, line: 1u64, col: 1u64 }
+    let sp1 = nix_expr.lexer.Span { start: 4u64, len: 1u64, line: 1u64, col: 5u64 }
+    let a = new_ast()
+    let lhs = a.push(.Int { value: 1i64 }, sp0)
+    let rhs = a.push(.Int { value: 2i64 }, sp1)
+    let sum = a.push(.Binary { op: .Add, left: lhs, right: rhs }, sp0)
+    let x_var = a.push(.Var { name: "x" }, sp0)
+    let lam = a.push(.Lambda { param: .Ident { name: "x" }, body: a.push(.Binary { op: .Mul, left: x_var, right: sum }, sp0) }, sp0)
+    a.root = lam
+
+    assert a.len() == 6u64
+    assert a.span_of(rhs).col == 5u64
+    assert a.format_sexpr(a.root) == "(lam x (* x (+ 1 2)))"
+}

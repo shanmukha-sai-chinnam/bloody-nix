@@ -1,0 +1,266 @@
+namespace nix_expr.ast
+
+// Arena-indexed Nix AST for single-pass parsing and lazy thunk evaluation.
+// Every node lives in `Ast.nodes` indexed by `ExprId` (zero recursive heap types)
+// with a matching source `nix_expr.lexer.Span` in `Ast.spans`.
+
+/// Compact index pointing to a node inside an `Ast`.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct ExprId {
+    pub id: u32
+}
+
+/// Binary operator kinds in Nix expression grammar.
+@derive(Copy, Eq, Show)
+pub enum BinOp {
+    Add
+    Sub
+    Mul
+    Div
+    Eq
+    Neq
+    Lt
+    Leq
+    Gt
+    Geq
+    And
+    Or
+    Impl
+    Update
+    Concat
+}
+
+/// Canonical printable symbol for `op`.
+pub fn BinOp.symbol(op: BinOp) -> str {
+    match op {
+        .Add => "+"
+        .Sub => "-"
+        .Mul => "*"
+        .Div => "/"
+        .Eq => "=="
+        .Neq => "!="
+        .Lt => "<"
+        .Leq => "<="
+        .Gt => ">"
+        .Geq => ">="
+        .And => "&&"
+        .Or => "||"
+        .Impl => "->"
+        .Update => "//"
+        .Concat => "++"
+    }
+}
+
+/// Unary operator kinds in Nix expression grammar.
+@derive(Copy, Eq, Show)
+pub enum UnaryOp {
+    Neg
+    Not
+}
+
+/// Canonical printable symbol for `op`.
+pub fn UnaryOp.symbol(op: UnaryOp) -> str {
+    match op {
+        .Neg => "-"
+        .Not => "!"
+    }
+}
+
+/// Segment inside a potentially interpolated Nix string.
+@derive(Eq, Show)
+pub enum StringPart {
+    Lit { value: str }
+    Interp { expr: ExprId }
+}
+
+/// Static or dynamic attribute path segment.
+@derive(Eq, Show)
+pub enum AttrName {
+    Static { name: str }
+    Dynamic { expr: ExprId }
+}
+
+/// Single attribute binding inside `{ ... }` or `let ... in`.
+@derive(Eq, Show)
+pub struct AttrBinding {
+    pub path: Vec<AttrName>
+    pub value: ExprId
+    pub is_inherit: bool
+    pub span: nix_expr.lexer.Span
+}
+
+/// Formal parameter list for a Nix lambda node.
+@derive(Eq, Show)
+pub enum FormalParam {
+    Ident { name: str }
+    AttrSet {
+        formals: Vec<(str, Option<ExprId>)>
+        ellipsis: bool
+        at_name: Option<str>
+    }
+}
+
+/// Nix expression AST node.
+@derive(Eq, Show)
+pub enum Expr {
+    Null
+    Bool { value: bool }
+    Int { value: i64 }
+    Float { raw: str }
+    Str { parts: Vec<StringPart>, indented: bool }
+    Path { value: str }
+    SPath { value: str }
+    Var { name: str }
+    List { items: Vec<ExprId> }
+    Attrs { recursive: bool, bindings: Vec<AttrBinding> }
+    Select { target: ExprId, path: Vec<AttrName>, default: Option<ExprId> }
+    HasAttr { target: ExprId, path: Vec<AttrName> }
+    Let { bindings: Vec<AttrBinding>, body: ExprId }
+    With { env_expr: ExprId, body: ExprId }
+    Assert { cond: ExprId, body: ExprId }
+    If { cond: ExprId, then_branch: ExprId, else_branch: ExprId }
+    Lambda { param: FormalParam, body: ExprId }
+    App { func: ExprId, arg: ExprId }
+    Unary { op: UnaryOp, operand: ExprId }
+    Binary { op: BinOp, left: ExprId, right: ExprId }
+}
+
+/// Flat arena storing a parsed Nix expression tree and its source spans.
+@derive(Eq, Show)
+pub struct Ast {
+    pub nodes: Vec<Expr>
+    pub spans: Vec<nix_expr.lexer.Span>
+    pub root: ExprId
+}
+
+/// Creates an empty `Ast` arena.
+pub fn new_ast() -> Ast {
+    Ast {
+        nodes: Vec.new<Expr>(),
+        spans: Vec.new<nix_expr.lexer.Span>(),
+        root: ExprId { id: 0u32 },
+    }
+}
+
+/// Returns the number of AST nodes allocated in `a`.
+pub fn Ast.len(a: Ast) -> u64 {
+    a.nodes.len()
+}
+
+/// Appends `expr` with its source `span` and returns its `ExprId`.
+pub fn Ast.push(mut a: Ast, move expr: Expr, span: nix_expr.lexer.Span) -> ExprId {
+    let idx = a.nodes.len().to_u32()
+    a.nodes.push(move expr)
+    a.spans.push(span)
+    ExprId { id: idx }
+}
+
+/// Returns a cloned copy of the node at `id`.
+pub fn Ast.get(a: Ast, id: ExprId) -> Expr {
+    a.nodes[id.id.to_u64()].clone()
+}
+
+/// Returns the source span associated with `id`.
+pub fn Ast.span_of(a: Ast, id: ExprId) -> nix_expr.lexer.Span {
+    a.spans[id.id.to_u64()]
+}
+
+priv fn fmt_attr_path(a: Ast, path: [AttrName]) -> str {
+    let out = Vec.with_capacity<str>(path.len())
+    for i in 0..path.len() {
+        match path[i] {
+            .Static { name } => out.push(nix_expr.print_literal.print_identifier(name))
+            .Dynamic { expr } => out.push("$${${a.format_sexpr(expr)}}")
+        }
+    }
+    nix_util.strings.concat_sep(".", out.view_of())
+}
+
+priv fn fmt_bindings(a: Ast, bindings: [AttrBinding]) -> str {
+    let parts = Vec.with_capacity<str>(bindings.len())
+    for i in 0..bindings.len() {
+        let b = bindings[i]
+        parts.push("${fmt_attr_path(a, b.path.view_of())} = ${a.format_sexpr(b.value)}")
+    }
+    nix_util.strings.concat_sep("; ", parts.view_of())
+}
+
+/// Formats the subtree rooted at `id` as a deterministic S-expression snapshot.
+pub fn Ast.format_sexpr(a: Ast, id: ExprId) -> str {
+    match a.get(id) {
+        .Null => "null"
+        .Bool { value } => if value { "true" } else { "false" }
+        .Int { value } => "${value}"
+        .Float { raw } => raw
+        .Str { parts, indented: _ } => {
+            if parts.is_empty() {
+                return "\"\""
+            }
+            let out = Vec.with_capacity<str>(parts.len())
+            for i in 0..parts.len() {
+                match parts[i] {
+                    .Lit { value } => out.push(nix_expr.print_literal.print_literal_string(value, u64.MAX, false))
+                    .Interp { expr } => out.push("(interp ${a.format_sexpr(expr)})")
+                }
+            }
+            if out.len() == 1u64 {
+                out[0].clone()
+            } else {
+                "(str ${nix_util.strings.concat_sep(" ", out.view_of())})"
+            }
+        }
+        .Path { value } => "(path ${value})"
+        .SPath { value } => "(spath <${value}>)"
+        .Var { name } => name
+        .List { items } => {
+            let out = Vec.with_capacity<str>(items.len())
+            for i in 0..items.len() {
+                out.push(a.format_sexpr(items[i]))
+            }
+            "(list ${nix_util.strings.concat_sep(" ", out.view_of())})"
+        }
+        .Attrs { recursive, bindings } => {
+            let kw = if recursive { "rec" } else { "attrs" }
+            "(${kw} ${fmt_bindings(a, bindings.view_of())})"
+        }
+        .Select { target, path, default } => {
+            let base = "(select ${a.format_sexpr(target)} ${fmt_attr_path(a, path.view_of())})"
+            match default {
+                .Some(d) => "(or ${base} ${a.format_sexpr(d)})"
+                .None => base
+            }
+        }
+        .HasAttr { target, path } => "(has ${a.format_sexpr(target)} ${fmt_attr_path(a, path.view_of())})"
+        .Let { bindings, body } => "(let (${fmt_bindings(a, bindings.view_of())}) ${a.format_sexpr(body)})"
+        .With { env_expr, body } => "(with ${a.format_sexpr(env_expr)} ${a.format_sexpr(body)})"
+        .Assert { cond, body } => "(assert ${a.format_sexpr(cond)} ${a.format_sexpr(body)})"
+        .If { cond, then_branch, else_branch } => "(if ${a.format_sexpr(cond)} ${a.format_sexpr(then_branch)} ${a.format_sexpr(else_branch)})"
+        .Lambda { param, body } => {
+            let p_str = match param {
+                .Ident { name } => name
+                .AttrSet { formals, ellipsis, at_name } => {
+                    let fps = Vec.new<str>()
+                    for i in 0..formals.len() {
+                        let (fn_name, def_opt) = formals[i]
+                        match def_opt {
+                            .Some(d) => fps.push("${fn_name}?${a.format_sexpr(d)}")
+                            .None => fps.push(fn_name.clone())
+                        }
+                    }
+                    if ellipsis {
+                        fps.push("...")
+                    }
+                    let core = "{${nix_util.strings.concat_sep(",", fps.view_of())}}"
+                    match at_name {
+                        .Some(an) => "${an}@${core}"
+                        .None => core
+                    }
+                }
+            }
+            "(lam ${p_str} ${a.format_sexpr(body)})"
+        }
+        .App { func, arg } => "(app ${a.format_sexpr(func)} ${a.format_sexpr(arg)})"
+        .Unary { op, operand } => "(${op.symbol()} ${a.format_sexpr(operand)})"
+        .Binary { op, left, right } => "(${op.symbol()} ${a.format_sexpr(left)} ${a.format_sexpr(right)})"
+    }
+}

@@ -1,0 +1,194 @@
+namespace nix_expr.string_context
+
+// Zero-FFI port of `src/libexpr/value/context.cc` (`115` lines) and
+// `src/libexpr/include/nix/expr/value/context.hh` (`105` lines).
+//
+// Models `NixStringContextElem` (`Opaque`, `DrvDeep`, `Built`) reusing
+// `nix_store.store_path.StorePath` and `nix_store.derived_path.SingleDerivedPath`:
+// - `<path>`                  -> `Opaque`
+// - `=<drvPath>`              -> `DrvDeep`
+// - `!<output>!<drvPath>`     -> `Built` (chains with >=2 outputs require `dynamic_derivations`)
+
+/// Errors raised while parsing a `NixStringContextElem`.
+@derive(Eq, Show)
+pub enum BadContextElem {
+    Empty { raw: str }
+    MissingSecondBang { raw: str }
+    UnexpectedBang { raw: str }
+    EmptyOutput { raw: str }
+    DynamicDerivationsDisabled { raw: str }
+    StorePath { raw: str, err: nix_store.store_path.StorePathError }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn BadContextElem.message(err: BadContextElem) -> str {
+    match err {
+        .Empty { raw } => "Bad String Context element: String context element should never be an empty string: ${raw}"
+        .MissingSecondBang { raw } => "Bad String Context element: String content element beginning with '!' should have a second '!': ${raw}"
+        .UnexpectedBang { raw } => "Bad String Context element: String content element not beginning with '!' should not have a second '!': ${raw}"
+        .EmptyOutput { raw } => "Bad String Context element: empty output name: ${raw}"
+        .DynamicDerivationsDisabled { raw } => "Bad String Context element: experimental feature 'dynamic-derivations' required: ${raw}"
+        .StorePath { raw, err: e } => "Bad String Context element: ${e.message()}: ${raw}"
+    }
+}
+
+/// Single element of a Nix string context (ports `nix::NixStringContextElem`).
+@derive(Eq, Show)
+pub enum ContextElem {
+    Opaque { path: nix_store.store_path.StorePath }
+    DrvDeep { drv_path: nix_store.store_path.StorePath }
+    Built { drv: nix_store.derived_path.SingleDerivedPath }
+}
+
+priv fn find_bang(s: str, from: u64) -> Option<u64> {
+    let bytes = std.bytes.of_str(s)
+    let bv = bytes.view_of()
+    let i = from
+    while i < bv.len() {
+        if bv[i] == '!' {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Parses a single internal context element string (`<path>`, `=<path>`, or `!<out>!<path>`).
+pub fn parse_elem(raw: str, allow_dynamic_drvs: bool) -> ContextElem fails { BadContextElem } {
+    if raw.is_empty() {
+        fail .Empty { raw: raw.clone() }
+    }
+    let first = raw.byte(0u64)
+    if first == '=' {
+        let rest = raw[1..raw.len()].clone()
+        let sp = nix_store.store_path.parse(rest) catch {
+            err => { fail .StorePath { raw: raw.clone(), err: err } }
+        }
+        return .DrvDeep { drv_path: sp }
+    }
+    if first == '!' {
+        let rest = raw[1..raw.len()].clone()
+        let .Some(_) = find_bang(rest, 0u64) else {
+            fail .MissingSecondBang { raw: raw.clone() }
+        }
+        let chain = Vec.new<str>()
+        let pos: u64 = 0u64
+        while find_bang(rest, pos) is .Some(bang_idx) {
+            if bang_idx == pos {
+                fail .EmptyOutput { raw: raw.clone() }
+            }
+            chain.push(rest[pos..bang_idx].clone())
+            pos = bang_idx + 1u64
+        }
+        if chain.len() >= 2u64 && !allow_dynamic_drvs {
+            fail .DynamicDerivationsDisabled { raw: raw.clone() }
+        }
+        let base_s = rest[pos..rest.len()].clone()
+        let base = nix_store.store_path.parse(base_s) catch {
+            err => { fail .StorePath { raw: raw.clone(), err: err } }
+        }
+        return .Built {
+            drv: nix_store.derived_path.SingleDerivedPath {
+                base: base,
+                chain: chain,
+            },
+        }
+    }
+    if find_bang(raw, 0u64) is .Some(_) {
+        fail .UnexpectedBang { raw: raw.clone() }
+    }
+    let sp = nix_store.store_path.parse(raw) catch {
+        err => { fail .StorePath { raw: raw.clone(), err: err } }
+    }
+    .Opaque { path: sp }
+}
+
+/// Encodes `elem` back into Nix's internal string-context format.
+pub fn ContextElem.to_str(elem: ContextElem) -> str {
+    match elem {
+        .Opaque { path } => path.to_str()
+        .DrvDeep { drv_path } => "=${drv_path.to_str()}"
+        .Built { drv } => {
+            let out = std.bytes.Bytes.new()
+            out.push_byte('!')
+            for i in 0..drv.chain.len() {
+                out.push_str(drv.chain[i])
+                out.push_byte('!')
+            }
+            out.push_str(drv.base.to_str())
+            out.into_str_lossy()
+        }
+    }
+}
+
+/// Renders `elem` for user-facing diagnostics (ports `NixStringContextElem::display`).
+pub fn ContextElem.display(
+    elem: ContextElem,
+    store: nix_store.store_dir_config.StoreDirConfig,
+) -> str {
+    match elem {
+        .Opaque { path } => store.print_store_path(path)
+        .DrvDeep { drv_path } => "${store.print_store_path(drv_path)} (deep)"
+        .Built { drv } => {
+            let out = std.bytes.Bytes.new()
+            out.push_str(store.print_store_path(drv.base))
+            let i = drv.chain.len()
+            while i > 0u64 {
+                i -= 1u64
+                out.push_byte('!')
+                out.push_str(drv.chain[i])
+            }
+            out.into_str_lossy()
+        }
+    }
+}
+
+/// Deduplicated sorted string context set (ports `nix::NixStringContext`).
+@derive(Eq, Show)
+pub struct StringContext {
+    priv elems: std.BTreeMap<str, ContextElem>
+}
+
+/// Creates an empty `StringContext`.
+pub fn empty() -> StringContext {
+    StringContext { elems: std.BTreeMap.new<str, ContextElem>() }
+}
+
+/// Returns `true` when `ctx` has no elements.
+pub fn StringContext.is_empty(ctx: StringContext) -> bool {
+    ctx.elems.is_empty()
+}
+
+/// Returns the number of distinct elements in `ctx`.
+pub fn StringContext.len(ctx: StringContext) -> u64 {
+    ctx.elems.len()
+}
+
+/// Inserts a context element into `ctx`.
+pub fn StringContext.insert(mut ctx: StringContext, elem: ContextElem) {
+    let key = elem.to_str()
+    let _ = ctx.elems.insert(key, elem.clone())
+}
+
+/// Merges all elements from `other` into `ctx`.
+pub fn StringContext.merge(mut ctx: StringContext, other: StringContext) {
+    let entries = other.elems.entries_cloned()
+    for i in 0..entries.len() {
+        let _ = ctx.elems.insert(entries[i].0.clone(), entries[i].1.clone())
+    }
+}
+
+/// Returns all encoded context strings in sorted order.
+pub fn StringContext.keys_sorted(ctx: StringContext) -> Vec<str> {
+    let entries = ctx.elems.entries_cloned()
+    let out = Vec.with_capacity<str>(entries.len())
+    for i in 0..entries.len() {
+        out.push(entries[i].0.clone())
+    }
+    out
+}
+
+/// Discards all context elements (used by `builtins.unsafeDiscardStringContext`).
+pub fn StringContext.clear(mut ctx: StringContext) {
+    ctx.elems = std.BTreeMap.new<str, ContextElem>()
+}
