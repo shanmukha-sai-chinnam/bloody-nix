@@ -506,9 +506,28 @@ priv fn push_unquoted_str(mut out: std.bytes.Bytes, s: str) {
 
 /// Serializes a `Derivation` into canonical `Derive(...)` ATerm text
 /// (ports `derivation::unparse`).
+/// Formats a derivation in Nix's traditional `Derive(...)` ATerm wire format.
 pub fn Derivation.unparse(
     drv: Derivation,
     store: nix_store.store_dir_config.StoreDirConfig,
+) -> str fails { DerivationError } {
+    unparse_inner(drv, store, .None)?
+}
+
+/// Formats a derivation substituting `input_drvs` paths with their masked
+/// SHA-256 base16 hashes when present (ports `derivation::masked::unparse`).
+pub fn Derivation.unparse_masked(
+    drv: Derivation,
+    store: nix_store.store_dir_config.StoreDirConfig,
+    input_hashes: std.BTreeMap<str, str>,
+) -> str fails { DerivationError } {
+    unparse_inner(drv, store, .Some(input_hashes.clone()))?
+}
+
+priv fn unparse_inner(
+    drv: Derivation,
+    store: nix_store.store_dir_config.StoreDirConfig,
+    input_hashes: Option<std.BTreeMap<str, str>>,
 ) -> str fails { DerivationError } {
     let out = std.bytes.Bytes.new()
     out.push_str("Derive([")
@@ -559,7 +578,14 @@ pub fn Derivation.unparse(
         }
         let id = drv.input_drvs[i]
         out.push_byte('(')
-        push_unquoted_str(mut out, store.print_store_path(id.path))
+        let id_label = match input_hashes {
+            .Some(ref_map) => match ref_map.get_cloned(id.path.to_str()) {
+                .Some(h_hex) => h_hex
+                .None => store.print_store_path(id.path)
+            }
+            .None => store.print_store_path(id.path)
+        }
+        push_unquoted_str(mut out, id_label)
         out.push_str(",[")
         for j in 0..id.outputs.len() {
             if j > 0u64 {

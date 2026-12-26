@@ -122,6 +122,7 @@ pub struct Vm {
     pub ast: nix_expr.ast.Ast
     priv thunks: Vec<ThunkState>
     priv envs: Vec<EnvFrame>
+    priv drv_masked_hashes: std.BTreeMap<str, str>
     pub depth: u64
     pub force_count: u64
 }
@@ -1261,7 +1262,7 @@ priv fn apply_primop(
             args: drv_args.clone(),
             env: env_map.entries_cloned(),
         }
-        let pre_aterm = pre_drv.unparse(store) catch { err => { fail .Thrown { message: err.message() } } }
+        let pre_aterm = pre_drv.unparse_masked(store, vm.drv_masked_hashes) catch { err => { fail .Thrown { message: err.message() } } }
         let pre_hash = nix_util.hash.hash_str(.SHA256, pre_aterm)
 
         let out_path_map = std.BTreeMap.new<str, str>()
@@ -1287,7 +1288,10 @@ priv fn apply_primop(
             args: drv_args,
             env: env_map.entries_cloned(),
         }
+        let final_masked_aterm = final_drv.unparse_masked(store, vm.drv_masked_hashes) catch { err => { fail .Thrown { message: err.message() } } }
+        let input_masked_hash = nix_util.hash.hash_str(.SHA256, final_masked_aterm)
         let drv_sp = nix_store.derivations.compute_store_path(store, final_drv) catch { err => { fail .Thrown { message: err.message() } } }
+        let _ = vm.drv_masked_hashes.insert(drv_sp.to_str(), input_masked_hash.to_str(.Base16, false))
         let drv_path_str = store.print_store_path(drv_sp)
         let drv_ctx = nix_expr.string_context.empty()
         drv_ctx.insert(.DrvDeep { drv_path: drv_sp.clone() })
@@ -1962,6 +1966,7 @@ pub fn new_vm(move ast: nix_expr.ast.Ast) -> (Vm, EnvId) {
         ast: move ast,
         thunks: Vec.new<ThunkState>(),
         envs: Vec.new<EnvFrame>(),
+        drv_masked_hashes: std.BTreeMap.new<str, str>(),
         depth: 0u64,
         force_count: 0u64,
     }

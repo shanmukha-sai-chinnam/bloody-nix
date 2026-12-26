@@ -1,0 +1,1 @@
+{ d1Drv = "/nix/store/q7pzkapkhb4x92nn2rxc0bgnydr7cgx9-d1.drv"; d1Out = "/nix/store/akkckqwsckkqq9j2psgz5sbhh4v428fm-d1"; d2Drv = "/nix/store/308d5mv3gcn5s43wmgfz8pk84dzq8qdm-d2.drv"; d2Out = "/nix/store/rfmag0h5cxz82mhnjpy03zwdm05p98xw-d2"; src = "/nix/store/yfpzixqp5dp8yqqd6w721a4x0bajc26m-s.txt"; }
