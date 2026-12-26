@@ -49,7 +49,7 @@ Full phase-by-phase breakdown, upstream C++ line counts, and completed/remaining
 | `bloody_nix_hash` | Standalone CLI (`file`, `path`, `convert`; zero C FFI) | 13 / 13 vs `nix 2.35.6` |
 | `bloody_nix_eval` | Standalone CLI (`--expr`, `--file`, `--json`; zero C FFI, lazy `thunk_eval` VM) | Verified vs `nix eval` (`250/250` diff fuzz) |
 | `bloody_nix_store` | Standalone CLI (`ping`, `is-valid`, `path-info`, `query-valid-paths`, `nar-hash`; live daemon RPC) | Exact JSON + NAR hash match vs `nix 2.35.6` |
-| `bloody_switch` | Standalone CLI + library (`init-etc`, `switch`, `boot`, `rollback`, `list-generations`, `gc`) | Verified switch → rollback → gc |
+| `bloody_switch` | Standalone CLI + library (`init-etc`, `rebuild`, `switch`, `boot`, `rollback`, `list-generations`, `gc`) | Verified eval → switch → rollback → gc |
 | `bloody_init` | Minimal PID 1 supervisor (`--plan`, `--check`, `--run`; backoff & early mounts) | Verified supervisor + mount plan |
 
 Reference C++ commit: `NixOS/nix` `1e58ec10a440517a3ff81decac8d501f369ac3d6`.
@@ -86,12 +86,13 @@ Inside BloodyOS:
 cat /etc/hostname
 uname -a
 bloody-switch list-generations
+bloody-switch rebuild --dry-run /share/bloody/os/targets/wsl-x86_64/config.nix
 bloody-nix-eval --json --file /share/bloody/os/targets/wsl-x86_64/config.nix
 ```
 
 To remove it afterward (from PowerShell): `wsl --unregister BloodyOS`.
 
-The WSL2 rootfs tarball (`7.4M` compressed, bit-for-bit reproducible) bundles the 5 BloodyOS control-plane binaries (`bloody-nix-{hash,eval,store}`, `bloody-switch`, `bloody-init`), declarative `/etc` (incl. `fstab`, `nsswitch.conf`, `profile`, and `generateResolvConf = true`) + `/share/bloody/os/`, static `busybox` `/bin/sh`, `mount` (`util-linux`), GNU `coreutils`, `grep`/`sed`/`awk`/`find`/`xargs`/`tar`/`gzip`, and required ELF runtime libraries.
+The WSL2 rootfs tarball (`7.8M` compressed, bit-for-bit reproducible) bundles the 5 BloodyOS control-plane binaries (`bloody-nix-{hash,eval,store}`, `bloody-switch`, `bloody-init`), declarative `/etc` (incl. `fstab`, `nsswitch.conf`, `profile`, and `generateResolvConf = true`) + `/share/bloody/os/`, static `busybox` `/bin/sh`, `mount` (`util-linux`), GNU `coreutils`, `grep`/`sed`/`awk`/`find`/`xargs`/`tar`/`gzip`, and required ELF runtime libraries.
 
 `scripts/check.sh` runs `blood check`, `blood lint`, `BLOOD_TEST_VM=1 blood test --release`, `blood test --engine native --release`, builds and smoke-tests the 3 Nix CLIs (`bloody-nix-hash`, `bloody-nix-eval`, `bloody-nix-store`), runs `./scripts/test_suite.sh`, enforces `sync_stats.py --check`, validates `docs/assets/bloody-nix-logo.svg`, and runs `./scripts/coverage_audit.sh`. Run `./tests/os/run.sh` for the BloodyOS rootfs E2E and isolated `unshare -rU chroot` suite.
 

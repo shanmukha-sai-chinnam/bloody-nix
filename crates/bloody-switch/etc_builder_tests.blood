@@ -46,7 +46,25 @@ test "render_etc_files produces deterministic config and rejects traversal" {
         false
     } catch {
         EtcError.InvalidPath { .. } => true
+        EtcError.Config { .. } => false
         EtcError.Io { .. } => false
     }
     assert rejected
+}
+
+test "config_to_system decodes target wrapper and hashes deterministic store path" {
+    let raw = "{\"target\":\"wsl-x86_64\",\"config\":{\"system\":{\"hostname\":\"bloody-box\",\"timezone\":\"UTC\"},\"wsl\":{\"interop\":true,\"defaultUser\":\"bloody\"},\"services\":{\"openssh\":{\"enable\":false}},\"networking\":{\"firewall\":{\"allowedTCPPorts\":[22,8080]}},\"users\":{\"bloody\":{\"uid\":1000,\"gid\":100,\"home\":\"/home/bloody\",\"shell\":\"/bin/sh\"}}}}"
+    let doc = std.json.Value.parse(raw) catch { _ => { assert false; return } }
+    let cfg = config_to_system(doc)?
+    assert cfg.hostname == "bloody-box"
+    assert cfg.wsl_interop
+    assert !cfg.ssh_enabled
+    assert cfg.firewall_allowed_ports.len() == 2u64
+    assert cfg.users.len() == 1u64
+    let files = render_etc_files(cfg)?
+    let p1 = system_store_dir("/nix/store", files)
+    let p2 = system_store_dir("/nix/store", files)
+    assert p1 == p2
+    assert p1.starts_with("/nix/store/")
+    assert p1.ends_with("-bloodyos-system-0.1")
 }

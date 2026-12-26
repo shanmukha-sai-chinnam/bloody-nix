@@ -125,7 +125,10 @@ if command -v unshare >/dev/null 2>&1 && command -v chroot >/dev/null 2>&1 && un
   touch "$EX/dev/null"
   unshare -rmU bash -c "mount --bind /dev/null '$EX/dev/null' && chroot '$EX' /sbin/bloody-init --run /etc/bloody/services.tsv" | grep -q 'ServiceState.Stopped'
   rm -f "$EX/dev/null"
-  echo "ok: self-contained chroot passed (/bin/sh + all 5 Blood binaries + services.tsv)"
+  unshare -rU chroot "$EX" /bin/bloody-switch rebuild --dry-run /share/bloody/os/targets/wsl-x86_64/config.nix | grep -q '^dry-run: /nix/store/.*-bloodyos-system-0.1 '
+  unshare -rU chroot "$EX" /bin/bloody-switch rebuild --store /tmp/s --profile /tmp/p/system --current /tmp/cur --etc /tmp/etc /share/bloody/os/targets/wsl-x86_64/config.nix | grep -q '^rebuilt and switched to generation 1 '
+  unshare -rU chroot "$EX" /bin/sh -c 'test "$(cat /tmp/etc/hostname)" = "bloodyos" && rm -rf /tmp/s /tmp/p /tmp/cur /tmp/etc'
+  echo "ok: self-contained chroot passed (/bin/sh + tools + all 5 Blood binaries + rebuild + services.tsv)"
 else
   echo "skip: unshare -rmU chroot unavailable in this environment"
 fi

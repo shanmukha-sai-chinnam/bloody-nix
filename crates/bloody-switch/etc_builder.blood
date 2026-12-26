@@ -7,6 +7,7 @@ namespace bloody_switch.etc_builder
 @derive(Eq, Show)
 pub enum EtcError {
     InvalidPath { path: str }
+    Config { msg: str }
     Io { op: str, err: std.sys.IoError }
 }
 
@@ -14,6 +15,7 @@ pub enum EtcError {
 pub fn EtcError.message(err: EtcError) -> str {
     match err {
         .InvalidPath { path } => "invalid /etc relative path: '${path}'"
+        .Config { msg } => "invalid system config: ${msg}"
         .Io { op, err: io } => "${op} (${nix_util.error.io_kind_label(io.kind)}): ${io.path}"
     }
 }
@@ -54,6 +56,131 @@ priv fn validate_rel_etc_path(rel: str) fails { EtcError } {
     {
         fail .InvalidPath { path: rel.clone() }
     }
+}
+
+priv fn req_obj(v: std.json.Value, key: str) -> std.json.Value fails { EtcError } {
+    let inner = nix_util.json_utils.value_at(v, key) catch {
+        err => { fail .Config { msg: "${err}" } }
+    }
+    nix_util.json_utils.get_object(inner) catch {
+        err => { fail .Config { msg: "${err}" } }
+    }
+}
+
+priv fn req_str(v: std.json.Value, key: str) -> str fails { EtcError } {
+    let inner = nix_util.json_utils.value_at(v, key) catch {
+        err => { fail .Config { msg: "${err}" } }
+    }
+    nix_util.json_utils.get_string(inner) catch {
+        err => { fail .Config { msg: "${err}" } }
+    }
+}
+
+priv fn req_bool(v: std.json.Value, key: str) -> bool fails { EtcError } {
+    let inner = nix_util.json_utils.value_at(v, key) catch {
+        err => { fail .Config { msg: "${err}" } }
+    }
+    let .Some(b) = inner.as_bool() else {
+        fail .Config { msg: "field '${key}' must be a boolean" }
+    }
+    b
+}
+
+priv fn req_u64(v: std.json.Value, key: str) -> u64 fails { EtcError } {
+    let inner = nix_util.json_utils.value_at(v, key) catch {
+        err => { fail .Config { msg: "${err}" } }
+    }
+    nix_util.json_utils.get_unsigned(inner) catch {
+        err => { fail .Config { msg: "${err}" } }
+    }
+}
+
+/// Converts an evaluated BloodyOS config JSON value (either top-level module
+/// attrset or target wrapper `{ config = ... }`) into a `SystemConfig`.
+pub fn config_to_system(root: std.json.Value) -> SystemConfig fails { EtcError } {
+    let top = nix_util.json_utils.get_object(root) catch {
+        err => { fail .Config { msg: "${err}" } }
+    }
+    let cfg_val = match (nix_util.json_utils.optional_value_at(top, "config") catch {
+        err => { fail .Config { msg: "${err}" } }
+    }) {
+        .Some(inner) => nix_util.json_utils.get_object(inner) catch {
+            err => { fail .Config { msg: "${err}" } }
+        }
+        .None => top
+    }
+    let sys_obj = req_obj(cfg_val, "system")?
+    let wsl_obj = req_obj(cfg_val, "wsl")?
+    let svc_obj = req_obj(cfg_val, "services")?
+    let ssh_obj = req_obj(svc_obj, "openssh")?
+    let net_obj = req_obj(cfg_val, "networking")?
+    let fw_obj = req_obj(net_obj, "firewall")?
+    let ports_val = nix_util.json_utils.value_at(fw_obj, "allowedTCPPorts") catch {
+        err => { fail .Config { msg: "${err}" } }
+    }
+    let ports_arr = nix_util.json_utils.get_array(ports_val) catch {
+        err => { fail .Config { msg: "${err}" } }
+    }
+    let ports = Vec.new<u16>()
+    for p in 0..ports_arr.len() {
+        let n = nix_util.json_utils.get_unsigned(ports_arr[p]) catch {
+            err => { fail .Config { msg: "${err}" } }
+        }
+        if n > 65535u64 {
+            fail .Config { msg: "firewall TCP port out of range: ${n}" }
+        }
+        ports.push(n.to_u16())
+    }
+    let users_obj = req_obj(cfg_val, "users")?
+    let users = Vec.new<UserSpec>()
+    match users_obj {
+        .Object { keys, values } => {
+            for u in 0..keys.len() {
+                let uobj = nix_util.json_utils.get_object(values[u]) catch {
+                    err => { fail .Config { msg: "${err}" } }
+                }
+                let uid_u = req_u64(uobj, "uid")?
+                let gid_u = req_u64(uobj, "gid")?
+                if uid_u > 4294967295u64 || gid_u > 4294967295u64 {
+                    fail .Config { msg: "uid/gid out of range for user '${keys[u]}'" }
+                }
+                users.push(UserSpec {
+                    name: keys[u].clone(),
+                    uid: uid_u.to_u32(),
+                    gid: gid_u.to_u32(),
+                    home: req_str(uobj, "home")?,
+                    shell: req_str(uobj, "shell")?,
+                })
+            }
+        }
+        _ => { fail .Config { msg: "users must be an object" } }
+    }
+    SystemConfig {
+        hostname: req_str(sys_obj, "hostname")?,
+        timezone: req_str(sys_obj, "timezone")?,
+        wsl_interop: req_bool(wsl_obj, "interop")?,
+        wsl_default_user: req_str(wsl_obj, "defaultUser")?,
+        ssh_enabled: req_bool(ssh_obj, "enable")?,
+        firewall_allowed_ports: ports,
+        users: users,
+        extra_etc: std.BTreeMap.new<str, str>(),
+    }
+}
+
+/// Computes a deterministic `<store_dir>/<nix32>-bloodyos-system-0.1` path
+/// from the sorted rendered `/etc` entries.
+pub fn system_store_dir(store_dir: str, files: std.BTreeMap<str, str>) -> str {
+    let buf = std.bytes.Bytes.new()
+    let pairs = files.entries_cloned()
+    for i in 0..pairs.len() {
+        buf.push_str(pairs[i].0)
+        buf.push_byte(0u8)
+        buf.push_str(pairs[i].1)
+        buf.push_byte(10u8)
+    }
+    let h = nix_util.hash.hash_bytes(.SHA256, buf.view_of())
+    let tag = nix_util.base_nix32.encode(nix_util.hash.compress_hash(h, 20u64).bytes.view_of())
+    nix_util.fs_nar.join_path(store_dir, "${tag}-bloodyos-system-0.1")
 }
 
 /// Renders the deterministic sorted map of `/etc/<rel> -> contents`.
