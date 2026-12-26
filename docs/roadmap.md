@@ -18,7 +18,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase D | Fetchers, lockfiles & signed binary cache client (`crates/nix-fetchers`, `nar-bridge`, `castore`) | Complete (zero C FFI; TCP/TLS wrapper optional) |
 | Phase E | Declarative OS modules & atomic generations (`crates/bloody-switch`, `os/modules/`) | Complete |
 | Phase F | Minimal bootable OS (`crates/bloody-init`, `os/pkgs/`, `os/targets/`, `scripts/build_rootfs.sh`) | Complete (WSL2 tarball + QEMU rootfs/initramfs) |
-| Phase G | Double-bootstrap self-hosting & chaos/sandbox test matrix | Planned |
+| Phase G | Double-bootstrap self-hosting & chaos/sandbox test matrix (`tests/os/run.sh`) | Harness ready (kernel boot / WSL import external) |
 
 ## Easy — Pure Logic (18 / 18 files · 3,136 C++ lines)
 
@@ -294,10 +294,9 @@ Goal: a NixOS-feature-complete OS whose control plane runs **100% in Blood** ins
 - **F.2 Package manifest & targets:** `os/pkgs/default.nix` (`19` minimal BloodyOS packages), `os/targets/qemu-x86_64/config.nix` (`qcow2`), and `os/targets/wsl-x86_64/config.nix` (`tar.gz`), all evaluated natively by `bloody-nix-eval` vs `nix 2.35.6`.
 - **F.3 Deterministic rootfs & image assembler:** `scripts/build_rootfs.sh` builds all 5 control-plane binaries (`bloody-nix-{hash,eval,store}`, `bloody-switch`, `bloody-init`), initializes generation 1 `/etc` via `bloody-switch init-etc` + `switch`, rewrites staging symlinks to rootfs-relative targets, validates `services.tsv` via `bloody-init --check`, and outputs deterministic `bloodyos-wsl-x86_64.tar.gz` / `bloodyos-qemu-x86_64.tar.gz` + `qemu.args` (+ `bloodyos-initramfs.cpio.gz` when `cpio` is installed) with verified `SHA256SUMS`. (External Linux `bzImage` kernel + `wsl --import` run outside unit CI.)
 
-### Phase G — Self-Hosting & Hardening
-- Double-bootstrap reproducibility check (Stage 1 OS rebuilds Stage 2; compare closure hashes).
-- `tests/os/`: QEMU boot smoke test, `switch`/`rollback`/`gc` chaos tests, offline rebuild, sandbox escape negative tests, full sanitizer lanes.
-- Reproducible release artifacts (`qcow2`, WSL2 tarball, signed cache snapshot).
+### Phase G — Self-Hosting & Hardening *(in progress)*
+- [x] `tests/os/run.sh` (double-build `wsl-x86_64` SHA-256 determinism, symlink/mode audit, extracted `bloody-nix-eval` vs `nix 2.35.6`, rapid `switch`/`rollback`/`boot`/`gc` chaos cycle, negative/escape checks).
+- [ ] External Linux `bzImage` QEMU boot smoke test & Windows-host `wsl --import BloodyOS` verification.
 
 ### Deferred
 - Non-Linux platform backends (`darwin/` `140`, `freebsd/` `125`, `windows/` `1,805`).

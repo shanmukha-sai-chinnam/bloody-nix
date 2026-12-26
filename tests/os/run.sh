@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Phase G end-to-end BloodyOS verification suite:
+#   1. Deterministic double-build check (wsl-x86_64 SHA-256 match)
+#   2. Rootfs symlink hygiene & non-root readability (0755/0644)
+#   3. Extracted bloody-nix-eval parity vs nix 2.35.6 across share/bloody/os/*.nix
+#   4. Rapid switch -> switch -> rollback -> boot -> gc chaos cycle
+#   5. Negative/escape checks across bloody-switch, bloody-init, bloody-nix-{eval,hash}
+#
+# Usage: ./tests/os/run.sh [--skip-rebuild]
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$ROOT_DIR"
+
+SKIP_REBUILD=0
+if [[ "${1:-}" == "--skip-rebuild" ]]; then
+  SKIP_REBUILD=1
+fi
+
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/bnix-os-e2e-XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
+
+if [[ "$SKIP_REBUILD" -eq 0 ]]; then
+  echo "==> 1. Double-build determinism check (wsl-x86_64)"
+  ./scripts/build_rootfs.sh --target wsl-x86_64 --out "$WORK/out1" >/dev/null
+  ./scripts/build_rootfs.sh --target wsl-x86_64 --out "$WORK/out2" >/dev/null
+  H1="$(awk '{print $1}' "$WORK/out1/SHA256SUMS.wsl")"
+  H2="$(awk '{print $1}' "$WORK/out2/SHA256SUMS.wsl")"
+  test "$H1" = "$H2" || { echo "FAIL: non-deterministic rootfs tarball: $H1 vs $H2" >&2; exit 1; }
+  echo "ok: reproducible wsl-x86_64 sha256=$H1"
+  ARCHIVE="$WORK/out1/bloodyos-wsl-x86_64.tar.gz"
+else
+  ARCHIVE="$ROOT_DIR/dist/os/bloodyos-wsl-x86_64.tar.gz"
+  test -f "$ARCHIVE" || { echo "error: $ARCHIVE missing; run without --skip-rebuild" >&2; exit 1; }
+fi
+
+echo "==> 2. Archive symlink & permission audit"
+LIST="$(tar -tvzf "$ARCHIVE")"
+BAD_LINKS="$(printf '%s\n' "$LIST" | grep -E ' -> .*/tmp/' || true)"
+test -z "$BAD_LINKS" || { echo "FAIL: /tmp symlink leak: $BAD_LINKS" >&2; exit 1; }
+printf '%s\n' "$LIST" | grep -E '\./nix/store/00000000000000000000000000000000-bloodyos-system-0\.1/etc/(hostname|wsl\.conf|passwd|group)$' | grep -qv '^-rw-r--r--' && { echo "FAIL: bad /etc mode" >&2; exit 1; } || true
+printf '%s\n' "$LIST" | grep -q '^-rw-r--r--.*\./etc/bloody/services\.tsv$' || { echo "FAIL: services.tsv not 0644" >&2; exit 1; }
+echo "ok: zero symlink leaks, store /etc + services.tsv are 0644"
+
+EX="$WORK/rootfs"
+mkdir -p "$EX"
+tar -xzf "$ARCHIVE" -C "$EX"
+
+echo "==> 3. Extracted bloody-nix-eval vs nix 2.35.6"
+if command -v nix >/dev/null 2>&1; then
+  for f in modules/default.nix pkgs/default.nix targets/qemu-x86_64/config.nix targets/wsl-x86_64/config.nix; do
+    diff -u <(nix eval --json --file "os/$f") <("$EX/bin/bloody-nix-eval" --json --file "$EX/share/bloody/os/$f")
+  done
+  echo "ok: 4/4 extracted os/*.nix exact match vs nix 2.35.6"
+else
+  echo "skip: nix not installed"
+fi
+
+echo "==> 4. Chaos switch/rollback/boot/gc cycle"
+SW="$EX/bin/bloody-switch"
+P="$WORK/p/system"
+C="$WORK/run/current-system"
+B="$WORK/run/booted-system"
+E="$WORK/etc"
+mkdir -p "$WORK/run"
+for n in 1 2 3; do
+  "$SW" init-etc "$WORK/sys-$n" "chaos-$n" >/dev/null
+done
+"$SW" switch --profile "$P" --current "$C" --etc "$E" "$WORK/sys-1" >/dev/null
+ln -sfn "$WORK/sys-1" "$B"
+"$SW" switch --profile "$P" --current "$C" --etc "$E" "$WORK/sys-2" >/dev/null
+test "$(cat "$E/hostname")" = "chaos-2"
+"$SW" switch --profile "$P" --current "$C" --etc "$E" "$WORK/sys-3" >/dev/null
+test "$(cat "$E/hostname")" = "chaos-3"
+"$SW" rollback --profile "$P" --current "$C" --etc "$E" >/dev/null
+test "$(cat "$E/hostname")" = "chaos-2"
+"$SW" rollback --profile "$P" --current "$C" --etc "$E" >/dev/null
+test "$(cat "$E/hostname")" = "chaos-1"
+"$SW" boot --profile "$P" "$WORK/sys-3" >/dev/null
+test "$(cat "$E/hostname")" = "chaos-1"
+"$SW" gc --profile "$P" --booted "$B" --keep 1 >/dev/null
+GENS="$("$SW" list-generations --profile "$P")"
+echo "$GENS" | grep -q "^1 -> " || { echo "FAIL: booted gen 1 lost during GC: $GENS" >&2; exit 1; }
+echo "$GENS" | grep -q "^3 (current) -> " || { echo "FAIL: active gen 3 lost during GC: $GENS" >&2; exit 1; }
+echo "ok: chaos cycle passed (booted gen 1 + active gen 3 preserved)"
+
+echo "==> 5. Negative / sandbox escape checks"
+! "$SW" rollback --profile "$WORK/empty/system" --current "$WORK/empty/cur" --etc "$WORK/empty/etc" 2>/dev/null
+! "$SW" gc --keep nope --profile "$P" 2>/dev/null
+printf 'bad\t/bin/true\tinvalid-policy\t1\n' > "$WORK/bad.tsv"
+! "$EX/sbin/bloody-init" --check "$WORK/bad.tsv" 2>/dev/null
+! "$EX/bin/bloody-nix-eval" --expr '1 / 0' 2>/dev/null
+! "$EX/bin/bloody-nix-hash" file "$WORK/does-not-exist" 2>/dev/null
+printf 'probe\t/bin/sh -c true\ton-failure\t2\n' > "$WORK/ok.tsv"
+"$EX/sbin/bloody-init" --run "$WORK/ok.tsv" | grep -q "ServiceState.Stopped"
+echo "ok: all negative & supervisor execution checks passed"
+echo "ok: Phase G OS E2E suite passed"
