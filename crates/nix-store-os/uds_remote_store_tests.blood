@@ -23,6 +23,16 @@ test "handshake_fd negotiates v1.38 and parses daemon version, trust, and IsVali
         // Reply to IsValidPath
         sw.write_u64_le(nix_store.worker_protocol.STDERR_LAST)
         sw.write_u64_le(1u64)
+        // Reply to QueryValidPaths
+        sw.write_u64_le(nix_store.worker_protocol.STDERR_LAST)
+        sw.write_strings(["/nix/store/00000000000000000000000000000000-hello"])
+        // Reply to AddTempRoot
+        sw.write_u64_le(nix_store.worker_protocol.STDERR_LAST)
+        sw.write_u64_le(1u64)
+        // Reply to NarFromPath (persistent socket stays open!)
+        sw.write_u64_le(nix_store.worker_protocol.STDERR_LAST)
+        let sample_nar = nix_util.nar.dump_string("streamed nar ok")
+        sw.write_bytes(sample_nar.view_of())
         let sbuf = sw.into_vec()
         nix_util_os.stream_descriptor.write_all_fd(server_fd, sbuf.view_of()) catch {
             err => {
@@ -41,6 +51,11 @@ test "handshake_fd negotiates v1.38 and parses daemon version, trust, and IsVali
 
         let sp = nix_store.store_path.parse("00000000000000000000000000000000-hello")?
         assert conn.is_valid_path(sp)?
+        let valid = conn.query_valid_paths([sp.clone()], false)?
+        assert valid == [sp.clone()]
+        assert conn.add_temp_root(sp)?
+        let streamed = conn.nar_from_path(sp, 4096u64)?
+        assert streamed == nix_util.nar.dump_string("streamed nar ok")
     }
 }
 
@@ -91,10 +106,18 @@ test "connect_daemon performs live handshake and IsValidPath/QueryPathInfo again
                 }
                 if maybe_sp is .Some(real_sp) {
                     assert conn.is_valid_path(real_sp)?
+                    let vset = conn.query_valid_paths([real_sp.clone()], false)?
+                    assert vset == [real_sp.clone()]
                     let info = conn.query_path_info(real_sp)?
                     assert info.is_some()
                     if info is .Some(pi) {
                         assert pi.nar_size > 0u64
+                        if pi.nar_size <= 1048576u64 {
+                            let nar_bytes = conn.nar_from_path(real_sp, 2097152u64)?
+                            assert nar_bytes.len() == pi.nar_size
+                            let got_hash = nix_util.hash.hash_bytes(.SHA256, nar_bytes.view_of())
+                            assert got_hash == pi.nar_hash
+                        }
                     }
                     return ()
                 }

@@ -28,6 +28,8 @@ pub enum DaemonError {
     BadContentAddress { raw: str, reason: str }
     UnexpectedMsg { tag: u64 }
     FieldTooLarge { len: u64 }
+    NarTooLarge { max_bytes: u64 }
+    NarDepthExceeded
 }
 
 /// Formats a human-readable diagnostic message for `err`.
@@ -43,6 +45,8 @@ pub fn DaemonError.message(err: DaemonError) -> str {
         .BadContentAddress { raw, reason } => "invalid content address '${raw}' from daemon: ${reason}"
         .UnexpectedMsg { tag } => "unexpected daemon stderr message tag ${tag}"
         .FieldTooLarge { len } => "daemon field length ${len} exceeds limit"
+        .NarTooLarge { max_bytes } => "streamed NAR exceeded limit of ${max_bytes} bytes"
+        .NarDepthExceeded => "streamed NAR exceeded maximum directory nesting depth"
     }
 }
 
@@ -377,4 +381,204 @@ pub fn DaemonConn.query_path_info(
         sigs: sigs,
         ca: ca,
     })
+}
+
+/// Executes `WorkerProto::Op::QueryValidPaths` against the daemon.
+pub fn DaemonConn.query_valid_paths(
+    c: DaemonConn,
+    paths: [nix_store.store_path.StorePath],
+    maybe_substitute: bool,
+) -> Vec<nix_store.store_path.StorePath> needs { std.os.Libc, std.sys.Fs } fails { DaemonError } {
+    let req = nix_store.worker_protocol_connection.encode_query_valid_paths_req(
+        c.store_cfg,
+        c.proto_version,
+        paths,
+        maybe_substitute,
+    ) catch {
+        err => { fail .RemoteError { message: err.message() } }
+    }
+    write_all_or_close(c.fd, req.view_of())?
+    process_stderr(c.fd, c.proto_version)?
+    let strs = read_strings_fd(c.fd, "valid_paths")?
+    let out = Vec.with_capacity<nix_store.store_path.StorePath>(strs.len())
+    for i in 0..strs.len() {
+        let p = c.store_cfg.parse_store_path(strs[i]) catch {
+            e => { fail .BadStorePath { path: strs[i].clone(), reason: e.message() } }
+        }
+        out.push(p)
+    }
+    out
+}
+
+/// Executes `WorkerProto::Op::AddTempRoot` against the daemon.
+pub fn DaemonConn.add_temp_root(
+    c: DaemonConn,
+    sp: nix_store.store_path.StorePath,
+) -> bool needs { std.os.Libc, std.sys.Fs } fails { DaemonError } {
+    let req = nix_store.worker_protocol_connection.encode_add_temp_root_req(c.store_cfg, sp)
+    write_all_or_close(c.fd, req.view_of())?
+    process_stderr(c.fd, c.proto_version)?
+    read_u64_le_fd(c.fd)? != 0u64
+}
+
+priv const MAX_NAR_DEPTH: u64 = 128u64
+
+priv fn nar_record_bytes(
+    mut out: std.bytes.Bytes,
+    bytes: [u8],
+    max_bytes: u64,
+) needs { std.os.Libc } fails { DaemonError } {
+    if bytes.len() > max_bytes - out.len() {
+        fail .NarTooLarge { max_bytes: max_bytes }
+    }
+    out.push_bytes(bytes)
+}
+
+priv fn nar_read_u64(
+    fd: std.os.Fd,
+    mut out: std.bytes.Bytes,
+    max_bytes: u64,
+) -> u64 needs { std.os.Libc } fails { DaemonError } {
+    let raw = nix_util_os.stream_descriptor.read_exact_fd(fd, 8u64) catch {
+        err => { fail .Stream { err: err } }
+    }
+    let rv = raw.view_of()
+    nar_record_bytes(mut out, rv, max_bytes)?
+    let r = nix_util.serialise.reader_from_slice(rv)
+    r.read_u64_le() catch {
+        err => { fail .Protocol { err: .Wire { err: err } } }
+    }
+}
+
+priv fn nar_read_blob_str(
+    fd: std.os.Fd,
+    mut out: std.bytes.Bytes,
+    max_bytes: u64,
+) -> str needs { std.os.Libc } fails { DaemonError } {
+    let len = nar_read_u64(fd, mut out, max_bytes)?
+    let pad = (8u64 - (len % 8u64)) % 8u64
+    let avail = max_bytes - out.len()
+    if len > avail || pad > avail - len {
+        fail .NarTooLarge { max_bytes: max_bytes }
+    }
+    let data = nix_util_os.stream_descriptor.read_exact_fd(fd, len) catch {
+        err => { fail .Stream { err: err } }
+    }
+    nar_record_bytes(mut out, data.view_of(), max_bytes)?
+    if pad > 0u64 {
+        let pbytes = nix_util_os.stream_descriptor.read_exact_fd(fd, pad) catch {
+            err => { fail .Stream { err: err } }
+        }
+        nar_record_bytes(mut out, pbytes.view_of(), max_bytes)?
+    }
+    std.text.from_utf8_slice(data.view_of()) catch {
+        _ => { fail .InvalidUtf8 { field: "nar_token" } }
+    }
+}
+
+priv fn nar_skip_blob(
+    fd: std.os.Fd,
+    mut out: std.bytes.Bytes,
+    max_bytes: u64,
+) needs { std.os.Libc } fails { DaemonError } {
+    let len = nar_read_u64(fd, mut out, max_bytes)?
+    let pad = (8u64 - (len % 8u64)) % 8u64
+    let avail = max_bytes - out.len()
+    if len > avail || pad > avail - len {
+        fail .NarTooLarge { max_bytes: max_bytes }
+    }
+    let remaining = len + pad
+    let chunk_max = 65536u64
+    while remaining > 0u64 {
+        let want = if remaining < chunk_max { remaining } else { chunk_max }
+        let chunk = nix_util_os.stream_descriptor.read_exact_fd(fd, want) catch {
+            err => { fail .Stream { err: err } }
+        }
+        nar_record_bytes(mut out, chunk.view_of(), max_bytes)?
+        remaining -= want
+    }
+}
+
+priv fn nar_expect_token(
+    fd: std.os.Fd,
+    mut out: std.bytes.Bytes,
+    max_bytes: u64,
+    expected: str,
+) needs { std.os.Libc } fails { DaemonError } {
+    let got = nar_read_blob_str(fd, mut out, max_bytes)?
+    if got != expected {
+        fail .RemoteError { message: "expected NAR token '${expected}', got '${got}'" }
+    }
+}
+
+priv fn nar_read_node(
+    fd: std.os.Fd,
+    mut out: std.bytes.Bytes,
+    max_bytes: u64,
+    depth: u64,
+) needs { std.os.Libc } fails { DaemonError } {
+    if depth >= MAX_NAR_DEPTH {
+        fail .NarDepthExceeded
+    }
+    nar_expect_token(fd, mut out, max_bytes, "(")?
+    nar_expect_token(fd, mut out, max_bytes, "type")?
+    let kind = nar_read_blob_str(fd, mut out, max_bytes)?
+    if kind == "regular" {
+        let tag = nar_read_blob_str(fd, mut out, max_bytes)?
+        if tag == "executable" {
+            nar_expect_token(fd, mut out, max_bytes, "")?
+            nar_expect_token(fd, mut out, max_bytes, "contents")?
+        } else if tag != "contents" {
+            fail .RemoteError { message: "unexpected NAR regular tag '${tag}'" }
+        }
+        nar_skip_blob(fd, mut out, max_bytes)?
+        nar_expect_token(fd, mut out, max_bytes, ")")?
+    } else if kind == "symlink" {
+        nar_expect_token(fd, mut out, max_bytes, "target")?
+        nar_skip_blob(fd, mut out, max_bytes)?
+        nar_expect_token(fd, mut out, max_bytes, ")")?
+    } else if kind == "directory" {
+        while true {
+            let tag = nar_read_blob_str(fd, mut out, max_bytes)?
+            if tag == ")" {
+                break
+            }
+            if tag != "entry" {
+                fail .RemoteError { message: "unexpected NAR directory tag '${tag}'" }
+            }
+            nar_expect_token(fd, mut out, max_bytes, "(")?
+            nar_expect_token(fd, mut out, max_bytes, "name")?
+            nar_skip_blob(fd, mut out, max_bytes)?
+            nar_expect_token(fd, mut out, max_bytes, "node")?
+            nar_read_node(fd, mut out, max_bytes, depth + 1u64)?
+            nar_expect_token(fd, mut out, max_bytes, ")")?
+        }
+    } else {
+        fail .RemoteError { message: "unknown NAR node type '${kind}'" }
+    }
+}
+
+/// Reads a single complete `nix-archive-1` stream off a persistent daemon socket
+/// without waiting for EOF, enforcing `max_bytes` and `MAX_NAR_DEPTH`.
+pub fn read_nar_stream_fd(
+    fd: std.os.Fd,
+    max_bytes: u64,
+) -> Vec<u8> needs { std.os.Libc } fails { DaemonError } {
+    let out = std.bytes.Bytes.new()
+    nar_expect_token(fd, mut out, max_bytes, "nix-archive-1")?
+    nar_read_node(fd, mut out, max_bytes, 0u64)?
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Executes `WorkerProto::Op::NarFromPath` against the daemon and returns the
+/// complete framed `nix-archive-1` bytes (bounded by `max_bytes`).
+pub fn DaemonConn.nar_from_path(
+    c: DaemonConn,
+    sp: nix_store.store_path.StorePath,
+    max_bytes: u64,
+) -> Vec<u8> needs { std.os.Libc, std.sys.Fs } fails { DaemonError } {
+    let req = nix_store.worker_protocol_connection.encode_nar_from_path_req(c.store_cfg, sp)
+    write_all_or_close(c.fd, req.view_of())?
+    process_stderr(c.fd, c.proto_version)?
+    read_nar_stream_fd(c.fd, max_bytes)?
 }
