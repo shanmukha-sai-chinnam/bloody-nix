@@ -17,7 +17,7 @@ description: >-
    ./scripts/coverage_audit.sh
    ```
    - Also keep `spec/syntax.md`, `spec/store-paths.md`, `AGENTS.md`, and `docs/architecture.md` aligned whenever CLI subcommands, evaluator features, or shared helpers change.
-   - The `.agents/hooks/safety_gate.py` `PreToolUse` hook automatically runs `sync_stats.py --check` on every `git push` and blocks drifted pushes.
+   - The `.agents/hooks/safety_gate.py` `PreToolUse` hook automatically runs `sync_stats.py --check` and `coverage_audit.sh` on every `git commit` and `git push` (mirrored in `.githooks/pre-push`).
 
 2. **Validate web & SVG assets**
    ```sh

@@ -28,7 +28,7 @@
 | Phase 1–5 | `libutil` easy/medium, CI, SHA-256/NAR, benchmarks, `bloody-nix-hash` | Complete |
 | Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`5`) · `nix_store` (`44`) · `nix_store_os` (`8`) · `nix_expr` (`23`) · `bloody-nix-eval` | 160 modules · 384 / 384 tests |
 | Phase A | Store engine, pure-Blood `bsqlite` DBs, GC & live `nix-daemon` RPC | Nearly complete (A.1/A.3/A.4 done; A.2 syscalls left) |
-| Phase B | Lazy evaluator (`thunk_eval`), `StringContext`, multi-output/`__structuredAttrs` drvs, `import`, floats | Nearly complete (B.1–B.5 done; B.6 matrix left) |
+| Phase B | Lazy evaluator (`thunk_eval`), `StringContext`, multi-output/`__structuredAttrs` drvs, `import`, floats, byte strings | Nearly complete (B.1–B.5 done; B.6 nightly/tsan left) |
 | Phase C–G | Sandboxed `nix-builder`, `nix-fetchers`, `bloody-switch`, `bloody-init`, BloodyOS bootstrap | Planned |
 
 Full phase-by-phase breakdown, upstream C++ line counts, and completed/remaining items live in [docs/roadmap.md](docs/roadmap.md). Module layout lives in [docs/architecture.md](docs/architecture.md).
@@ -38,7 +38,7 @@ Full phase-by-phase breakdown, upstream C++ line counts, and completed/remaining
 | Package | Role | Verification |
 |---|---|---|
 | `nix_util` | 80 modules — zero-FFI `libutil` (full inventory in [roadmap](docs/roadmap.md)) | 219 / 219 passing |
-| `nix_util_os` | Tier C OS-isolated `libutil` (`file_system_at`, `stream_descriptor`, `linux_namespaces`) | included in suite |
+| `nix_util_os` | Tier C OS-isolated `libutil` (`file_system_at`, `stream_descriptor`, `linux_namespaces`, `users`, `cgroup_os`) | included in suite |
 | `nix_store` | Zero-FFI `libstore` crate (`44` modules): paths, NAR/CA, ATerm/`inputMaskDerivation`, protocols, caches | included in suite |
 | `nix_store_os` | Tier C store OS layer: live `uds_remote_store`, `flock`, canonicalise/optimise, pure-Blood `bsqlite` DBs | included in suite |
 | `nix_expr` | Zero-FFI `libexpr` crate (`23` modules): lexer, arena AST/parser, lazy `thunk_eval` VM, `StringContext` | included in suite |
@@ -51,10 +51,12 @@ Reference C++ commit: `NixOS/nix` `1e58ec10a440517a3ff81decac8d501f369ac3d6`.
 ## Quick Start
 
 ```sh
-nix-shell                       # optional reproducible dev shell (sqlite, qemu, gdb, socat, ...)
+nix develop                     # reproducible flake dev shell (or: nix-shell)
 ./scripts/check.sh              # check, lint, VM + native tests, CLIs, golden/diff suite, docs, audit
-./scripts/check.sh --sanitizers # also run --guard, --ubsan, and --asan
-./scripts/test_suite.sh --fuzz  # golden, negative-span, differential vs nix, lib/*.nix, --fuzz
+./scripts/check.sh --sanitizers # also run --guard, --ubsan, --asan, and VM fuzz lane
+./scripts/test_suite.sh --fuzz  # golden, negative-span, tests/lang/, differential vs nix, lib/*.nix, --fuzz
+./scripts/release_artifacts.sh  # build release CLIs + SHA256SUMS + CycloneDX 1.5 SBOM into dist/release/
+./scripts/cleanup.sh            # preview local artifact/cache cleanup (add --apply [--old-toolchains])
 ./scripts/bench.sh              # build time, CLI throughput, and peak RSS
 blood build bloody_nix_hash.main --release -o dist/bloody-nix-hash
 ./dist/bloody-nix-hash path --type blake3 --sri ./crates/nix-util

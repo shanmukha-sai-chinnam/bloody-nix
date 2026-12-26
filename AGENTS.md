@@ -44,11 +44,13 @@ Keep doc counts synced automatically with `python3 ./scripts/sync_stats.py --wri
 ## Scripts (`scripts/`)
 
 - `./scripts/check.sh [--fast] [--sanitizers] [--skip-cli] [--filter PAT]` — timed gate (`--fast` ~2s warm; full runs check, lint, VM/native/sanitizers, CLI smoke, `test_suite.sh`, `bash -n`, `py_compile`, `sync_stats.py --check`, docs, audit)
-- `./scripts/sync_stats.py [--check | --write]` — validates or updates module/test counts across `README.md`, `SECURITY.md`, `docs/index.html`, `docs/roadmap.md`, and `tests/README.md`
-- `./scripts/test_suite.sh [--fuzz]` — golden, negative-span, store, `lib/*.nix`, `tests/integration/run.sh`, `scripts/diff_fuzz.py`, VM fuzz lane
-- `./scripts/coverage_audit.sh` — crate/module/test/fixture counts, upstream `.cc` inventory, untested modules, smell scan
+- `./scripts/sync_stats.py [--check | --write]` — validates or updates module/test/builtin/fixture/tree/CLI parity across `README.md`, `SECURITY.md`, `AGENTS.md`, `spec/syntax.md`, `docs/architecture.md`, `docs/index.html`, `docs/roadmap.md`, and `tests/README.md`
+- `./scripts/test_suite.sh [--fuzz]` — golden, negative-span, store, `lib/*.nix`, `tests/lang/`, `tests/integration/run.sh`, `scripts/diff_fuzz.py`, VM fuzz lane
+- `./scripts/debug_diff.py` / `./scripts/diff_fuzz.py` — minimize and fuzz expression parity against `nix 2.35.6`
+- `./scripts/coverage_audit.sh` — crate/module/test/fixture counts, upstream `.cc` inventory, untested modules, smell & duplicate-helper scan
 - `./scripts/upgrade_blood.sh [--check | --apply]` — checks/installs latest `anomalyco/blood` release with SHA-256 verification
 - `./scripts/release_artifacts.sh [OUT_DIR]` — builds release CLIs into `dist/release/`, writes/verifies `SHA256SUMS`, and emits CycloneDX 1.5 `sbom.cdx.json`
+- `./scripts/cleanup.sh [--dry-run | --apply] [--old-toolchains]` — previews or removes local `dist/`, `__pycache__/`, `*.pyc`/`*.tmp`, repo-scoped `/tmp/bnix-*` dirs, and optionally inactive `~/.blood/toolchains/*`
 - `./scripts/bench.sh` — release build times, CLI throughput, and peak RSS
 
 ## Porting & Parity Checklist
