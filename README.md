@@ -28,7 +28,7 @@
 | Phase B | Lazy evaluator (`thunk_eval`), `StringContext`, multi-output/`__structuredAttrs` drvs, `import`, floats, byte strings | Nearly complete (B.1–B.5 done; B.6 nightly/tsan left) |
 | Phase C–E | `nix-builder`, zero-FFI `nix-fetchers`, `bloody-switch` + `os/modules/` | Complete |
 | Phase F | `bloody-init`, `os/pkgs/` (`19` pkgs), `os/targets/{qemu,wsl}-x86_64`, `build_rootfs.sh` | Complete |
-| Phase G | Double-bootstrap self-hosting & chaos/sandbox test matrix | Planned |
+| Phase G | Self-hosting harness (`tests/os/run.sh`), chroot self-containment & WSL2 rootfs | WSL2 booted; E2E passing (QEMU `bzImage` pending) |
 
 Full phase-by-phase breakdown, upstream C++ line counts, and completed/remaining items live in [docs/roadmap.md](docs/roadmap.md). Module layout lives in [docs/architecture.md](docs/architecture.md).
 
@@ -59,13 +59,25 @@ nix develop                     # reproducible flake dev shell (or: nix-shell)
 ./scripts/check.sh --sanitizers # also run --guard, --ubsan, --asan, and VM fuzz lane
 ./scripts/test_suite.sh --fuzz  # golden, negative-span, tests/lang/, differential vs nix, lib/*.nix, --fuzz
 ./scripts/release_artifacts.sh  # build release CLIs + SHA256SUMS + CycloneDX 1.5 SBOM into dist/release/
+./scripts/build_rootfs.sh --target wsl-x86_64  # reproducible BloodyOS WSL2 tarball -> dist/os/
+./tests/os/run.sh               # double-build determinism, parity, chaos switch/gc, chroot self-check
 ./scripts/cleanup.sh            # preview local artifact/cache cleanup (add --apply [--old-toolchains])
 ./scripts/bench.sh              # build time, CLI throughput, and peak RSS
 blood build bloody_nix_hash.main --release -o dist/bloody-nix-hash
 ./dist/bloody-nix-hash path --type blake3 --sri ./crates/nix-util
 ```
 
-`scripts/check.sh` runs `blood check`, `blood lint`, `BLOOD_TEST_VM=1 blood test --release`, `blood test --engine native --release`, builds and smoke-tests all 3 CLIs (`bloody-nix-hash`, `bloody-nix-eval`, `bloody-nix-store`), runs `./scripts/test_suite.sh`, enforces `sync_stats.py --check`, validates `docs/` assets, and runs `./scripts/coverage_audit.sh`.
+### Try BloodyOS on WSL2
+
+```powershell
+# On Windows (from PowerShell, after building dist/os/bloodyos-wsl-x86_64.tar.gz):
+wsl --import BloodyOS C:\BloodyOS "\\wsl$\NixOS\home\<user>\bnix\dist\os\bloodyos-wsl-x86_64.tar.gz"
+wsl -d BloodyOS
+```
+
+The WSL2 rootfs tarball (`5.5M` compressed, bit-for-bit reproducible) bundles the 5 BloodyOS control-plane binaries (`bloody-nix-{hash,eval,store}`, `bloody-switch`, `bloody-init`), declarative `/etc` + `/share/bloody/os/`, static `busybox` `/bin/sh`, `mount` (`util-linux`), GNU `coreutils`, and required ELF runtime libraries.
+
+`scripts/check.sh` runs `blood check`, `blood lint`, `BLOOD_TEST_VM=1 blood test --release`, `blood test --engine native --release`, builds and smoke-tests the 3 Nix CLIs (`bloody-nix-hash`, `bloody-nix-eval`, `bloody-nix-store`), runs `./scripts/test_suite.sh`, enforces `sync_stats.py --check`, validates `docs/assets/bloody-nix-logo.svg`, and runs `./scripts/coverage_audit.sh`. Run `./tests/os/run.sh` for the BloodyOS rootfs E2E and isolated `unshare -rU chroot` suite.
 
 > On NixOS-WSL (`ld.bfd` binutils `2.46` + `clang 21`), bare `blood test` (`--engine native --dev`) hits a TLS link mismatch in `libblood_std`. Use `./scripts/check.sh` or `--release`.
 
