@@ -1,0 +1,147 @@
+namespace nix_store.remote_fs_accessor
+
+// Tests for `nix_store.remote_fs_accessor`.
+
+test "remote_fs_accessor caches nar hashes, deduplicates identical NARs, and enforces validity" {
+    let cfg = nix_store.store_dir_config.default_config()
+    let acc = new_accessor(cfg, true)
+
+    let sp1 = nix_store.store_path.parse("00000000000000000000000000000000-one")?
+    let sp2 = nix_store.store_path.parse("11111111111111111111111111111111-two")?
+    let invalid_sp = nix_store.store_path.parse("22222222222222222222222222222222-bad")?
+
+    let shared_nar = nix_util.nar.dump_string("shared content")
+    let shared_hash = nix_util.hash.hash_bytes(.SHA256, shared_nar.view_of())
+
+    // Root is always reported as a directory without hitting store callbacks.
+    let root_st = acc.maybe_lstat<RemoteFsError>(
+        nix_util.canon_path.root(),
+        { (sp: nix_store.store_path.StorePath) -> bool => sp == sp1 || sp == sp2 },
+        { (_sp: nix_store.store_path.StorePath) -> nix_util.hash.Hash => shared_hash.clone() },
+        { (_sp: nix_store.store_path.StorePath) -> Vec<u8> => shared_nar.clone() },
+    )?
+    assert root_st is .Some(st) && st.file_type == .Directory
+    assert acc.info_queries == 0u64
+    assert acc.nar_fetches == 0u64
+
+    // First read of sp1 triggers 1 info query + 1 NAR fetch.
+    let p1 = nix_util.canon_path.parse("/${sp1.to_str()}")?
+    let bytes1 = acc.read_file<RemoteFsError>(
+        p1.clone(),
+        { (sp: nix_store.store_path.StorePath) -> bool => sp == sp1 || sp == sp2 },
+        { (_sp: nix_store.store_path.StorePath) -> nix_util.hash.Hash => shared_hash.clone() },
+        { (_sp: nix_store.store_path.StorePath) -> Vec<u8> => shared_nar.clone() },
+    )?
+    assert std.text.from_utf8_slice(bytes1.view_of())? == "shared content"
+    assert acc.info_queries == 1u64
+    assert acc.nar_fetches == 1u64
+
+    // Second read of sp1 hits both caches.
+    let bytes1b = acc.read_file<RemoteFsError>(
+        p1,
+        { (sp: nix_store.store_path.StorePath) -> bool => sp == sp1 || sp == sp2 },
+        { (_sp: nix_store.store_path.StorePath) -> nix_util.hash.Hash => shared_hash.clone() },
+        { (_sp: nix_store.store_path.StorePath) -> Vec<u8> => shared_nar.clone() },
+    )?
+    assert std.text.from_utf8_slice(bytes1b.view_of())? == "shared content"
+    assert acc.info_queries == 1u64
+    assert acc.nar_fetches == 1u64
+
+    // sp2 shares the same NAR hash: 1 extra info query, 0 extra NAR fetches.
+    let p2 = nix_util.canon_path.parse("/${sp2.to_str()}")?
+    let bytes2 = acc.read_file<RemoteFsError>(
+        p2,
+        { (sp: nix_store.store_path.StorePath) -> bool => sp == sp1 || sp == sp2 },
+        { (_sp: nix_store.store_path.StorePath) -> nix_util.hash.Hash => shared_hash.clone() },
+        { (_sp: nix_store.store_path.StorePath) -> Vec<u8> => shared_nar.clone() },
+    )?
+    assert std.text.from_utf8_slice(bytes2.view_of())? == "shared content"
+    assert acc.info_queries == 2u64
+    assert acc.nar_fetches == 1u64
+
+    // Invalid path rejected when require_valid_path = true.
+    let p_bad = nix_util.canon_path.parse("/${invalid_sp.to_str()}")?
+    let rejected = try {
+        let _ = acc.read_file<RemoteFsError>(
+            p_bad,
+            { (sp: nix_store.store_path.StorePath) -> bool => sp == sp1 || sp == sp2 },
+            { (_sp: nix_store.store_path.StorePath) -> nix_util.hash.Hash => shared_hash.clone() },
+            { (_sp: nix_store.store_path.StorePath) -> Vec<u8> => shared_nar.clone() },
+        )?
+        false
+    } catch {
+        RemoteFsError.InvalidPath { path } => path == cfg.print_store_path(invalid_sp)
+        RemoteFsError.BadCanonPath { .. } => false
+        RemoteFsError.BadStorePath { .. } => false
+        RemoteFsError.InvalidArchive { .. } => false
+        RemoteFsError.Accessor { .. } => false
+        RemoteFsError.StoreQueryFailed { .. } => false
+    }
+    assert rejected
+}
+
+test "remote_fs_accessor supports read_directory, read_link, nested files, and root rejection" {
+    let cfg = nix_store.store_dir_config.default_config()
+    let acc = new_accessor(cfg, false)
+    let sp = nix_store.store_path.parse("33333333333333333333333333333333-tree")?
+
+    let entries: Vec<nix_util.nar.NarEntry> = [
+        nix_util.nar.NarEntry {
+            name: "hello",
+            node: .Regular { executable: false, contents: std.bytes.of_str("world") },
+        },
+        nix_util.nar.NarEntry {
+            name: "link",
+            node: .Symlink { target: "hello" },
+        },
+    ]
+    let tree_nar = nix_util.nar.dump_node_archive(.Directory { entries: entries })?
+    let tree_hash = nix_util.hash.hash_bytes(.SHA256, tree_nar.view_of())
+
+    let dir_path = nix_util.canon_path.parse("/${sp.to_str()}")?
+    let listed = acc.read_directory<RemoteFsError>(
+        dir_path,
+        { (_sp: nix_store.store_path.StorePath) -> bool => false },
+        { (_sp: nix_store.store_path.StorePath) -> nix_util.hash.Hash => tree_hash.clone() },
+        { (_sp: nix_store.store_path.StorePath) -> Vec<u8> => tree_nar.clone() },
+    )?
+    assert listed.len() == 2u64
+    assert listed[0].name.as_str() == "hello"
+    assert listed[1].name.as_str() == "link"
+
+    let link_path = nix_util.canon_path.parse("/${sp.to_str()}/link")?
+    let target = acc.read_link<RemoteFsError>(
+        link_path,
+        { (_sp: nix_store.store_path.StorePath) -> bool => false },
+        { (_sp: nix_store.store_path.StorePath) -> nix_util.hash.Hash => tree_hash.clone() },
+        { (_sp: nix_store.store_path.StorePath) -> Vec<u8> => tree_nar.clone() },
+    )?
+    assert target == "hello"
+
+    let hello_path = nix_util.canon_path.parse("/${sp.to_str()}/hello")?
+    let data = acc.read_file<RemoteFsError>(
+        hello_path,
+        { (_sp: nix_store.store_path.StorePath) -> bool => false },
+        { (_sp: nix_store.store_path.StorePath) -> nix_util.hash.Hash => tree_hash.clone() },
+        { (_sp: nix_store.store_path.StorePath) -> Vec<u8> => tree_nar.clone() },
+    )?
+    assert std.text.from_utf8_slice(data.view_of())? == "world"
+
+    // Only 1 info query + 1 NAR fetch across all 3 operations.
+    assert acc.info_queries == 1u64
+    assert acc.nar_fetches == 1u64
+
+    // Root cannot be split into a store path.
+    let root_bad = try {
+        let _ = split_store_path(nix_util.canon_path.root())?
+        false
+    } catch {
+        RemoteFsError.InvalidPath { path } => path == "/"
+        RemoteFsError.BadCanonPath { .. } => false
+        RemoteFsError.BadStorePath { .. } => false
+        RemoteFsError.InvalidArchive { .. } => false
+        RemoteFsError.Accessor { .. } => false
+        RemoteFsError.StoreQueryFailed { .. } => false
+    }
+    assert root_bad
+}

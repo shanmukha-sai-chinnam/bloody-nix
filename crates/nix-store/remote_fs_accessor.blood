@@ -1,0 +1,189 @@
+namespace nix_store.remote_fs_accessor
+
+// Zero-FFI port of `src/libstore/remote-fs-accessor.cc` (`66` lines) and
+// `src/libstore/include/nix/store/remote-fs-accessor.hh` (`54` lines).
+//
+// Provides a caching store-object `SourceAccessor` backed by `nix_util.nar_cache.NarCache`
+// and caller-supplied store callbacks (`is_valid`, `query_nar_hash`, `fetch_nar`).
+// Deduplicates identical NAR payloads across distinct store paths via the
+// `hash_part -> nar_hash -> NarAccessor` two-level cache (matching upstream).
+//
+// Deferred: on-disk `cacheDir` persistence (awaits `NarListing` JSON cache
+// in `nix_util.nar_cache`) and `sizeCallback` streaming progress hook.
+
+/// Errors raised by `RemoteFsAccessor`.
+@derive(Eq, Show)
+pub enum RemoteFsError {
+    InvalidPath { path: str }
+    BadCanonPath { err: nix_util.canon_path.BadCanonPath }
+    BadStorePath { err: nix_store.store_path.StorePathError }
+    InvalidArchive { err: nix_util.nar.BadArchive }
+    Accessor { err: nix_util.source_accessor.AccessorError }
+    StoreQueryFailed { msg: str }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn RemoteFsError.message(err: RemoteFsError) -> str {
+    match err {
+        .InvalidPath { path } => "path '${path}' is not a valid store path"
+        .BadCanonPath { err: e } => "${e}"
+        .BadStorePath { err: e } => e.message()
+        .InvalidArchive { err: e } => "${e}"
+        .Accessor { err: e } => e.message()
+        .StoreQueryFailed { msg } => msg.clone()
+    }
+}
+
+/// Remote filesystem accessor with two-level `hash_part -> nar_hash -> NarAccessor` caching.
+pub struct RemoteFsAccessor {
+    pub store_cfg: nix_store.store_dir_config.StoreDirConfig
+    pub nar_hashes: std.BTreeMap<str, nix_util.hash.Hash>
+    pub nar_cache: nix_util.nar_cache.NarCache
+    pub require_valid_path: bool
+    pub info_queries: u64
+    pub nar_fetches: u64
+}
+
+/// Creates a new `RemoteFsAccessor` for `store_cfg`.
+pub fn new_accessor(
+    store_cfg: nix_store.store_dir_config.StoreDirConfig,
+    require_valid_path: bool,
+) -> RemoteFsAccessor {
+    RemoteFsAccessor {
+        store_cfg: store_cfg.clone(),
+        nar_hashes: std.BTreeMap.new<str, nix_util.hash.Hash>(),
+        nar_cache: nix_util.nar_cache.new(),
+        require_valid_path: require_valid_path,
+        info_queries: 0u64,
+        nar_fetches: 0u64,
+    }
+}
+
+/// Splits a store-relative `CanonPath` (e.g. `"/<hash>-name/bin/foo"`) into its
+/// `(StorePath, rest_path)` pair (mirrors `store->toStorePath(store->storeDir + path.abs())`).
+pub fn split_store_path(
+    path: nix_util.canon_path.CanonPath,
+) -> (nix_store.store_path.StorePath, nix_util.canon_path.CanonPath) fails { RemoteFsError } {
+    if path.is_root() {
+        fail .InvalidPath { path: "/" }
+    }
+    let comps = path.components()
+    let sp = nix_store.store_path.parse(comps[0]) catch {
+        err => { fail .BadStorePath { err: err } }
+    }
+    let rest_parts = Vec.with_capacity<str>(comps.len() - 1u64)
+    for i in 1..comps.len() {
+        rest_parts.push(comps[i].clone())
+    }
+    let rest = nix_util.canon_path.from_components(rest_parts.view_of()) catch {
+        err => { fail .BadCanonPath { err: err } }
+    }
+    (sp, rest)
+}
+
+/// Returns (and caches) a `NarAccessor` for `store_path` (ports `RemoteFSAccessor::accessObject`).
+///
+/// If `store_path.hash_part()` already maps to a `nar_hash`, skips `query_nar_hash`.
+/// If `nar_cache` already contains `nar_hash`, skips `fetch_nar`.
+pub fn RemoteFsAccessor.access_object<E>(
+    mut a: RemoteFsAccessor,
+    store_path: nix_store.store_path.StorePath,
+    query_nar_hash: (nix_store.store_path.StorePath) -> nix_util.hash.Hash fails E,
+    fetch_nar: (nix_store.store_path.StorePath) -> Vec<u8> fails E,
+) -> nix_util.nar_accessor.NarAccessor fails { RemoteFsError, E } {
+    let key = store_path.hash_part()
+    let nar_hash = match a.nar_hashes.get_cloned(key) {
+        .Some(h) => h
+        .None => {
+            a.info_queries += 1u64
+            let h = query_nar_hash(store_path.clone())?
+            let _ = a.nar_hashes.insert(key, h.clone())
+            h
+        }
+    }
+    if a.nar_cache.get(nar_hash) is .Some(cached) {
+        return cached
+    }
+    a.nar_fetches += 1u64
+    let raw = fetch_nar(store_path)?
+    a.nar_cache.insert_nar_bytes(nar_hash, raw.view_of()) catch {
+        err => { fail .InvalidArchive { err: err } }
+    }
+}
+
+priv fn fetch<E>(
+    mut a: RemoteFsAccessor,
+    path: nix_util.canon_path.CanonPath,
+    is_valid: (nix_store.store_path.StorePath) -> bool,
+    query_nar_hash: (nix_store.store_path.StorePath) -> nix_util.hash.Hash fails E,
+    fetch_nar: (nix_store.store_path.StorePath) -> Vec<u8> fails E,
+) -> (nix_util.nar_accessor.NarAccessor, nix_util.canon_path.CanonPath) fails { RemoteFsError, E } {
+    let (store_path, rest_path) = split_store_path(path)?
+    if a.require_valid_path && !is_valid(store_path.clone()) {
+        fail .InvalidPath { path: a.store_cfg.print_store_path(store_path) }
+    }
+    let acc = a.access_object<E>(store_path, query_nar_hash, fetch_nar)?
+    (acc, rest_path)
+}
+
+/// Returns `Stat` metadata for `path` (`/` is always a directory, matching upstream).
+pub fn RemoteFsAccessor.maybe_lstat<E>(
+    mut a: RemoteFsAccessor,
+    path: nix_util.canon_path.CanonPath,
+    is_valid: (nix_store.store_path.StorePath) -> bool,
+    query_nar_hash: (nix_store.store_path.StorePath) -> nix_util.hash.Hash fails E,
+    fetch_nar: (nix_store.store_path.StorePath) -> Vec<u8> fails E,
+) -> Option<nix_util.source_accessor.Stat> fails { RemoteFsError, E } {
+    if path.is_root() {
+        return .Some(nix_util.source_accessor.Stat {
+            file_type: .Directory,
+            file_size: .None,
+            is_executable: false,
+            nar_offset: .None,
+        })
+    }
+    let (acc, rest) = fetch<E>(mut a, path, is_valid, query_nar_hash, fetch_nar)?
+    acc.maybe_lstat(rest)
+}
+
+/// Lists directory entries at `path` (ports `RemoteFSAccessor::readDirectory`).
+pub fn RemoteFsAccessor.read_directory<E>(
+    mut a: RemoteFsAccessor,
+    path: nix_util.canon_path.CanonPath,
+    is_valid: (nix_store.store_path.StorePath) -> bool,
+    query_nar_hash: (nix_store.store_path.StorePath) -> nix_util.hash.Hash fails E,
+    fetch_nar: (nix_store.store_path.StorePath) -> Vec<u8> fails E,
+) -> Vec<nix_util.source_accessor.DirEntry> fails { RemoteFsError, E } {
+    let (acc, rest) = fetch<E>(mut a, path, is_valid, query_nar_hash, fetch_nar)?
+    acc.read_directory(rest) catch {
+        err => { fail .Accessor { err: err } }
+    }
+}
+
+/// Reads raw file bytes at `path` (ports `RemoteFSAccessor::readFile`).
+pub fn RemoteFsAccessor.read_file<E>(
+    mut a: RemoteFsAccessor,
+    path: nix_util.canon_path.CanonPath,
+    is_valid: (nix_store.store_path.StorePath) -> bool,
+    query_nar_hash: (nix_store.store_path.StorePath) -> nix_util.hash.Hash fails E,
+    fetch_nar: (nix_store.store_path.StorePath) -> Vec<u8> fails E,
+) -> Vec<u8> fails { RemoteFsError, E } {
+    let (acc, rest) = fetch<E>(mut a, path, is_valid, query_nar_hash, fetch_nar)?
+    acc.read_file(rest) catch {
+        err => { fail .Accessor { err: err } }
+    }
+}
+
+/// Reads symlink target at `path` (ports `RemoteFSAccessor::readLink`).
+pub fn RemoteFsAccessor.read_link<E>(
+    mut a: RemoteFsAccessor,
+    path: nix_util.canon_path.CanonPath,
+    is_valid: (nix_store.store_path.StorePath) -> bool,
+    query_nar_hash: (nix_store.store_path.StorePath) -> nix_util.hash.Hash fails E,
+    fetch_nar: (nix_store.store_path.StorePath) -> Vec<u8> fails E,
+) -> str fails { RemoteFsError, E } {
+    let (acc, rest) = fetch<E>(mut a, path, is_valid, query_nar_hash, fetch_nar)?
+    acc.read_link(rest) catch {
+        err => { fail .Accessor { err: err } }
+    }
+}

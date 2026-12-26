@@ -4,7 +4,7 @@ Full multi-layer testing strategy covering unit invariants, language evals, CLI 
 
 | Layer | Location | Runner | Current Coverage |
 |---|---|---|---|
-| Unit & invariant tests | `crates/*/*_tests.blood` | `blood test --release` | 320 / 320 across all 5 library crates (incl. `misc_unit_tests`, `invariants_tests`, `i64::MIN / -1`, shadowing, `derivation`, `worker_protocol`, `serve_protocol`, `machines`, `indirect_root_store`, `path_locks`, `local_gc`, `store_registration`, `store_db`, `s3_url`, `local_fs_store`, `profiles`, `derived_path`, `named_key`, `posix_fs_canonicalise`, `optimise_store`, `outputs_query`, `print_ambiguous`, `local_binary_cache_store`, `stream_descriptor`, live `uds_remote_store`) |
+| Unit & invariant tests | `crates/*/*_tests.blood` | `blood test --release` | 322 / 322 across all 5 library crates (incl. `misc_unit_tests`, `invariants_tests`, `i64::MIN / -1`, shadowing, `derivation`, `worker_protocol`, `serve_protocol`, `machines`, `indirect_root_store`, `path_locks`, `local_gc`, `store_registration`, `store_db`, `s3_url`, `local_fs_store`, `profiles`, `derived_path`, `named_key`, `posix_fs_canonicalise`, `optimise_store`, `outputs_query`, `remote_fs_accessor`, `print_ambiguous`, `local_binary_cache_store`, `stream_descriptor`, live `uds_remote_store`) |
 | Golden snapshots | `tests/eval/*.{nix,out,json}`, `tests/store/*.{drv,expected-path}` | `scripts/test_suite.sh` | 14 multi-feature `.nix` programs (precedence, scoping, escapes, assoc, `rec`, `//`, `++`, `or`, `?`, `inherit`, `with`, dedent, `${...}`, lambdas/closures, `59` builtins, `derivation`, `toFile`, `replaceStrings`, `placeholder`, `sort`, `groupBy`, `partition`, `mapAttrs`, `functionArgs`) |
 | Negative / exact-span tests | `tests/parse/err_*.{nix,err}`, `tests/eval/err_*.{nix,err}` | `scripts/test_suite.sh` | 18 error fixtures (lex spans incl. `4:3`, `2:1`, `2:7`, `1:1`; overflow, div0, type errors, syntax errors) |
 | End-to-end CLI integration | `tests/integration/run.sh` | `scripts/test_suite.sh` | 100 checks (`bloody-nix-hash` 5 algos × 6 chunk sizes + binary + complex NAR tree + `convert` matrix + adversarial flags; `bloody-nix-eval` flag order, depth limit, adversarial args, `lib/*.nix` `--file`; `bloody-nix-store` live `ping`, `is-valid`, `path-info --json` vs `nix 2.35.6`) |
@@ -16,7 +16,7 @@ Run locally:
 
 ```sh
 ./scripts/check.sh              # check, lint, VM + native tests, CLI smoke, 54 golden/store/lib + 100 integration + 80 diff fuzz + docs
-./scripts/check.sh --sanitizers # also run --guard, --ubsan, and --asan (all 320 tests)
+./scripts/check.sh --sanitizers # also run --guard, --ubsan, and --asan (all 322 tests)
 ./scripts/test_suite.sh --fuzz  # also run deterministic fuzz tests on the VM engine
 python3 ./scripts/diff_fuzz.py --eval-bin <path> --count 250 --seed 42
 ./scripts/bench.sh              # build time, CLI throughput, and peak RSS

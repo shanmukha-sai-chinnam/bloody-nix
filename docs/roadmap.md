@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`2`) · `nix_store` (`33`) · `nix_store_os` (`4`) · `nix_expr` (`16`) · `bloody-nix-eval` | 135 modules (320 / 320 tests) |
+| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`2`) · `nix_store` (`34`) · `nix_store_os` (`4`) · `nix_expr` (`16`) · `bloody-nix-eval` | 136 modules (322 / 322 tests) |
 | Phase A | Store engine, daemon RPC, SQLite DB & GC (`nix_store`, `nix_util_os`, `nix_store_os`) | Next |
 | Phase B | Full lazy evaluator (`${...}`, closures, thunks, contexts, `builtins.*`, `--file`) | Planned |
 | Phase C | Sandboxed Linux builder (`crates/nix-builder`, namespaces, FODs, build logs) | Planned |
@@ -183,6 +183,7 @@ Remaining in 6.2 (deferred POSIX/`nix-util-os`):
 | `posix-fs-canonicalise.cc` | `crates/nix-store-os/posix_fs_canonicalise.blood` | 309 | `posix_fs_canonicalise_tests.blood` (post-order `0444`/`0555` `fchmod` + `MTIME_STORE=1` `futimens`/`utimens`) |
 | `optimise-store.cc` | `crates/nix-store-os/optimise_store.blood` | 345 | `optimise_store_tests.blood` (NAR SHA-256 `.links/` hard-link dedup, exec-bit separation, writable skip) |
 | `outputs-query.cc` | `crates/nix-store/outputs_query.blood` | 248 | `outputs_query_tests.blood` (static, CA, dynamic-derivation chain, memoization cache hits, `MissingRealisation`) |
+| `remote-fs-accessor.cc` | `crates/nix-store/remote_fs_accessor.blood` | 66 | `remote_fs_accessor_tests.blood` (two-level NAR hash dedup, `maybe_lstat`/`read_directory`/`read_link`/`read_file`, validity gate) |
 
 ### 6.5 — `libexpr` *(zero-FFI `nix_expr` crate started)*
 
