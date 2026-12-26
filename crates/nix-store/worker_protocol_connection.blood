@@ -1,0 +1,237 @@
+namespace nix_store.worker_protocol_connection
+
+// Zero-FFI port of `src/libstore/worker-protocol-connection.cc` (`296` lines).
+//
+// Pure wire-codec framing for `nix-daemon` RPC connections:
+// - `intersect_features` (symmetric feature negotiation for protocol >= 1.38).
+// - `encode_server_greeting` / `decode_client_greeting` (server handshake half).
+// - `read_stderr_stream`: decodes `STDERR_NEXT`, `STDERR_WRITE`, `STDERR_READ`,
+//   `STDERR_ERROR` (both >= 1.26 structured and < 1.26 legacy), `STDERR_START_ACTIVITY`,
+//   `STDERR_STOP_ACTIVITY`, `STDERR_RESULT`, and `STDERR_LAST`.
+// - Request encoders: `encode_query_valid_paths_req`, `encode_add_temp_root_req`,
+//   `encode_nar_from_path_req`, `encode_query_path_info_req`.
+//
+// Deferred: live transport I/O (covered by `nix_store_os.uds_remote_store`) and
+// `BasicDerivation` ATerm serialization inside `putBuildDerivationRequest`.
+
+/// Errors raised while framing or decoding `nix-daemon` wire streams.
+@derive(Eq, Show)
+pub enum WorkerConnError {
+    Serialise { err: nix_util.serialise.SerialiseError }
+    MagicMismatch
+    UnsupportedFieldType { field_type: u64 }
+    UnknownStderrMsg { msg: u64 }
+    UnsupportedVersion { got: u64, min: u64 }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn WorkerConnError.message(err: WorkerConnError) -> str {
+    match err {
+        .Serialise { err: e } => "${e}"
+        .MagicMismatch => "protocol mismatch"
+        .UnsupportedFieldType { field_type } => "got unsupported field type ${field_type} from Nix daemon"
+        .UnknownStderrMsg { msg } => "got unknown message type ${msg} from Nix daemon"
+        .UnsupportedVersion { got, min } => "unsupported daemon protocol version ${nix_store.worker_protocol.protocol_major(got)}.${nix_store.worker_protocol.protocol_minor(got)} (minimum ${nix_store.worker_protocol.protocol_major(min)}.${nix_store.worker_protocol.protocol_minor(min)})"
+    }
+}
+
+/// Single logger field decoded from `STDERR_START_ACTIVITY` / `STDERR_RESULT`.
+@derive(Eq, Show)
+pub enum LoggerField {
+    Int { value: u64 }
+    Str { value: str }
+}
+
+/// Decoded daemon stderr stream event (ports `processStderrReturn`).
+@derive(Eq, Show)
+pub enum StderrEvent {
+    Next { line: str }
+    Write { data: str }
+    ReadRequest { len: u64 }
+    Error { status: u64, message: str }
+    StartActivity { act: u64, level: u64, act_type: u64, text: str, fields: Vec<LoggerField>, parent: u64 }
+    StopActivity { act: u64 }
+    Result { act: u64, result_type: u64, fields: Vec<LoggerField> }
+    Last
+}
+
+/// Returns the sorted intersection of two feature lists
+/// (ports `intersectFeatures`).
+pub fn intersect_features(a: [str], b: [str]) -> Vec<str> {
+    let b_set = std.BTreeMap.new<str, bool>()
+    for i in 0..b.len() {
+        let _ = b_set.insert(b[i].clone(), true)
+    }
+    let out_map = std.BTreeMap.new<str, bool>()
+    for j in 0..a.len() {
+        if b_set.contains(a[j]) {
+            let _ = out_map.insert(a[j].clone(), true)
+        }
+    }
+    let ents = out_map.entries_cloned()
+    let out = Vec.with_capacity<str>(ents.len())
+    for k in 0..ents.len() {
+        out.push(ents[k].0.clone())
+    }
+    out
+}
+
+/// Encodes the server-side `nix-daemon` handshake greeting.
+pub fn encode_server_greeting(local_version: u64) -> Vec<u8> {
+    let w = nix_util.serialise.writer()
+    w.write_u64_le(nix_store.worker_protocol.WORKER_MAGIC_2)
+    w.write_u64_le(local_version)
+    nix_util.serialise.WireWriter.into_vec(move w)
+}
+
+/// Decodes a client handshake greeting and returns the negotiated protocol version
+/// (ports `BasicServerConnection::handshake` read).
+pub fn decode_client_greeting(
+    data: [u8],
+    local_version: u64,
+) -> u64 fails { WorkerConnError } {
+    let r = nix_util.serialise.reader_from_slice(data)
+    let magic = r.read_u64_le() catch { err => { fail .Serialise { err: err } } }
+    if magic != nix_store.worker_protocol.WORKER_MAGIC_1 {
+        fail .MagicMismatch
+    }
+    let client = r.read_u64_le() catch { err => { fail .Serialise { err: err } } }
+    if client < local_version { client } else { local_version }
+}
+
+priv fn read_fields(
+    mut r: nix_util.serialise.WireReader,
+) -> Vec<LoggerField> fails { WorkerConnError } {
+    let count = r.read_u64_le() catch { err => { fail .Serialise { err: err } } }
+    let fields = Vec.with_capacity<LoggerField>(count)
+    for _ in 0..count {
+        let kind = r.read_u64_le() catch { err => { fail .Serialise { err: err } } }
+        if kind == 0u64 {
+            let v = r.read_u64_le() catch { err => { fail .Serialise { err: err } } }
+            fields.push(.Int { value: v })
+        } else if kind == 1u64 {
+            let s = r.read_string() catch { err => { fail .Serialise { err: err } } }
+            fields.push(.Str { value: s })
+        } else {
+            fail .UnsupportedFieldType { field_type: kind }
+        }
+    }
+    fields
+}
+
+/// Decodes a sequence of daemon stderr messages up to `STDERR_LAST` or `STDERR_ERROR`
+/// (ports `BasicClientConnection::processStderrReturn`).
+pub fn decode_stderr_stream(
+    mut r: nix_util.serialise.WireReader,
+    proto_version: u64,
+) -> Vec<StderrEvent> fails { WorkerConnError } {
+    let events = Vec.new<StderrEvent>()
+    while true {
+        let msg = r.read_u64_le() catch { err => { fail .Serialise { err: err } } }
+        if msg == nix_store.worker_protocol.STDERR_NEXT {
+            let line = r.read_string() catch { err => { fail .Serialise { err: err } } }
+            events.push(.Next { line: line })
+        } else if msg == nix_store.worker_protocol.STDERR_WRITE {
+            let data = r.read_string() catch { err => { fail .Serialise { err: err } } }
+            events.push(.Write { data: data })
+        } else if msg == nix_store.worker_protocol.STDERR_READ {
+            let len = r.read_u64_le() catch { err => { fail .Serialise { err: err } } }
+            events.push(.ReadRequest { len: len })
+        } else if msg == nix_store.worker_protocol.STDERR_ERROR {
+            if proto_version >= nix_store.worker_protocol.protocol_version(1u64, 26u64) {
+                let err = r.read_error() catch { e => { fail .Serialise { err: e } } }
+                events.push(.Error { status: 1u64, message: err.message })
+            } else {
+                let text = r.read_string() catch { e => { fail .Serialise { err: e } } }
+                let status = r.read_u64_le() catch { e => { fail .Serialise { err: e } } }
+                events.push(.Error { status: status, message: text })
+            }
+            break
+        } else if msg == nix_store.worker_protocol.STDERR_START_ACTIVITY {
+            let act = r.read_u64_le() catch { e => { fail .Serialise { err: e } } }
+            let level = r.read_u64_le() catch { e => { fail .Serialise { err: e } } }
+            let act_type = r.read_u64_le() catch { e => { fail .Serialise { err: e } } }
+            let text = r.read_string() catch { e => { fail .Serialise { err: e } } }
+            let fields = read_fields(mut r)?
+            let parent = r.read_u64_le() catch { e => { fail .Serialise { err: e } } }
+            events.push(.StartActivity {
+                act: act,
+                level: level,
+                act_type: act_type,
+                text: text,
+                fields: fields,
+                parent: parent,
+            })
+        } else if msg == nix_store.worker_protocol.STDERR_STOP_ACTIVITY {
+            let act = r.read_u64_le() catch { e => { fail .Serialise { err: e } } }
+            events.push(.StopActivity { act: act })
+        } else if msg == nix_store.worker_protocol.STDERR_RESULT {
+            let act = r.read_u64_le() catch { e => { fail .Serialise { err: e } } }
+            let result_type = r.read_u64_le() catch { e => { fail .Serialise { err: e } } }
+            let fields = read_fields(mut r)?
+            events.push(.Result { act: act, result_type: result_type, fields: fields })
+        } else if msg == nix_store.worker_protocol.STDERR_LAST {
+            events.push(.Last)
+            break
+        } else {
+            fail .UnknownStderrMsg { msg: msg }
+        }
+    }
+    events
+}
+
+/// Encodes `Op::QueryPathInfo`.
+pub fn encode_query_path_info_req(
+    cfg: nix_store.store_dir_config.StoreDirConfig,
+    path: nix_store.store_path.StorePath,
+) -> Vec<u8> {
+    let w = nix_util.serialise.writer()
+    w.write_u64_le(nix_store.worker_protocol.Op.QueryPathInfo.to_wire())
+    w.write_str(cfg.print_store_path(path))
+    nix_util.serialise.WireWriter.into_vec(move w)
+}
+
+/// Encodes `Op::QueryValidPaths` (requires `proto_version >= 1.12`; emits `maybe_substitute` for `>= 1.27`).
+pub fn encode_query_valid_paths_req(
+    cfg: nix_store.store_dir_config.StoreDirConfig,
+    proto_version: u64,
+    paths: [nix_store.store_path.StorePath],
+    maybe_substitute: bool,
+) -> Vec<u8> fails { WorkerConnError } {
+    let min_v = nix_store.worker_protocol.protocol_version(1u64, 12u64)
+    if proto_version < min_v {
+        fail .UnsupportedVersion { got: proto_version, min: min_v }
+    }
+    let w = nix_util.serialise.writer()
+    w.write_u64_le(nix_store.worker_protocol.Op.QueryValidPaths.to_wire())
+    w.write_u64_le(paths.len())
+    for i in 0..paths.len() {
+        w.write_str(cfg.print_store_path(paths[i]))
+    }
+    if proto_version >= nix_store.worker_protocol.protocol_version(1u64, 27u64) {
+        w.write_u64_le(if maybe_substitute { 1u64 } else { 0u64 })
+    }
+    nix_util.serialise.WireWriter.into_vec(move w)
+}
+
+/// Encodes `Op::AddTempRoot`.
+pub fn encode_add_temp_root_req(
+    cfg: nix_store.store_dir_config.StoreDirConfig,
+    path: nix_store.store_path.StorePath,
+) -> Vec<u8> {
+    let w = nix_util.serialise.writer()
+    w.write_u64_le(nix_store.worker_protocol.Op.AddTempRoot.to_wire())
+    w.write_str(cfg.print_store_path(path))
+    nix_util.serialise.WireWriter.into_vec(move w)
+}
+
+/// Encodes `Op::NarFromPath`.
+pub fn encode_nar_from_path_req(
+    cfg: nix_store.store_dir_config.StoreDirConfig,
+    path: nix_store.store_path.StorePath,
+) -> Vec<u8> {
+    let w = nix_util.serialise.writer()
+    w.write_u64_le(nix_store.worker_protocol.Op.NarFromPath.to_wire())
+    w.write_str(cfg.print_store_path(path))
+    nix_util.serialise.WireWriter.into_vec(move w)
+}

@@ -113,6 +113,7 @@ bloody-nix/
     │   ├── store_reference.blood
     │   ├── store_registration.blood
     │   ├── worker_protocol.blood
+    │   ├── worker_protocol_connection.blood
     │   ├── fuzz_tests.blood
     │   └── *_tests.blood
     ├── nix-store-os/

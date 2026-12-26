@@ -1,0 +1,90 @@
+namespace nix_store.worker_protocol_connection
+
+// Tests for `nix_store.worker_protocol_connection`.
+
+test "worker_protocol_connection feature intersection, handshake, and request encoders" {
+    assert intersect_features(["c", "a", "b"], ["b", "d", "a"]) == ["a", "b"]
+    assert intersect_features(["x"], ["y"]).is_empty()
+
+    let local_v = nix_store.worker_protocol.PROTOCOL_VERSION
+    let cg = nix_store.worker_protocol.encode_client_greeting(local_v)
+    assert decode_client_greeting(cg.view_of(), local_v)? == local_v
+    assert decode_client_greeting(cg.view_of(), nix_store.worker_protocol.protocol_version(1u64, 30u64))?
+        == nix_store.worker_protocol.protocol_version(1u64, 30u64)
+
+    let sg = encode_server_greeting(local_v)
+    let sr = nix_util.serialise.reader_from_slice(sg.view_of())
+    assert sr.read_u64_le()? == nix_store.worker_protocol.WORKER_MAGIC_2
+    assert sr.read_u64_le()? == local_v
+
+    let cfg = nix_store.store_dir_config.default_config()
+    let sp = nix_store.store_path.parse("00000000000000000000000000000000-pkg")?
+
+    let qvp = encode_query_valid_paths_req(cfg, local_v, [sp.clone()], true)?
+    let qr = nix_util.serialise.reader_from_slice(qvp.view_of())
+    assert qr.read_u64_le()? == nix_store.worker_protocol.Op.QueryValidPaths.to_wire()
+    assert qr.read_u64_le()? == 1u64
+    assert qr.read_string()? == cfg.print_store_path(sp)
+    assert qr.read_u64_le()? == 1u64
+
+    let atr = encode_add_temp_root_req(cfg, sp)
+    let ar = nix_util.serialise.reader_from_slice(atr.view_of())
+    assert ar.read_u64_le()? == nix_store.worker_protocol.Op.AddTempRoot.to_wire()
+}
+
+test "worker_protocol_connection decodes STDERR activity, result, legacy/modern errors, and rejects unknown" {
+    let w = nix_util.serialise.writer()
+    w.write_u64_le(nix_store.worker_protocol.STDERR_NEXT)
+    w.write_str("building...\n")
+    w.write_u64_le(nix_store.worker_protocol.STDERR_START_ACTIVITY)
+    w.write_u64_le(7u64)
+    w.write_u64_le(3u64)
+    w.write_u64_le(105u64)
+    w.write_str("build drv")
+    w.write_u64_le(2u64)
+    w.write_u64_le(0u64)
+    w.write_u64_le(42u64)
+    w.write_u64_le(1u64)
+    w.write_str("out")
+    w.write_u64_le(0u64)
+    w.write_u64_le(nix_store.worker_protocol.STDERR_RESULT)
+    w.write_u64_le(7u64)
+    w.write_u64_le(101u64)
+    w.write_u64_le(0u64)
+    w.write_u64_le(nix_store.worker_protocol.STDERR_STOP_ACTIVITY)
+    w.write_u64_le(7u64)
+    w.write_u64_le(nix_store.worker_protocol.STDERR_LAST)
+    let buf = nix_util.serialise.WireWriter.into_vec(move w)
+    let r = nix_util.serialise.reader_from_slice(buf.view_of())
+    let events = decode_stderr_stream(mut r, nix_store.worker_protocol.PROTOCOL_VERSION)?
+    assert events.len() == 5u64
+    assert events[0] == .Next { line: "building...\n" }
+    assert events[4] == .Last
+
+    // Legacy (< 1.26) STDERR_ERROR.
+    let ew = nix_util.serialise.writer()
+    ew.write_u64_le(nix_store.worker_protocol.STDERR_ERROR)
+    ew.write_str("boom")
+    ew.write_u64_le(2u64)
+    let eb = nix_util.serialise.WireWriter.into_vec(move ew)
+    let er = nix_util.serialise.reader_from_slice(eb.view_of())
+    let errs = decode_stderr_stream(mut er, nix_store.worker_protocol.protocol_version(1u64, 25u64))?
+    assert errs == [.Error { status: 2u64, message: "boom" }]
+
+    // Unknown STDERR tag fails with typed error.
+    let bw = nix_util.serialise.writer()
+    bw.write_u64_le(0xdeadbeefu64)
+    let bb = nix_util.serialise.WireWriter.into_vec(move bw)
+    let br = nix_util.serialise.reader_from_slice(bb.view_of())
+    let bad = try {
+        let _ = decode_stderr_stream(mut br, nix_store.worker_protocol.PROTOCOL_VERSION)?
+        false
+    } catch {
+        WorkerConnError.UnknownStderrMsg { msg } => msg == 0xdeadbeefu64
+        WorkerConnError.Serialise { .. } => false
+        WorkerConnError.MagicMismatch => false
+        WorkerConnError.UnsupportedFieldType { .. } => false
+        WorkerConnError.UnsupportedVersion { .. } => false
+    }
+    assert bad
+}
