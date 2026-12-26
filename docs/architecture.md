@@ -141,8 +141,10 @@ bloody-nix/
     ├── nix-util-os/
     │   ├── package.blood
     │   ├── cgroup_os.blood
+    │   ├── current_process_os.blood
     │   ├── file_system_at.blood
     │   ├── linux_namespaces.blood
+    │   ├── signals_os.blood
     │   ├── stream_descriptor.blood
     │   ├── users.blood
     │   └── *_tests.blood

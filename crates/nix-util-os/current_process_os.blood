@@ -1,0 +1,163 @@
+namespace nix_util_os.current_process_os
+
+// OS-level port of `src/libutil/unix/current-process.cc` (`67` lines).
+//
+// Zero raw C `extern` symbols: reads `/proc/self/stat` (`utime` field 14) and
+// `/proc/self/limits` (`Max stack size` row) via `std.sys.Fs`.
+//
+// Deferred:
+// - `setrlimit(RLIMIT_STACK)` mutation (requires raw `setrlimit` FFI symbol;
+//   `plan_stack_size_adjustment` computes the exact requested limit and warning
+//   condition matching `ensureStackSizeAtLeast`).
+
+/// Default Linux clock ticks per second (`getconf CLK_TCK`).
+pub const DEFAULT_CLK_TCK: u64 = 100u64
+
+/// Soft/hard stack limits in bytes (`None` represents `RLIM_INFINITY` / `"unlimited"`).
+@derive(Copy, Eq, Show)
+pub struct StackLimits {
+    pub soft_bytes: Option<u64>
+    pub hard_bytes: Option<u64>
+}
+
+/// Decision returned by `plan_stack_size_adjustment` (ports `ensureStackSizeAtLeast` logic).
+@derive(Copy, Eq, Show)
+pub struct StackAdjustment {
+    pub saved_stack_size: Option<u64>
+    pub requested_bytes: Option<u64>
+    pub warn_hard_limit: bool
+}
+
+/// Errors raised when reading `/proc/self/stat` or `/proc/self/limits`.
+@derive(Eq, Show)
+pub enum CurrentProcessOsError {
+    ParseFailed { source: str }
+    Io { op: str, err: std.sys.IoError }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn CurrentProcessOsError.message(err: CurrentProcessOsError) -> str {
+    match err {
+        .ParseFailed { source } => "failed to parse ${source}"
+        .Io { op, err: io } => "${op} (${nix_util.error.io_kind_label(io.kind)}): ${io.path}"
+    }
+}
+
+/// Parses field 14 (`utime`, in clock ticks) from `/proc/self/stat`, scanning
+/// past the *last* `)` so process names containing spaces or parens work safely.
+pub fn parse_proc_stat_utime_ticks(content: str) -> Option<u64> {
+    let bytes = std.bytes.of_str(content)
+    let bv = bytes.view_of()
+    let rparen: Option<u64> = .None
+    let i = bv.len()
+    while i > 0u64 {
+        i -= 1u64
+        if bv[i] == ')' {
+            rparen = .Some(i)
+            break
+        }
+    }
+    let .Some(pos) = rparen else {
+        return .None
+    }
+    if pos + 1u64 >= bv.len() {
+        return .None
+    }
+    let tail = content[pos + 1u64..content.len()].clone()
+    let fields = nix_util.strings.tokenize_ws(tail)
+    // After `(comm)`, index 0 = state (field 3), so field 14 (`utime`) is index 11.
+    if fields.len() <= 11u64 {
+        return .None
+    }
+    nix_util.util.string_to_u64(fields[11])
+}
+
+priv fn parse_limit_cell(tok: str) -> Option<Option<u64>> {
+    if tok == "unlimited" {
+        return .Some(.None)
+    }
+    match nix_util.util.string_to_u64(tok) {
+        .Some(v) => .Some(.Some(v))
+        .None => .None
+    }
+}
+
+/// Parses the `Max stack size` row from `/proc/self/limits`.
+pub fn parse_proc_limits_stack(content: str) -> Option<StackLimits> {
+    let rest = content.clone()
+    while !rest.is_empty() {
+        let (line, next) = nix_util.util.get_line(rest)
+        rest = next
+        if nix_util.split.split_prefix(line, "Max stack size") is .Some(after) {
+            let toks = nix_util.strings.tokenize_ws(after)
+            if toks.len() < 2u64 {
+                return .None
+            }
+            let .Some(soft) = parse_limit_cell(toks[0]) else {
+                return .None
+            }
+            let .Some(hard) = parse_limit_cell(toks[1]) else {
+                return .None
+            }
+            return .Some(StackLimits { soft_bytes: soft, hard_bytes: hard })
+        }
+    }
+    .None
+}
+
+/// Computes the exact `RLIMIT_STACK` update plan for `desired_bytes` matching
+/// `unix/current-process.cc`'s `ensureStackSizeAtLeast`.
+pub fn plan_stack_size_adjustment(limits: StackLimits, desired_bytes: u64) -> StackAdjustment {
+    let .Some(cur) = limits.soft_bytes else {
+        // Already unlimited.
+        return StackAdjustment { saved_stack_size: .None, requested_bytes: .None, warn_hard_limit: false }
+    }
+    if cur >= desired_bytes {
+        return StackAdjustment { saved_stack_size: .None, requested_bytes: .None, warn_hard_limit: false }
+    }
+    match limits.hard_bytes {
+        .None => StackAdjustment {
+            saved_stack_size: .Some(cur),
+            requested_bytes: .Some(desired_bytes),
+            warn_hard_limit: false,
+        }
+        .Some(hard) => {
+            let warn = hard < desired_bytes
+            let req = if hard < desired_bytes { hard } else { desired_bytes }
+            StackAdjustment {
+                saved_stack_size: .Some(cur),
+                requested_bytes: .Some(req),
+                warn_hard_limit: warn,
+            }
+        }
+    }
+}
+
+/// Returns current process CPU user time in microseconds via `/proc/self/stat`
+/// (ports `nix::getCpuUserTime`; uses `DEFAULT_CLK_TCK = 100` Hz on Linux).
+pub fn get_cpu_user_time_us() -> u64 needs { std.sys.Fs } fails { CurrentProcessOsError } {
+    let text = std.sys.Fs.read_text("/proc/self/stat") catch {
+        std.sys.IoError { kind, path } => {
+            fail .Io { op: "read /proc/self/stat", err: std.sys.IoError { kind: kind, path: path } }
+        }
+        std.Malformed { .. } => { fail .ParseFailed { source: "/proc/self/stat" } }
+    }
+    let .Some(ticks) = parse_proc_stat_utime_ticks(text) else {
+        fail .ParseFailed { source: "/proc/self/stat" }
+    }
+    ticks * (1_000_000u64 / DEFAULT_CLK_TCK)
+}
+
+/// Reads the current process stack limits from `/proc/self/limits`.
+pub fn get_stack_limits() -> StackLimits needs { std.sys.Fs } fails { CurrentProcessOsError } {
+    let text = std.sys.Fs.read_text("/proc/self/limits") catch {
+        std.sys.IoError { kind, path } => {
+            fail .Io { op: "read /proc/self/limits", err: std.sys.IoError { kind: kind, path: path } }
+        }
+        std.Malformed { .. } => { fail .ParseFailed { source: "/proc/self/limits" } }
+    }
+    let .Some(lim) = parse_proc_limits_stack(text) else {
+        fail .ParseFailed { source: "/proc/self/limits" }
+    }
+    lim
+}

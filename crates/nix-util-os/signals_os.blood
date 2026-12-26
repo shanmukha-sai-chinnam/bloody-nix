@@ -1,0 +1,144 @@
+namespace nix_util_os.signals_os
+
+// OS-level port of `src/libutil/unix/signals.cc` (`117` lines).
+//
+// Uses Blood's `std.sys.ProcSys.{sigmask, sigpending}` and `std.sys.SigSet`
+// (zero raw C `extern` symbols, no process-global mutable variables).
+//
+// Notes:
+// - `SavedSignalMask` replaces Nix's global `unix::savedSignalMask` /
+//   `savedSignalMaskIsSet` pair with explicit value state.
+// - Background `std::thread(signalHandlerThread)` + `sigwait` / `pthread_kill`
+//   stay deferred until multi-threaded Blood runtime signal routing lands;
+//   callers can use `std.sys.Signals.open` or `std.os.EpollSys.signalfd` with
+//   `default_blocked_sigset()` + `classify_signal()`.
+
+/// Errors raised by POSIX signal-mask save/restore/query operations.
+@derive(Eq, Show)
+pub enum SignalOsError {
+    SigprocmaskFailed { op: str, ret: i32 }
+    SigpendingFailed { ret: i32 }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn SignalOsError.message(err: SignalOsError) -> str {
+    match err {
+        .SigprocmaskFailed { op, ret } => "${op} failed (rc ${ret})"
+        .SigpendingFailed { ret } => "sigpending failed (rc ${ret})"
+    }
+}
+
+/// Explicit saved process signal mask replacing Nix's global `unix::savedSignalMask`.
+pub struct SavedSignalMask {
+    pub is_set: bool
+    pub mask: std.sys.SigSet
+}
+
+/// Returns an empty `std.sys.SigSet` (all signal bits cleared).
+pub fn empty_sigset() -> std.sys.SigSet {
+    std.sys.SigSet { words: [0u64; 16] }
+}
+
+/// Adds POSIX signal number `sig` (1..=1024) to `set`.
+pub fn sigset_add(mut set: std.sys.SigSet, sig: i32) {
+    if sig <= 0i32 || sig > 1024i32 {
+        return
+    }
+    let bit = (sig - 1i32).to_u64()
+    let word = bit / 64u64
+    let shift = (bit % 64u64).to_u8()
+    set.words[word] = set.words[word] | (1u64 << shift)
+}
+
+/// Returns `true` when POSIX signal number `sig` is present in `set`.
+pub fn sigset_has(set: std.sys.SigSet, sig: i32) -> bool {
+    if sig <= 0i32 || sig > 1024i32 {
+        return false
+    }
+    let bit = (sig - 1i32).to_u64()
+    let word = bit / 64u64
+    let shift = (bit % 64u64).to_u8()
+    (set.words[word] & (1u64 << shift)) != 0u64
+}
+
+/// Builds the signal set blocked by Nix's `startSignalHandlerThread`:
+/// `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGPIPE`, `SIGWINCH`, `SIGCONT`, `SIGTSTP`.
+pub fn default_blocked_sigset() -> std.sys.SigSet {
+    let set = empty_sigset()
+    sigset_add(mut set, std.os.SIGINT)
+    sigset_add(mut set, std.os.SIGTERM)
+    sigset_add(mut set, std.os.SIGHUP)
+    sigset_add(mut set, std.os.SIGPIPE)
+    sigset_add(mut set, std.os.SIGWINCH)
+    sigset_add(mut set, std.os.SIGCONT)
+    sigset_add(mut set, std.os.SIGTSTP)
+    set
+}
+
+/// Action corresponding to a received signal inside Nix's `signalHandlerThread`.
+@derive(Copy, Eq, Show)
+pub enum SignalDispatch {
+    Interrupt
+    Winch
+    Cont
+    StopSelf
+    Ignore
+}
+
+/// Classifies POSIX signal `sig` according to `unix/signals.cc`'s dispatch table.
+pub fn classify_signal(sig: i32) -> SignalDispatch {
+    if sig == std.os.SIGINT || sig == std.os.SIGTERM || sig == std.os.SIGHUP {
+        return .Interrupt
+    }
+    if sig == std.os.SIGWINCH {
+        return .Winch
+    }
+    if sig == std.os.SIGCONT {
+        return .Cont
+    }
+    if sig == std.os.SIGTSTP {
+        return .StopSelf
+    }
+    .Ignore
+}
+
+/// Captures the current process signal mask (ports `unix::saveSignalMask`).
+pub fn save_signal_mask() -> SavedSignalMask needs { std.sys.ProcSys } fails { SignalOsError } {
+    let empty = empty_sigset()
+    let old = empty_sigset()
+    let rc = std.sys.ProcSys.sigmask(std.sys.SIG_BLOCK, mut empty, mut old)
+    if rc != 0i32 {
+        fail .SigprocmaskFailed { op: "querying signal mask", ret: rc }
+    }
+    SavedSignalMask { is_set: true, mask: old }
+}
+
+/// Restores a previously saved signal mask; no-op when `saved.is_set` is `false`
+/// (ports `unix::restoreSignals`).
+pub fn restore_signals(saved: SavedSignalMask) needs { std.sys.ProcSys } fails { SignalOsError } {
+    if !saved.is_set {
+        return
+    }
+    let target = saved.mask
+    let ignored = empty_sigset()
+    let rc = std.sys.ProcSys.sigmask(std.sys.SIG_SETMASK, mut target, mut ignored)
+    if rc != 0i32 {
+        fail .SigprocmaskFailed { op: "restoring signals", ret: rc }
+    }
+}
+
+/// Queries the set of currently pending signals via `sigpending(2)`.
+pub fn pending_signals() -> std.sys.SigSet needs { std.sys.ProcSys } fails { SignalOsError } {
+    let out = empty_sigset()
+    let rc = std.sys.ProcSys.sigpending(mut out)
+    if rc != 0i32 {
+        fail .SigpendingFailed { ret: rc }
+    }
+    out
+}
+
+/// Triggers interrupt state and registers the signal dispatch on `state`
+/// (pairs with `nix_util.signals.InterruptState`).
+pub fn trigger_interrupt(mut state: nix_util.signals.InterruptState) {
+    state.set_interrupted(true)
+}

@@ -1,0 +1,49 @@
+namespace nix_util_os.current_process_os
+
+test "parse_proc_stat_utime_ticks handles parens in comm and invalid lines" {
+    let sample = "1447 (my (weird) proc) R 1446 1446 1446 34819 1446 4194304 136 0 0 0 42 7 0 0 20 0 1 0\n"
+    assert parse_proc_stat_utime_ticks(sample) == .Some(42u64)
+    assert parse_proc_stat_utime_ticks("") == .None
+    assert parse_proc_stat_utime_ticks("1 (x) R 0 0") == .None
+}
+
+test "parse_proc_limits_stack and plan_stack_size_adjustment cover soft/hard/unlimited cases" {
+    let limits_text = "Limit                     Soft Limit           Hard Limit           Units\nMax stack size            8388608              unlimited            bytes\n"
+    let parsed = parse_proc_limits_stack(limits_text)
+    assert parsed == .Some(StackLimits { soft_bytes: .Some(8388608u64), hard_bytes: .None })
+
+    let limited = StackLimits { soft_bytes: .Some(8_000_000u64), hard_bytes: .Some(16_000_000u64) }
+    assert plan_stack_size_adjustment(limited, 4_000_000u64) == StackAdjustment {
+        saved_stack_size: .None,
+        requested_bytes: .None,
+        warn_hard_limit: false,
+    }
+    assert plan_stack_size_adjustment(limited, 32_000_000u64) == StackAdjustment {
+        saved_stack_size: .Some(8_000_000u64),
+        requested_bytes: .Some(16_000_000u64),
+        warn_hard_limit: true,
+    }
+    let unlim_hard = StackLimits { soft_bytes: .Some(8_000_000u64), hard_bytes: .None }
+    assert plan_stack_size_adjustment(unlim_hard, 64_000_000u64) == StackAdjustment {
+        saved_stack_size: .Some(8_000_000u64),
+        requested_bytes: .Some(64_000_000u64),
+        warn_hard_limit: false,
+    }
+    let unlim_soft = StackLimits { soft_bytes: .None, hard_bytes: .None }
+    assert plan_stack_size_adjustment(unlim_soft, 64_000_000u64) == StackAdjustment {
+        saved_stack_size: .None,
+        requested_bytes: .None,
+        warn_hard_limit: false,
+    }
+}
+
+test "live /proc/self/stat and /proc/self/limits queries succeed" {
+    provide { std.sys.SystemFs } {
+        let us = get_cpu_user_time_us()?
+        let _ = us
+        let lim = get_stack_limits()?
+        if lim.soft_bytes is .Some(s) {
+            assert s > 0u64
+        }
+    }
+}

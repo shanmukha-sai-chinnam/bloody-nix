@@ -1,0 +1,40 @@
+namespace nix_util_os.signals_os
+
+test "sigset_add/has, default_blocked_sigset, and classify_signal match unix/signals.cc" {
+    let set = default_blocked_sigset()
+    assert sigset_has(set, std.os.SIGINT)
+    assert sigset_has(set, std.os.SIGTERM)
+    assert sigset_has(set, std.os.SIGHUP)
+    assert sigset_has(set, std.os.SIGPIPE)
+    assert sigset_has(set, std.os.SIGWINCH)
+    assert sigset_has(set, std.os.SIGCONT)
+    assert sigset_has(set, std.os.SIGTSTP)
+    assert !sigset_has(set, std.os.SIGSTOP)
+    assert !sigset_has(set, 0i32)
+    assert !sigset_has(set, 1025i32)
+
+    assert classify_signal(std.os.SIGINT) == .Interrupt
+    assert classify_signal(std.os.SIGTERM) == .Interrupt
+    assert classify_signal(std.os.SIGHUP) == .Interrupt
+    assert classify_signal(std.os.SIGWINCH) == .Winch
+    assert classify_signal(std.os.SIGCONT) == .Cont
+    assert classify_signal(std.os.SIGTSTP) == .StopSelf
+    assert classify_signal(std.os.SIGPIPE) == .Ignore
+
+    let st = nix_util.signals.new_state()
+    assert !st.get_interrupted()
+    trigger_interrupt(mut st)
+    assert st.get_interrupted()
+}
+
+test "save_signal_mask, restore_signals, and pending_signals round-trip cleanly" {
+    provide { std.sys.ProcSys } {
+        let unset = SavedSignalMask { is_set: false, mask: empty_sigset() }
+        restore_signals(unset)?
+
+        let saved = save_signal_mask()?
+        assert saved.is_set
+        restore_signals(saved)?
+        let _ = pending_signals()?
+    }
+}
