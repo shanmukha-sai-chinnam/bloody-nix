@@ -1,0 +1,131 @@
+namespace nix_store.dummy_store
+
+// Tests for `nix_store.dummy_store`.
+
+test "dummy_store stores flat files, NAR objects, derivations, and realisations" {
+    let cfg = nix_store.store_dir_config.default_config()
+    let s = new_store(cfg, false)
+    assert s.is_trusted_client()
+
+    // Flat file insertion computes CA store path + NAR size.
+    let data: [u8] = "hello dummy"
+    let sp = s.add_flat_file("hello.txt", data, [], false)?
+    assert s.is_valid(sp)
+    let .Some(info) = s.query_path_info(sp)? else {
+        assert false
+        return
+    }
+    assert info.nar_size == nix_util.nar.dump_bytes(data).len()
+    assert info.ca is .Some(_)
+
+    // Derivation filenames rejected by add_flat_file.
+    let drv_bad = try {
+        let _ = s.add_flat_file("bad.drv", data, [], false)?
+        false
+    } catch {
+        DummyStoreError.DerivationNameForbidden { name } => name == "bad.drv"
+        DummyStoreError.ReadOnly { .. } => false
+        DummyStoreError.Unsupported { .. } => false
+        DummyStoreError.InvalidPath { .. } => false
+        DummyStoreError.BadArchive { .. } => false
+        DummyStoreError.Derivation { .. } => false
+        DummyStoreError.StoreDir { .. } => false
+    }
+    assert drv_bad
+
+    // Writing a derivation computes canonical path and synthesizes ValidPathInfo on demand.
+    let drv = nix_store.derivations.Derivation {
+        name: "demo",
+        outputs: [nix_store.derivations.NamedOutput {
+            name: "out",
+            output: .CAFloating { method: .NixArchive, hash_algo: .SHA256 },
+        }],
+        input_drvs: [],
+        input_srcs: [],
+        platform: "x86_64-linux",
+        builder: "/bin/sh",
+        args: [],
+        env: [("name", "demo")],
+    }
+    let drv_p = s.write_derivation(drv, false)?
+    assert drv_p.is_derivation()
+    assert s.is_valid(drv_p)
+    assert s.read_derivation(drv_p)?.name == "demo"
+    let .Some(drv_info) = s.query_path_info(drv_p)? else {
+        assert false
+        return
+    }
+    assert drv_info.ca is .Some(ca) && ca.method == .Text
+
+    // BuildTrace round-trip.
+    let id = nix_store.realisation.DrvOutput { drv_path: drv_p, output_name: "out" }
+    assert s.query_realisation(id).is_none()
+    s.register_drv_output(nix_store.realisation.Realisation {
+        id: id.clone(),
+        out_path: sp,
+        signatures: [],
+        dependent_realisations: [],
+    })
+    assert s.query_realisation(id).is_some()
+}
+
+test "dummy_store enforces read_only, repair, and check_sigs guards" {
+    let cfg = nix_store.store_dir_config.default_config()
+    let ro = new_store(cfg, true)
+    let data: [u8] = "x"
+    let ro_err = try {
+        let _ = ro.add_flat_file("x.txt", data, [], false)?
+        false
+    } catch {
+        DummyStoreError.ReadOnly { .. } => true
+        DummyStoreError.Unsupported { .. } => false
+        DummyStoreError.InvalidPath { .. } => false
+        DummyStoreError.DerivationNameForbidden { .. } => false
+        DummyStoreError.BadArchive { .. } => false
+        DummyStoreError.Derivation { .. } => false
+        DummyStoreError.StoreDir { .. } => false
+    }
+    assert ro_err
+
+    let rw = new_store(cfg, false)
+    let sp = nix_store.store_path.parse("00000000000000000000000000000000-obj")?
+    let nar = nix_util.nar.dump_string("obj")
+    let obj_info = nix_store.path_info.ValidPathInfo {
+        path: sp,
+        deriver: .None,
+        nar_hash: nix_util.hash.hash_bytes(.SHA256, nar.view_of()),
+        references: [],
+        registration_time: 0u64,
+        nar_size: nar.len(),
+        ultimate: false,
+        sigs: [],
+        ca: .None,
+    }
+    let sig_err = try {
+        rw.add_to_store(obj_info, nar.view_of(), AddToStoreOpts { repair: false, check_sigs: true })?
+        false
+    } catch {
+        DummyStoreError.Unsupported { .. } => true
+        DummyStoreError.ReadOnly { .. } => false
+        DummyStoreError.InvalidPath { .. } => false
+        DummyStoreError.DerivationNameForbidden { .. } => false
+        DummyStoreError.BadArchive { .. } => false
+        DummyStoreError.Derivation { .. } => false
+        DummyStoreError.StoreDir { .. } => false
+    }
+    assert sig_err
+
+    let rep_err = try {
+        rw.add_to_store(obj_info, nar.view_of(), AddToStoreOpts { repair: true, check_sigs: false })?
+        false
+    } catch {
+        DummyStoreError.Unsupported { .. } => true
+        DummyStoreError.ReadOnly { .. } => false
+        DummyStoreError.InvalidPath { .. } => false
+        DummyStoreError.DerivationNameForbidden { .. } => false
+        DummyStoreError.BadArchive { .. } => false
+        DummyStoreError.Derivation { .. } => false
+        DummyStoreError.StoreDir { .. } => false
+    }
+    assert rep_err
+}

@@ -1,0 +1,257 @@
+namespace nix_store.dummy_store
+
+// Zero-FFI port of `src/libstore/dummy-store.cc` (`489` lines).
+//
+// In-memory `dummy://` Nix store storing objects (`ValidPathInfo` + raw NAR
+// bytes), parsed `Derivation`s, and `BuildTrace` realisations. Computes `.drv`
+// `ValidPathInfo` (NAR hash, NAR size, and `text:sha256` content address) on
+// demand matching upstream `DummyStoreImpl::queryPathInfoUncached`.
+//
+// Deferred: `nlohmann::json` dump/load serializers and `MemorySourceAccessor`
+// directory overlay (`WholeStoreViewAccessor`).
+
+/// Errors raised by `DummyStore` operations.
+@derive(Eq, Show)
+pub enum DummyStoreError {
+    ReadOnly { op: str }
+    Unsupported { op: str }
+    InvalidPath { path: str }
+    DerivationNameForbidden { name: str }
+    BadArchive { err: nix_util.nar.BadArchive }
+    Derivation { err: nix_store.derivations.DerivationError }
+    StoreDir { err: nix_store.store_dir_config.StoreDirError }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn DummyStoreError.message(err: DummyStoreError) -> str {
+    match err {
+        .ReadOnly { op } => "operation '${op}' is not supported on read-only dummy store"
+        .Unsupported { op } => "${op} is not supported for 'dummy' store"
+        .InvalidPath { path } => "derivation '${path}' is not valid"
+        .DerivationNameForbidden { name } => "Do not insert derivation '${name}' into dummy store with add_to_store_from_dump"
+        .BadArchive { err: e } => "${e}"
+        .Derivation { err: e } => e.message()
+        .StoreDir { err: e } => e.message()
+    }
+}
+
+/// Configuration for a `DummyStore`.
+@derive(Eq, Show)
+pub struct DummyStoreConfig {
+    pub store_cfg: nix_store.store_dir_config.StoreDirConfig
+    pub read_only: bool
+}
+
+/// Stored object entry pairing metadata with its `NarAccessor`.
+@derive(Eq, Show)
+pub struct StoredObject {
+    pub info: nix_store.path_info.ValidPathInfo
+    pub accessor: nix_util.nar_accessor.NarAccessor
+}
+
+/// In-memory `dummy://` store.
+pub struct DummyStore {
+    pub config: DummyStoreConfig
+    pub contents: std.BTreeMap<str, StoredObject>
+    pub derivations: std.BTreeMap<str, nix_store.derivations.Derivation>
+    pub build_trace: std.BTreeMap<str, nix_store.realisation.Realisation>
+}
+
+/// Creates a new `DummyStore`.
+pub fn new_store(store_cfg: nix_store.store_dir_config.StoreDirConfig, read_only: bool) -> DummyStore {
+    DummyStore {
+        config: DummyStoreConfig { store_cfg: store_cfg.clone(), read_only: read_only },
+        contents: std.BTreeMap.new<str, StoredObject>(),
+        derivations: std.BTreeMap.new<str, nix_store.derivations.Derivation>(),
+        build_trace: std.BTreeMap.new<str, nix_store.realisation.Realisation>(),
+    }
+}
+
+priv fn drv_output_key(
+    cfg: nix_store.store_dir_config.StoreDirConfig,
+    id: nix_store.realisation.DrvOutput,
+) -> str {
+    "${cfg.print_store_path(id.drv_path)}!${id.output_name}"
+}
+
+/// Always returns `true` (ports `DummyStoreImpl::isTrustedClient`).
+pub fn DummyStore.is_trusted_client(_s: DummyStore) -> bool {
+    true
+}
+
+/// Checks validity without materializing `.drv` path info
+/// (ports `DummyStoreImpl::isValidPathUncached`).
+pub fn DummyStore.is_valid(s: DummyStore, sp: nix_store.store_path.StorePath) -> bool {
+    let key = s.config.store_cfg.print_store_path(sp)
+    if sp.is_derivation() {
+        s.derivations.contains(key)
+    } else {
+        s.contents.contains(key)
+    }
+}
+
+/// Stores a `.drv` in memory after computing its canonical store path
+/// (ports `DummyStoreImpl::writeDerivation`).
+pub fn DummyStore.write_derivation(
+    mut s: DummyStore,
+    drv: nix_store.derivations.Derivation,
+    repair: bool,
+) -> nix_store.store_path.StorePath fails { DummyStoreError } {
+    let drv_path = nix_store.derivations.compute_store_path(s.config.store_cfg, drv) catch {
+        err => { fail .Derivation { err: err } }
+    }
+    let key = s.config.store_cfg.print_store_path(drv_path)
+    if !s.derivations.contains(key) || repair {
+        if s.config.read_only {
+            fail .ReadOnly { op: "writeDerivation" }
+        }
+        let _ = s.derivations.insert(key, drv.clone())
+    }
+    drv_path
+}
+
+/// Reads a stored `.drv`, failing with `InvalidPath` if absent
+/// (ports `DummyStoreImpl::readDerivation`).
+pub fn DummyStore.read_derivation(
+    s: DummyStore,
+    drv_path: nix_store.store_path.StorePath,
+) -> nix_store.derivations.Derivation fails { DummyStoreError } {
+    let key = s.config.store_cfg.print_store_path(drv_path)
+    match s.derivations.get_cloned(key) {
+        .Some(drv) => drv
+        .None => { fail .InvalidPath { path: s.config.store_cfg.print_store_path(drv_path) } }
+    }
+}
+
+/// Options passed to `DummyStore.add_to_store` (prevents transposing booleans).
+@derive(Copy, Eq, Show)
+pub struct AddToStoreOpts {
+    pub repair: bool
+    pub check_sigs: bool
+}
+
+/// Adds a NAR-encoded store object to the dummy store
+/// (ports `DummyStoreImpl::addToStore`).
+pub fn DummyStore.add_to_store(
+    mut s: DummyStore,
+    info: nix_store.path_info.ValidPathInfo,
+    nar_bytes: [u8],
+    opts: AddToStoreOpts,
+) fails { DummyStoreError } {
+    if s.config.read_only {
+        fail .ReadOnly { op: "addToStore" }
+    }
+    if opts.repair {
+        fail .Unsupported { op: "repairing" }
+    }
+    if opts.check_sigs {
+        fail .Unsupported { op: "checking signatures" }
+    }
+    let acc = nix_util.nar_accessor.from_nar_bytes(nar_bytes) catch {
+        err => { fail .BadArchive { err: err } }
+    }
+    let key = s.config.store_cfg.print_store_path(info.path)
+    let _ = s.contents.insert(key, StoredObject { info: info.clone(), accessor: acc })
+}
+
+/// Adds a flat regular-file dump and computes its content-addressed store path
+/// (subset of `DummyStoreImpl::addToStoreFromDump`).
+pub fn DummyStore.add_flat_file(
+    mut s: DummyStore,
+    name: str,
+    contents: [u8],
+    references: Vec<nix_store.store_path.StorePath>,
+    repair: bool,
+) -> nix_store.store_path.StorePath fails { DummyStoreError } {
+    if name.ends_with(".drv") {
+        fail .DerivationNameForbidden { name: name.clone() }
+    }
+    if s.config.read_only {
+        fail .ReadOnly { op: "addToStoreFromDump" }
+    }
+    if repair {
+        fail .Unsupported { op: "repairing" }
+    }
+    let file_hash = nix_util.hash.hash_bytes(.SHA256, contents)
+    let nar = nix_util.nar.dump_bytes(contents)
+    let nar_hash = nix_util.hash.hash_bytes(.SHA256, nar.view_of())
+    let ca_refs = nix_store.content_address.ContentAddressWithReferences.FixedOutput {
+        method: .Flat,
+        hash: file_hash.clone(),
+        references: nix_store.content_address.StoreReferences {
+            others: references.clone(),
+            self_ref: false,
+        },
+    }
+    let sp = s.config.store_cfg.make_fixed_output_path_from_ca(name, ca_refs) catch {
+        err => { fail .StoreDir { err: err } }
+    }
+    let acc = nix_util.nar_accessor.from_nar_bytes(nar.view_of()) catch {
+        err => { fail .BadArchive { err: err } }
+    }
+    let info = nix_store.path_info.ValidPathInfo {
+        path: sp.clone(),
+        deriver: .None,
+        nar_hash: nar_hash,
+        references: references.clone(),
+        registration_time: 0u64,
+        nar_size: nar.len(),
+        ultimate: false,
+        sigs: [],
+        ca: .Some(nix_store.content_address.ContentAddress { method: .Flat, hash: file_hash }),
+    }
+    let key = s.config.store_cfg.print_store_path(sp)
+    let _ = s.contents.insert(key, StoredObject { info: info, accessor: acc })
+    sp
+}
+
+/// Queries `ValidPathInfo`, synthesizing `.drv` NAR hash/size/CA on demand
+/// (ports `DummyStoreImpl::queryPathInfoUncached`).
+pub fn DummyStore.query_path_info(
+    s: DummyStore,
+    sp: nix_store.store_path.StorePath,
+) -> Option<nix_store.path_info.ValidPathInfo> fails { DummyStoreError } {
+    let key = s.config.store_cfg.print_store_path(sp)
+    if sp.is_derivation() {
+        let .Some(drv) = s.derivations.get_cloned(key) else {
+            return .None
+        }
+        let aterm = drv.unparse(s.config.store_cfg) catch {
+            err => { fail .Derivation { err: err } }
+        }
+        let nar = nix_util.nar.dump_string(aterm)
+        let nar_hash = nix_util.hash.hash_bytes(.SHA256, nar.view_of())
+        let text_hash = nix_util.hash.hash_str(.SHA256, aterm)
+        return .Some(nix_store.path_info.ValidPathInfo {
+            path: sp.clone(),
+            deriver: .None,
+            nar_hash: nar_hash,
+            references: [],
+            registration_time: 0u64,
+            nar_size: nar.len(),
+            ultimate: false,
+            sigs: [],
+            ca: .Some(nix_store.content_address.ContentAddress { method: .Text, hash: text_hash }),
+        })
+    }
+    match s.contents.get_cloned(key) {
+        .Some(obj) => .Some(obj.info)
+        .None => .None
+    }
+}
+
+/// Registers a CA build trace realisation (ports `registerDrvOutputUnchecked`).
+pub fn DummyStore.register_drv_output(
+    mut s: DummyStore,
+    real: nix_store.realisation.Realisation,
+) {
+    let _ = s.build_trace.insert(drv_output_key(s.config.store_cfg, real.id), real.clone())
+}
+
+/// Queries a CA build trace realisation (ports `queryRealisationUncached`).
+pub fn DummyStore.query_realisation(
+    s: DummyStore,
+    id: nix_store.realisation.DrvOutput,
+) -> Option<nix_store.realisation.Realisation> {
+    s.build_trace.get_cloned(drv_output_key(s.config.store_cfg, id))
+}
