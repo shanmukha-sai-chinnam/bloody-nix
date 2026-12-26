@@ -66,3 +66,67 @@ test "fuzz: store_path.parse and nar_info.parse never panic on mutated inputs" {
         assert ni_ok
     }
 }
+
+test "fuzz: worker_protocol_connection.decode_stderr_stream never panics on truncated or random frames" {
+    // Valid framed STDERR_START_ACTIVITY + STDERR_NEXT + STDERR_LAST transcript.
+    let w = nix_util.serialise.writer()
+    w.write_u64_le(nix_store.worker_protocol.STDERR_START_ACTIVITY)
+    w.write_u64_le(1u64) // act
+    w.write_u64_le(3u64) // lvl
+    w.write_u64_le(100u64) // type
+    w.write_str("building")
+    w.write_u64_le(0u64) // 0 fields
+    w.write_u64_le(0u64) // parent
+    w.write_u64_le(nix_store.worker_protocol.STDERR_NEXT)
+    w.write_str("hello from nix-daemon\n")
+    w.write_u64_le(nix_store.worker_protocol.STDERR_STOP_ACTIVITY)
+    w.write_u64_le(1u64)
+    w.write_u64_le(nix_store.worker_protocol.STDERR_LAST)
+    let valid = nix_util.serialise.WireWriter.into_vec(move w)
+    let vv = valid.view_of()
+
+    // Full transcript decodes cleanly.
+    let r_ok = nix_util.serialise.reader_from_slice(vv)
+    let events = nix_store.worker_protocol_connection.decode_stderr_stream(mut r_ok, 0x126u64)?
+    assert events.len() == 4u64
+
+    // Every strict truncation rejects cleanly without panic.
+    for len in 0..vv.len() {
+        let sub = vv[0..len]
+        let r = nix_util.serialise.reader_from_slice(sub)
+        let rejected = try {
+            let _ = nix_store.worker_protocol_connection.decode_stderr_stream(mut r, 0x126u64)?
+            false
+        } catch {
+            nix_store.worker_protocol_connection.WorkerConnError.Serialise { .. } => true
+            nix_store.worker_protocol_connection.WorkerConnError.MagicMismatch => true
+            nix_store.worker_protocol_connection.WorkerConnError.UnsupportedFieldType { .. } => true
+            nix_store.worker_protocol_connection.WorkerConnError.UnknownStderrMsg { .. } => true
+            nix_store.worker_protocol_connection.WorkerConnError.UnsupportedVersion { .. } => true
+        }
+        assert rejected
+    }
+
+    // 200 pseudo-random frames covering both v1.26 and legacy v1.20 branches.
+    let state: u64 = 0x9e3779b97f4a7c15u64
+    for i in 0..200u64 {
+        let len = (next_u64(mut state) % 48u64)
+        let buf = Vec.with_capacity<u8>(len)
+        for _ in 0..len {
+            buf.push((next_u64(mut state) & 0xffu64).to_u8())
+        }
+        let ver = if (i & 1u64) == 0u64 { 0x126u64 } else { 0x114u64 }
+        let r = nix_util.serialise.reader_from_slice(buf.view_of())
+        let ok = try {
+            let _ = nix_store.worker_protocol_connection.decode_stderr_stream(mut r, ver)?
+            true
+        } catch {
+            nix_store.worker_protocol_connection.WorkerConnError.Serialise { .. } => true
+            nix_store.worker_protocol_connection.WorkerConnError.MagicMismatch => true
+            nix_store.worker_protocol_connection.WorkerConnError.UnsupportedFieldType { .. } => true
+            nix_store.worker_protocol_connection.WorkerConnError.UnknownStderrMsg { .. } => true
+            nix_store.worker_protocol_connection.WorkerConnError.UnsupportedVersion { .. } => true
+        }
+        assert ok
+    }
+}

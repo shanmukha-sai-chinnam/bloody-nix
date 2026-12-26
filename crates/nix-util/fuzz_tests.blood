@@ -1,0 +1,82 @@
+namespace nix_util.nar
+
+// Deterministic fuzz tests for `nix_util.nar.parse_dump`.
+// Ensures truncated, mutated, and adversarial archives fail with typed `BadArchive` errors.
+
+priv fn next_u64(mut state: u64) -> u64 {
+    let x = state
+    x = x ^ (x << 13u64)
+    x = x ^ (x >> 7u64)
+    x = x ^ (x << 17u64)
+    state = x
+    x
+}
+
+test "fuzz: nar.parse_dump rejects every strict truncation and mutated archives" {
+    let entries: Vec<NarEntry> = [
+        NarEntry {
+            name: "a",
+            node: .Regular { contents: [1u8, 2u8, 3u8, 4u8], executable: false },
+        },
+        NarEntry {
+            name: "bin",
+            node: .Regular { contents: [0x7fu8, 'E', 'L', 'F'], executable: true },
+        },
+        NarEntry {
+            name: "link",
+            node: .Symlink { target: "a" },
+        },
+    ]
+    let valid = dump_node_archive(.Directory { entries: entries.clone() })?
+    let vv = valid.view_of()
+    let parsed = parse_dump(vv)?
+    assert parsed == .Directory { entries: entries }
+
+    for len in 0..vv.len() {
+        let rejected = try {
+            let _ = parse_dump(vv[0..len])?
+            false
+        } catch {
+            BadArchive.InvalidMagic => true
+            BadArchive.ExpectedTag { .. } => true
+            BadArchive.UnknownNodeType { .. } => true
+            BadArchive.ExecutableHasValue => true
+            BadArchive.InvalidFilename { .. } => true
+            BadArchive.UnsortedDirectory => true
+            BadArchive.InvalidSymlinkTarget => true
+            BadArchive.MaxDepthExceeded => true
+            BadArchive.TrailingBytes { .. } => true
+            BadArchive.Serialise { .. } => true
+        }
+        assert rejected
+    }
+
+    let state: u64 = 0xd1b54a32d192ed03u64
+    for _ in 0..200u64 {
+        let mut_buf = Vec.with_capacity<u8>(vv.len())
+        for j in 0..vv.len() {
+            mut_buf.push(vv[j])
+        }
+        let flips = (next_u64(mut state) % 4u64) + 1u64
+        for _ in 0..flips {
+            let pos = next_u64(mut state) % mut_buf.len()
+            mut_buf[pos] = (next_u64(mut state) & 0xffu64).to_u8()
+        }
+        let ok = try {
+            let _ = parse_dump(mut_buf.view_of())?
+            true
+        } catch {
+            BadArchive.InvalidMagic => true
+            BadArchive.ExpectedTag { .. } => true
+            BadArchive.UnknownNodeType { .. } => true
+            BadArchive.ExecutableHasValue => true
+            BadArchive.InvalidFilename { .. } => true
+            BadArchive.UnsortedDirectory => true
+            BadArchive.InvalidSymlinkTarget => true
+            BadArchive.MaxDepthExceeded => true
+            BadArchive.TrailingBytes { .. } => true
+            BadArchive.Serialise { .. } => true
+        }
+        assert ok
+    }
+}
