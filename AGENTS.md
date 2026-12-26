@@ -48,6 +48,7 @@ Keep doc counts synced automatically with `python3 ./scripts/sync_stats.py --wri
 - `./scripts/test_suite.sh [--fuzz]` — golden, negative-span, store, `lib/*.nix`, `tests/integration/run.sh`, `scripts/diff_fuzz.py`, VM fuzz lane
 - `./scripts/coverage_audit.sh` — crate/module/test/fixture counts, upstream `.cc` inventory, untested modules, smell scan
 - `./scripts/upgrade_blood.sh [--check | --apply]` — checks/installs latest `anomalyco/blood` release with SHA-256 verification
+- `./scripts/release_artifacts.sh [OUT_DIR]` — builds release CLIs into `dist/release/`, writes/verifies `SHA256SUMS`, and emits CycloneDX 1.5 `sbom.cdx.json`
 - `./scripts/bench.sh` — release build times, CLI throughput, and peak RSS
 
 ## Porting & Parity Checklist

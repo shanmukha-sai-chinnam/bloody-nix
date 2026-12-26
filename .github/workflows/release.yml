@@ -1,0 +1,75 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  artifacts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install clang
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang
+
+      - name: Read pinned Blood toolchain from ci.yml
+        id: blood-pin
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import pathlib, re
+          text = pathlib.Path(".github/workflows/ci.yml").read_text(encoding="utf-8")
+          for key in ("BLOOD_VERSION", "BLOOD_ARCHIVE", "BLOOD_SHA256"):
+              m = re.search(rf"^\s*{key}:\s*(\S+)", text, re.M)
+              assert m, f"missing {key} in ci.yml"
+              print(f"{key}={m.group(1)}")
+          PY
+
+      - name: Cache Blood toolchain
+        id: cache-blood
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.blood
+            ~/.cache/blood/v1/pkgs
+          key: blood-${{ runner.os }}-${{ steps.blood-pin.outputs.BLOOD_VERSION }}-${{ steps.blood-pin.outputs.BLOOD_SHA256 }}-${{ hashFiles('package.lock') }}
+
+      - name: Install Blood ${{ steps.blood-pin.outputs.BLOOD_VERSION }}
+        if: steps.cache-blood.outputs.cache-hit != 'true'
+        env:
+          BLOOD_VERSION: ${{ steps.blood-pin.outputs.BLOOD_VERSION }}
+          BLOOD_ARCHIVE: ${{ steps.blood-pin.outputs.BLOOD_ARCHIVE }}
+          BLOOD_SHA256: ${{ steps.blood-pin.outputs.BLOOD_SHA256 }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.blood/toolchains/${BLOOD_VERSION}" "$HOME/.blood/bin"
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/${BLOOD_VERSION}/${BLOOD_ARCHIVE}" -o "/tmp/${BLOOD_ARCHIVE}"
+          echo "${BLOOD_SHA256}  /tmp/${BLOOD_ARCHIVE}" | sha256sum -c -
+          tar -xzf "/tmp/${BLOOD_ARCHIVE}" -C "$HOME/.blood/toolchains/${BLOOD_VERSION}"
+          ln -sfn "../toolchains/${BLOOD_VERSION}/blood" "$HOME/.blood/bin/blood"
+          ln -sfn "../toolchains/${BLOOD_VERSION}/blood-dev" "$HOME/.blood/bin/blood-dev"
+          rm -f "/tmp/${BLOOD_ARCHIVE}"
+
+      - name: Add Blood to PATH
+        run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch locked Blood packages
+        run: blood pkg fetch
+
+      - name: Build release CLIs, SHA256SUMS, and CycloneDX 1.5 SBOM
+        run: ./scripts/release_artifacts.sh dist/release
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bloody-nix-linux-x86_64
+          path: dist/release/*
+          if-no-files-found: error
