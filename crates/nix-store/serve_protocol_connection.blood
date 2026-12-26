@@ -1,0 +1,159 @@
+namespace nix_store.serve_protocol_connection
+
+// Zero-FFI port of `src/libstore/serve-protocol-connection.cc` (`107` lines).
+//
+// Pure wire-codec framing for `nix-store --serve` client/server RPC messages,
+// building directly on `nix_store.serve_protocol` and `nix_util.serialise`.
+// Replaces upstream's `assert(paths.count(storePath) == 1)` with a typed
+// `ServeConnError.UnexpectedStorePath` check to prevent malicious servers from
+// aborting the client or injecting unsolicited store paths.
+//
+// Deferred: live transport I/O (`BufferedSink`/`Source`) and full `BasicDerivation`
+// ATerm serialization inside `putBuildDerivationRequest`.
+
+/// Errors raised by `nix-store --serve` connection framing.
+@derive(Eq, Show)
+pub enum ServeConnError {
+    Proto { err: nix_store.serve_protocol.ServeProtoError }
+    Serialise { err: nix_util.serialise.SerialiseError }
+    StoreDir { err: nix_store.store_dir_config.StoreDirError }
+    MagicMismatch
+    UnexpectedStorePath { path: str }
+    ImportFailed { code: u64 }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn ServeConnError.message(err: ServeConnError) -> str {
+    match err {
+        .Proto { err: e } => e.message()
+        .Serialise { err: e } => "${e}"
+        .StoreDir { err: e } => e.message()
+        .MagicMismatch => "protocol mismatch"
+        .UnexpectedStorePath { path } => "remote server returned unsolicited store path '${path}'"
+        .ImportFailed { code } => "remote machine failed to import closure (status ${code})"
+    }
+}
+
+/// Encodes the server-side handshake response (ports `BasicServerConnection::handshake` write).
+pub fn encode_server_greeting(local_version: u64) -> Vec<u8> {
+    let w = nix_util.serialise.writer()
+    w.write_u64_le(nix_store.serve_protocol.SERVE_MAGIC_2)
+    w.write_u64_le(local_version)
+    nix_util.serialise.WireWriter.into_vec(move w)
+}
+
+/// Validates a client handshake greeting and returns the negotiated protocol version
+/// (ports `BasicServerConnection::handshake` read).
+pub fn decode_client_greeting(
+    data: [u8],
+    local_version: u64,
+) -> u64 fails { ServeConnError } {
+    let r = nix_util.serialise.reader_from_slice(data)
+    let magic = r.read_u64_le() catch { err => { fail .Serialise { err: err } } }
+    if magic != nix_store.serve_protocol.SERVE_MAGIC_1 {
+        fail .MagicMismatch
+    }
+    let remote = r.read_u64_le() catch { err => { fail .Serialise { err: err } } }
+    if remote < local_version { remote } else { local_version }
+}
+
+priv fn write_store_path_set(
+    mut w: nix_util.serialise.WireWriter,
+    cfg: nix_store.store_dir_config.StoreDirConfig,
+    paths: [nix_store.store_path.StorePath],
+) {
+    w.write_u64_le(paths.len())
+    for i in 0..paths.len() {
+        w.write_str(cfg.print_store_path(paths[i]))
+    }
+}
+
+/// Flags passed to `Command::QueryValidPaths` (prevents transposing booleans).
+@derive(Copy, Eq, Show)
+pub struct QueryValidPathsOpts {
+    pub lock: bool
+    pub substitute: bool
+}
+
+/// Encodes a `Command::QueryValidPaths` request (ports `BasicClientConnection::queryValidPaths`).
+pub fn encode_query_valid_paths_req(
+    cfg: nix_store.store_dir_config.StoreDirConfig,
+    opts: QueryValidPathsOpts,
+    paths: [nix_store.store_path.StorePath],
+) -> Vec<u8> {
+    let w = nix_util.serialise.writer()
+    w.write_u64_le(nix_store.serve_protocol.Command.QueryValidPaths.to_wire())
+    w.write_u64_le(if opts.lock { 1u64 } else { 0u64 })
+    w.write_u64_le(if opts.substitute { 1u64 } else { 0u64 })
+    write_store_path_set(mut w, cfg, paths)
+    nix_util.serialise.WireWriter.into_vec(move w)
+}
+
+/// Encodes a `Command::QueryPathInfos` request (ports `BasicClientConnection::queryPathInfos`).
+pub fn encode_query_path_infos_req(
+    cfg: nix_store.store_dir_config.StoreDirConfig,
+    paths: [nix_store.store_path.StorePath],
+) -> Vec<u8> {
+    let w = nix_util.serialise.writer()
+    w.write_u64_le(nix_store.serve_protocol.Command.QueryPathInfos.to_wire())
+    write_store_path_set(mut w, cfg, paths)
+    nix_util.serialise.WireWriter.into_vec(move w)
+}
+
+/// Decodes a `Command::QueryPathInfos` response stream, rejecting any unsolicited
+/// store path not present in `requested` (ports `BasicClientConnection::queryPathInfos`).
+pub fn decode_query_path_infos_resp(
+    cfg: nix_store.store_dir_config.StoreDirConfig,
+    proto_version: u64,
+    requested: [nix_store.store_path.StorePath],
+    data: [u8],
+) -> std.BTreeMap<str, nix_store.path_info.ValidPathInfo> fails { ServeConnError } {
+    let allowed = std.BTreeMap.new<str, bool>()
+    for i in 0..requested.len() {
+        let _ = allowed.insert(cfg.print_store_path(requested[i]), true)
+    }
+    let out = std.BTreeMap.new<str, nix_store.path_info.ValidPathInfo>()
+    let r = nix_util.serialise.reader_from_slice(data)
+    while true {
+        let path_s = r.read_string_max(4096u64) catch { err => { fail .Serialise { err: err } } }
+        if path_s.is_empty() {
+            break
+        }
+        if !allowed.contains(path_s) {
+            fail .UnexpectedStorePath { path: path_s }
+        }
+        let sp = cfg.parse_store_path(path_s) catch { err => { fail .StoreDir { err: err } } }
+        let info = nix_store.serve_protocol.read_path_info(mut r, cfg, proto_version, sp) catch {
+            err => { fail .Proto { err: err } }
+        }
+        let _ = out.insert(path_s, info)
+    }
+    out
+}
+
+/// Encodes a `Command::DumpStorePath` request (ports `BasicClientConnection::narFromPath`).
+pub fn encode_dump_store_path_req(
+    cfg: nix_store.store_dir_config.StoreDirConfig,
+    path: nix_store.store_path.StorePath,
+) -> Vec<u8> {
+    let w = nix_util.serialise.writer()
+    w.write_u64_le(nix_store.serve_protocol.Command.DumpStorePath.to_wire())
+    w.write_str(cfg.print_store_path(path))
+    nix_util.serialise.WireWriter.into_vec(move w)
+}
+
+/// Encodes the `Command::ImportPaths` command header (ports `BasicClientConnection::importPaths`).
+pub fn encode_import_paths_header() -> Vec<u8> {
+    let w = nix_util.serialise.writer()
+    w.write_u64_le(nix_store.serve_protocol.Command.ImportPaths.to_wire())
+    nix_util.serialise.WireWriter.into_vec(move w)
+}
+
+/// Validates the server acknowledgement after `ImportPaths` (must equal `1`).
+pub fn decode_import_paths_ack(data: [u8]) fails { ServeConnError } {
+    let r = nix_util.serialise.reader_from_slice(data)
+    let code = r.read_u64_le() catch { err => { fail .Serialise { err: err } } }
+    if code != 1u64 {
+        fail .ImportFailed { code: code }
+    }
+}

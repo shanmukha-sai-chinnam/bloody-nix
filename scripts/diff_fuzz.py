@@ -38,7 +38,26 @@ def gen_expr(rng, depth=2):
     choice = rng.choice([
         "int", "bool", "list", "attr", "let", "if", "rec", "update", "has",
         "lambda", "with_inh", "builtins_list", "builtins_attrs", "builtins_str",
+        "builtins_extra",
     ])
+    if choice == "builtins_extra":
+        a, b = rng.randint(-15, 25), rng.randint(1, 9)
+        if rng.random() < 0.5:
+            b = -b
+        v = rng.choice(["1.2.3pre1-rc2", "", "2.3a", "01..2", "10.0-alpha3"])
+        return (
+            f'{{ sv = builtins.splitVersion "{v}"; '
+            f'dv = builtins.div {a} ({b}); '
+            f'ba = builtins.bitAnd {abs(a)} {abs(b)}; '
+            f'bo = builtins.bitOr {abs(a)} {abs(b)}; '
+            f'bx = builtins.bitXor {abs(a)} {abs(b)}; '
+            f'zw = builtins.zipAttrsWith (n: vs: {{ inherit n vs; }}) [ {{ a = {a}; b = {b}; }} {{ a = {abs(b)}; c = 0; }} ]; '
+            f'sq = builtins.seq {a} {b}; '
+            f'ds = builtins.deepSeq [ {a} {b} ] 7; '
+            f'ec = builtins.addErrorContext "c" {a}; '
+            f'hc = builtins.hasContext "{v}"; '
+            f'uc = builtins.unsafeDiscardStringContext "{v}"; }}'
+        )
     if choice == "builtins_list":
         xs = " ".join(str(rng.randint(0, 9)) for _ in range(rng.randint(0, 5)))
         t = rng.randint(1, 7)

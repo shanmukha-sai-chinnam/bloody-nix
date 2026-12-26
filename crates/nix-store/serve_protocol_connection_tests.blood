@@ -1,0 +1,115 @@
+namespace nix_store.serve_protocol_connection
+
+// Tests for `nix_store.serve_protocol_connection`.
+
+test "serve_protocol_connection server handshake, request framing, and import ack" {
+    let cfg = nix_store.store_dir_config.default_config()
+    let local_v = nix_store.serve_protocol.SERVE_PROTOCOL_VERSION
+
+    // Client greeting -> server decode -> server greeting -> client decode.
+    let cg = nix_store.serve_protocol.encode_client_greeting(local_v)
+    assert decode_client_greeting(cg.view_of(), local_v)? == local_v
+    assert decode_client_greeting(cg.view_of(), nix_store.serve_protocol.MIN_SERVE_PROTOCOL_VERSION)?
+        == nix_store.serve_protocol.MIN_SERVE_PROTOCOL_VERSION
+
+    let sg = encode_server_greeting(local_v)
+    assert nix_store.serve_protocol.decode_server_greeting(sg.view_of(), local_v)? == local_v
+
+    // Wrong magic rejected.
+    let bad_magic = nix_util.serialise.writer()
+    bad_magic.write_u64_le(0x1234u64)
+    bad_magic.write_u64_le(local_v)
+    let bad_bytes = nix_util.serialise.WireWriter.into_vec(move bad_magic)
+    let magic_err = try {
+        let _ = decode_client_greeting(bad_bytes.view_of(), local_v)?
+        false
+    } catch {
+        ServeConnError.MagicMismatch => true
+        ServeConnError.Proto { .. } => false
+        ServeConnError.Serialise { .. } => false
+        ServeConnError.StoreDir { .. } => false
+        ServeConnError.UnexpectedStorePath { .. } => false
+        ServeConnError.ImportFailed { .. } => false
+    }
+    assert magic_err
+
+    // QueryValidPaths request layout.
+    let sp = nix_store.store_path.parse("00000000000000000000000000000000-hello")?
+    let qvp = encode_query_valid_paths_req(cfg, QueryValidPathsOpts { lock: true, substitute: false }, [sp.clone()])
+    let r = nix_util.serialise.reader_from_slice(qvp.view_of())
+    assert r.read_u64_le()? == nix_store.serve_protocol.Command.QueryValidPaths.to_wire()
+    assert r.read_u64_le()? == 1u64
+    assert r.read_u64_le()? == 0u64
+    assert r.read_u64_le()? == 1u64
+    assert r.read_string_max(4096u64)? == cfg.print_store_path(sp)
+
+    // DumpStorePath & ImportPaths ack.
+    let dsp = encode_dump_store_path_req(cfg, sp)
+    let dr = nix_util.serialise.reader_from_slice(dsp.view_of())
+    assert dr.read_u64_le()? == nix_store.serve_protocol.Command.DumpStorePath.to_wire()
+    assert dr.read_string_max(4096u64)? == cfg.print_store_path(sp)
+
+    let ok_w = nix_util.serialise.writer()
+    ok_w.write_u64_le(1u64)
+    let ok_b = nix_util.serialise.WireWriter.into_vec(move ok_w)
+    decode_import_paths_ack(ok_b.view_of())?
+
+    let fail_w = nix_util.serialise.writer()
+    fail_w.write_u64_le(0u64)
+    let fail_b = nix_util.serialise.WireWriter.into_vec(move fail_w)
+    let imp_err = try {
+        decode_import_paths_ack(fail_b.view_of())?
+        false
+    } catch {
+        ServeConnError.ImportFailed { code } => code == 0u64
+        ServeConnError.Proto { .. } => false
+        ServeConnError.Serialise { .. } => false
+        ServeConnError.StoreDir { .. } => false
+        ServeConnError.MagicMismatch => false
+        ServeConnError.UnexpectedStorePath { .. } => false
+    }
+    assert imp_err
+}
+
+test "serve_protocol_connection decode_query_path_infos_resp rejects unsolicited store paths" {
+    let cfg = nix_store.store_dir_config.default_config()
+    let v = nix_store.serve_protocol.SERVE_PROTOCOL_VERSION
+    let wanted = nix_store.store_path.parse("00000000000000000000000000000000-wanted")?
+    let sneaky = nix_store.store_path.parse("11111111111111111111111111111111-sneaky")?
+
+    let info = nix_store.path_info.ValidPathInfo {
+        path: wanted.clone(),
+        deriver: .None,
+        nar_hash: nix_util.hash.hash_str(.SHA256, "abc"),
+        references: [],
+        registration_time: 0u64,
+        nar_size: 99u64,
+        ultimate: false,
+        sigs: [],
+        ca: .None,
+    }
+    let w = nix_util.serialise.writer()
+    w.write_str(cfg.print_store_path(wanted))
+    nix_store.serve_protocol.write_path_info(mut w, cfg, v, info)
+    w.write_str("")
+    let ok_bytes = nix_util.serialise.WireWriter.into_vec(move w)
+    let decoded = decode_query_path_infos_resp(cfg, v, [wanted.clone()], ok_bytes.view_of())?
+    assert decoded.len() == 1u64
+
+    let bad_w = nix_util.serialise.writer()
+    bad_w.write_str(cfg.print_store_path(sneaky))
+    bad_w.write_str("")
+    let bad_bytes = nix_util.serialise.WireWriter.into_vec(move bad_w)
+    let rejected = try {
+        let _ = decode_query_path_infos_resp(cfg, v, [wanted], bad_bytes.view_of())?
+        false
+    } catch {
+        ServeConnError.UnexpectedStorePath { .. } => true
+        ServeConnError.Proto { .. } => false
+        ServeConnError.Serialise { .. } => false
+        ServeConnError.StoreDir { .. } => false
+        ServeConnError.MagicMismatch => false
+        ServeConnError.ImportFailed { .. } => false
+    }
+    assert rejected
+}

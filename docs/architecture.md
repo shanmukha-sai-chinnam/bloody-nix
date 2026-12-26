@@ -106,6 +106,7 @@ bloody-nix/
     │   ├── restricted_store.blood
     │   ├── s3_url.blood
     │   ├── serve_protocol.blood
+    │   ├── serve_protocol_connection.blood
     │   ├── store_db.blood
     │   ├── store_dir_config.blood
     │   ├── store_path.blood

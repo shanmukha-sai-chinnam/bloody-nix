@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`3`) · `nix_store` (`38`) · `nix_store_os` (`4`) · `nix_expr` (`16`) · `bloody-nix-eval` | 141 modules (335 / 335 tests) |
+| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`3`) · `nix_store` (`39`) · `nix_store_os` (`4`) · `nix_expr` (`16`) · `bloody-nix-eval` | 142 modules (337 / 337 tests) |
 | Phase A | Store engine, daemon RPC, SQLite DB & GC (`nix_store`, `nix_util_os`, `nix_store_os`) | Next |
 | Phase B | Full lazy evaluator (`${...}`, closures, thunks, contexts, `builtins.*`, `--file`) | Planned |
 | Phase C | Sandboxed Linux builder (`crates/nix-builder`, namespaces, FODs, build logs) | Planned |
@@ -188,6 +188,7 @@ Remaining in 6.2 (deferred POSIX/`nix-util-os`):
 | `nar-info-disk-cache.cc` | `crates/nix-store/nar_info_disk_cache.blood` | 437 | `nar_info_disk_cache_tests.blood` (`BinaryCaches`/`NARs`/`BuildTrace`/`LastPurge`, `i64` TTL expiry, purge retention floors) |
 | `local-overlay-store.cc` | `crates/nix-store/local_overlay_store.blood` | 303 | `local_overlay_store_tests.blood` (stacked `/proc/self/mounts` verify, lower closure sync, fallback queries, whiteout-free delete) |
 | `http-binary-cache-store.cc` | `crates/nix-store/http_binary_cache_store.blood` | 385 | `http_binary_cache_store_tests.blood` (authority check, relative URLs, same-origin TLS certs, S3 query inherit, 60s disable backoff, topo sort) |
+| `serve-protocol-connection.cc` | `crates/nix-store/serve_protocol_connection.blood` | 107 | `serve_protocol_connection_tests.blood` (server handshake, request framing, import ack, unsolicited-path guard) |
 
 ### 6.5 — `libexpr` *(zero-FFI `nix_expr` crate started)*
 
