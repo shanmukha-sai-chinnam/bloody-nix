@@ -1,0 +1,221 @@
+namespace nix_store.named_key
+
+// Zero-FFI port of `src/libstore/named-key.cc` (`301` lines).
+//
+// Validates Nix key names (`<name>:<base64>`), parses/renders Ed25519 public
+// and secret keys (both 32-byte seed and Nix's 64-byte `seed || pubkey`),
+// redacts raw secret key base64 in parse diagnostics (matching
+// `parseNamedKey<true>`), and signs/verifies detached signatures using
+// Blood's pure `std.crypto.ed25519_*`.
+
+/// Errors raised while parsing or validating named Ed25519 keys.
+@derive(Eq, Show)
+pub enum NamedKeyError {
+    InvalidKeyName { name: str }
+    MissingKeyName { kind: str }
+    EmptyData { name: str, kind: str }
+    BadBase64 { name: str, kind: str, reason: str }
+    BadKeyLength { name: str, kind: str, got: u64 }
+    KeyMismatch { name: str }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn NamedKeyError.message(err: NamedKeyError) -> str {
+    match err {
+        .InvalidKeyName { name } => "invalid key name '${name}': must be non-empty, without ':', spaces, or control characters"
+        .MissingKeyName { kind } => "${kind} is missing a key name (expected '<key-name>:<base64>')"
+        .EmptyData { name, kind } => "${kind} with key name '${name}' has empty base64 data"
+        .BadBase64 { name, kind, reason } => "invalid base64 in ${kind} '${name}': ${reason}"
+        .BadKeyLength { name, kind, got } => "invalid ${kind} length for '${name}' (got ${got} bytes)"
+        .KeyMismatch { name } => "secret key '${name}' embedded public key does not match seed"
+    }
+}
+
+/// Returns `true` when `name` is a valid Nix `KeyName` (ports `isValidKeyName`).
+pub fn is_valid_key_name(name: str) -> bool {
+    if name.is_empty() { return false }
+    let bytes = std.bytes.of_str(name)
+    let bv = bytes.view_of()
+    for i in 0..bv.len() {
+        let c = bv[i]
+        if c == ':' || c <= ' ' || c == 0x7fu8 {
+            return false
+        }
+    }
+    true
+}
+
+/// Validates `name`, failing with `InvalidKeyName` on violation (ports `key_name::validate`).
+pub fn validate_key_name(name: str) fails { NamedKeyError } {
+    if !is_valid_key_name(name) {
+        fail .InvalidKeyName { name: name.clone() }
+    }
+}
+
+priv fn parse_colon_base64(raw: str, kind: str) -> (str, Vec<u8>) fails { NamedKeyError } {
+    let bytes = std.bytes.of_str(raw)
+    let bv = bytes.view_of()
+    let colon = for i in 0..bv.len() {
+        if bv[i] == ':' {
+            break i
+        }
+    } else {
+        bv.len()
+    }
+    if colon == bv.len() {
+        fail .MissingKeyName { kind: kind.clone() }
+    }
+    let name = raw[0..colon].clone()
+    validate_key_name(name)?
+    if colon + 1u64 >= bv.len() {
+        fail .EmptyData { name: name, kind: kind.clone() }
+    }
+    let b64 = raw[colon + 1u64..bv.len()].clone()
+    let decoded = nix_util.base64.decode(b64) catch {
+        err => {
+            // Never embed raw secret key base64 in error text.
+            let reason = if kind == "secret key" { "base64 decode failed" } else { "${err}" }
+            fail .BadBase64 { name: name, kind: kind.clone(), reason: reason }
+        }
+    }
+    if decoded.len() == 0u64 {
+        fail .EmptyData { name: name, kind: kind.clone() }
+    }
+    (name, decoded)
+}
+
+/// Named Ed25519 public verification key (`<name>:<base64-32-bytes>`).
+@derive(Eq, Show)
+pub struct NamedPublicKey {
+    pub name: str
+    pub key: [u8; 32]
+}
+
+/// Named Ed25519 secret signing key (`<name>:<base64-32-or-64-bytes>`).
+/// Note: Nix stores 64 bytes (`seed[32] || pubkey[32]`).
+@derive(Eq, Show)
+pub struct NamedSecretKey {
+    pub name: str
+    pub seed: [u8; 32]
+}
+
+/// Parses `<name>:<base64>` into a `NamedPublicKey` (ports `named_public_key::parse`).
+pub fn parse_public_key(raw: str) -> NamedPublicKey fails { NamedKeyError } {
+    let (name, data) = parse_colon_base64(raw, "public key")?
+    if data.len() != 32u64 {
+        fail .BadKeyLength { name: name, kind: "public key", got: data.len() }
+    }
+    let key: [u8; 32] = [0u8; 32]
+    for i in 0u64..32u64 {
+        key[i] = data[i]
+    }
+    NamedPublicKey { name: name, key: key }
+}
+
+/// Formats a `NamedPublicKey` as `<name>:<base64>` (ports `named_public_key::render`).
+pub fn NamedPublicKey.format(pk: NamedPublicKey) -> str {
+    "${pk.name}:${nix_util.base64.encode(pk.key)}"
+}
+
+/// Verifies a detached 64-byte Ed25519 signature against `pk`.
+pub fn NamedPublicKey.verify_detached(pk: NamedPublicKey, data: [u8], sig: [u8]) -> bool {
+    if sig.len() != 64u64 {
+        return false
+    }
+    match std.crypto.ed25519_verify_bytes(pk.key, data, sig) {
+        .Valid => true
+        .Invalid => false
+    }
+}
+
+/// Parses `<name>:<base64>` into a `NamedSecretKey` (ports `named_secret_key::parse`).
+/// Accepts both 32-byte raw seeds and Nix's 64-byte `seed || pubkey` encoding,
+/// verifying that the embedded public key matches when 64 bytes are supplied.
+pub fn parse_secret_key(raw: str) -> NamedSecretKey fails { NamedKeyError } {
+    let (name, data) = parse_colon_base64(raw, "secret key")?
+    if data.len() != 32u64 && data.len() != 64u64 {
+        fail .BadKeyLength { name: name, kind: "secret key", got: data.len() }
+    }
+    let seed: [u8; 32] = [0u8; 32]
+    for i in 0u64..32u64 {
+        seed[i] = data[i]
+    }
+    if data.len() == 64u64 {
+        let derived = std.crypto.ed25519_public(seed)
+        let matches = for j in 0u64..32u64 {
+            if derived[j] != data[32u64 + j] {
+                break false
+            }
+        } else {
+            true
+        }
+        if !matches {
+            fail .KeyMismatch { name: name }
+        }
+    }
+    NamedSecretKey { name: name, seed: seed }
+}
+
+/// Derives the corresponding `NamedPublicKey`.
+pub fn NamedSecretKey.public_key(sk: NamedSecretKey) -> NamedPublicKey {
+    NamedPublicKey {
+        name: sk.name.clone(),
+        key: std.crypto.ed25519_public(sk.seed),
+    }
+}
+
+/// Formats a `NamedSecretKey` in Nix's 64-byte `<name>:<base64(seed || pubkey)>` format.
+pub fn NamedSecretKey.format(sk: NamedSecretKey) -> str {
+    let pub_k = std.crypto.ed25519_public(sk.seed)
+    let raw: [u8; 64] = [0u8; 64]
+    for i in 0u64..32u64 {
+        raw[i] = sk.seed[i]
+        raw[32u64 + i] = pub_k[i]
+    }
+    "${sk.name}:${nix_util.base64.encode(raw)}"
+}
+
+/// Signs `data` producing a `nix_store.path_info.NamedSignature`.
+pub fn NamedSecretKey.sign_detached(sk: NamedSecretKey, data: [u8]) -> nix_store.path_info.NamedSignature {
+    let sig_bytes = std.crypto.ed25519_sign_bytes(sk.seed, data)
+    nix_store.path_info.NamedSignature {
+        key_name: sk.name.clone(),
+        sig: nix_util.crypto.signature_from_ed25519(sig_bytes),
+    }
+}
+
+/// Verifies a `NamedSignature` against a map of trusted public keys (ports `verifyDetached`).
+pub fn verify_named_signature(
+    data: [u8],
+    sig: nix_store.path_info.NamedSignature,
+    public_keys: std.BTreeMap<str, NamedPublicKey>,
+) -> bool {
+    let .Some(pk) = public_keys.get_cloned(sig.key_name) else {
+        return false
+    }
+    pk.verify_detached(data, sig.sig.bytes.view_of())
+}
+
+/// Builds a trusted public-key map from raw strings, preserving the first valid
+/// key per name (matching `getDefaultPublicKeys` precedence).
+pub fn collect_public_keys(raw_keys: [str]) -> std.BTreeMap<str, NamedPublicKey> {
+    let out = std.BTreeMap.new<str, NamedPublicKey>()
+    for i in 0..raw_keys.len() {
+        let parsed: Option<NamedPublicKey> = try {
+            .Some(parse_public_key(raw_keys[i])?)
+        } catch {
+            NamedKeyError.InvalidKeyName { .. } => .None
+            NamedKeyError.MissingKeyName { .. } => .None
+            NamedKeyError.EmptyData { .. } => .None
+            NamedKeyError.BadBase64 { .. } => .None
+            NamedKeyError.BadKeyLength { .. } => .None
+            NamedKeyError.KeyMismatch { .. } => .None
+        }
+        if parsed is .Some(pk) {
+            if !out.contains(pk.name) {
+                let _ = out.insert(pk.name.clone(), pk)
+            }
+        }
+    }
+    out
+}

@@ -88,6 +88,7 @@ bloody-nix/
     │   ├── local_gc.blood
     │   ├── machines.blood
     │   ├── make_content_addressed.blood
+    │   ├── named_key.blood
     │   ├── names.blood
     │   ├── nar_info.blood
     │   ├── outputs_spec.blood

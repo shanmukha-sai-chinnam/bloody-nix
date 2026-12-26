@@ -1,0 +1,69 @@
+namespace nix_store.named_key
+
+// Tests for `nix_store.named_key`.
+
+test "validate_key_name enforces Nix KeyName rules" {
+    assert is_valid_key_name("cache.nixos.org-1")
+    assert is_valid_key_name("bloody-os-key")
+    assert !is_valid_key_name("")
+    assert !is_valid_key_name("bad:name")
+    assert !is_valid_key_name("has space")
+    assert !is_valid_key_name("ctrl\tchar")
+    assert !is_valid_key_name("del\u{7f}")
+}
+
+test "parse_public_key parses real cache.nixos.org-1 key and round-trips" {
+    let nixos_key = "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY="
+    let pk = parse_public_key(nixos_key)?
+    assert pk.name == "cache.nixos.org-1"
+    assert pk.format() == nixos_key
+}
+
+test "NamedSecretKey signs, verifies, detects tampering, checks 64-byte mismatch, and redacts secret base64" {
+    let seed: [u8; 32] = [7u8; 32]
+    let sk = NamedSecretKey { name: "bloody-1", seed: seed }
+    let formatted_sk = sk.format()
+    let parsed_sk = parse_secret_key(formatted_sk)?
+    assert parsed_sk == sk
+
+    let pk = sk.public_key()
+    let msg = std.bytes.of_str("1;/nix/store/00000000000000000000000000000000-hello;sha256:abc;10;")
+    let sig = sk.sign_detached(msg.view_of())
+    let raw_keys: [str; 1] = [pk.format()]
+    let keyring = collect_public_keys(raw_keys)
+    assert verify_named_signature(msg.view_of(), sig, keyring)
+
+    let tampered = std.bytes.of_str("1;/nix/store/00000000000000000000000000000000-evil;sha256:abc;10;")
+    assert !verify_named_signature(tampered.view_of(), sig, keyring)
+
+    // Secret base64 must not appear in parse error message.
+    let bad_sk = "bloody-1:TOPSECRET!!!"
+    let err_msg = try {
+        let _ = parse_secret_key(bad_sk)?
+        "unexpected-ok"
+    } catch {
+        err => err.message()
+    }
+    assert err_msg != "unexpected-ok"
+    assert !err_msg.contains("TOPSECRET")
+
+    // Corrupted 64-byte secret key triggers KeyMismatch.
+    let pub_k = pk.key
+    let corrupt: [u8; 64] = [0u8; 64]
+    for i in 0u64..32u64 {
+        corrupt[i] = seed[i]
+        corrupt[32u64 + i] = pub_k[i] ^ 0xffu8
+    }
+    let mismatch = try {
+        let _ = parse_secret_key("bloody-1:${nix_util.base64.encode(corrupt)}")?
+        false
+    } catch {
+        NamedKeyError.KeyMismatch { name } => name == "bloody-1"
+        NamedKeyError.InvalidKeyName { .. } => false
+        NamedKeyError.MissingKeyName { .. } => false
+        NamedKeyError.EmptyData { .. } => false
+        NamedKeyError.BadBase64 { .. } => false
+        NamedKeyError.BadKeyLength { .. } => false
+    }
+    assert mismatch
+}
