@@ -84,6 +84,7 @@ if [[ "$RUN_SANITIZERS" -eq 1 ]]; then
   run_stage "memory-guard lane" blood test --engine native --release --guard "${TEST_ARGS[@]}"
   run_stage "UBSan lane" blood test --engine native --release --ubsan "${TEST_ARGS[@]}"
   run_stage "ASan lane" blood test --engine native --release --asan "${TEST_ARGS[@]}"
+  run_stage "VM fuzz lane" blood test --engine vm -k "fuzz:"
 fi
 
 if [[ "$SKIP_CLI" -eq 0 ]]; then

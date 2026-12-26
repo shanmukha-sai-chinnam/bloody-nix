@@ -134,7 +134,7 @@ test "property: arithmetic identities and canonical value formatting" {
 }
 
 test "fuzz: thunk_eval never panics on random grammar fragments and catches deep nesting" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.Fs.Empty } {
         let state: u64 = 0xa0761d6478bd642fu64
         let evaluated_ok: u64 = 0u64
         for _ in 0..300u64 {
