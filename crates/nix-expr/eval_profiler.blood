@@ -1,0 +1,130 @@
+namespace nix_expr.eval_profiler
+
+// Zero-FFI port of `src/libexpr/eval-profiler.cc` (`365` lines).
+//
+// Provides Nix's stack-sampling evaluator profiler outputting standard folded
+// flamegraph lines (`frame1;frame2;frame3 <count>`, directly consumable by
+// `flamegraph.pl`, `inferno`, and `speedscope`):
+// - `FrameInfo` variants matching upstream: `Lambda`, `PrimOp`, `Functor`,
+//   `DerivationStrict`, `Generic`.
+// - `period_ns_from_frequency(freq)`: `0` means sample every call; otherwise
+//   `1_000_000_000 / freq` nanoseconds.
+// - Explicit `SampleStack` state (no process-global mutable vars).
+//
+// Deferred: periodic disk flushing (`profileDumpInterval = 2s` + `AutoCloseFD`)
+// and `LRUCache` position resolution table.
+
+/// One billion nanoseconds per second.
+pub const NANOS_PER_SEC: u64 = 1000000000u64
+
+/// Converts sampling frequency (Hz) to sampling period in nanoseconds
+/// (`0` means sample on every function call, matching `makeSampleStackProfiler`).
+pub fn period_ns_from_frequency(frequency: u64) -> u64 {
+    if frequency == 0u64 {
+        return 0u64
+    }
+    NANOS_PER_SEC / frequency
+}
+
+/// Profiler frame representation (ports `FrameInfo` variant in `eval-profiler.cc`).
+@derive(Eq, Show)
+pub enum FrameInfo {
+    Lambda { pos: str, name: Option<str> }
+    PrimOp { call_pos: Option<str>, name: str }
+    Functor { pos: str }
+    DerivationStrict { call_pos: Option<str>, drv_name: str }
+    Generic { pos: str }
+}
+
+/// Formats a single `FrameInfo` matching upstream `symbolize` methods.
+pub fn FrameInfo.symbolize(f: FrameInfo) -> str {
+    match f {
+        .Lambda { pos, name } => match name {
+            .Some(n) => "${pos}:${n}"
+            .None => pos.clone()
+        }
+        .PrimOp { call_pos, name } => match call_pos {
+            .Some(p) => "${p}:primop ${name}"
+            .None => "primop ${name}"
+        }
+        .Functor { pos } => "${pos}:functor"
+        .DerivationStrict { call_pos, drv_name } => match call_pos {
+            .Some(p) => "${p}:primop derivationStrict:${drv_name}"
+            .None => "primop derivationStrict:${drv_name}"
+        }
+        .Generic { pos } => pos.clone()
+    }
+}
+
+/// Formats a call stack as semicolon-separated folded flamegraph frames.
+pub fn format_stack(stack: [FrameInfo]) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..stack.len() {
+        if i > 0u64 {
+            out.push_byte(';')
+        }
+        out.push_str(stack[i].symbolize())
+    }
+    out.into_str_lossy()
+}
+
+/// Stack-sampling profiler state (ports `nix::SampleStack`).
+pub struct SampleStack {
+    pub sample_interval_ns: u64
+    pub last_sample_ns: u64
+    pub has_sampled: bool
+    pub stack: Vec<FrameInfo>
+    pub call_counts: std.BTreeMap<str, u64>
+}
+
+/// Creates a new `SampleStack` with the given sampling `frequency` (Hz).
+pub fn new_sampler(frequency: u64) -> SampleStack {
+    SampleStack {
+        sample_interval_ns: period_ns_from_frequency(frequency),
+        last_sample_ns: 0u64,
+        has_sampled: false,
+        stack: Vec.new<FrameInfo>(),
+        call_counts: std.BTreeMap.new<str, u64>(),
+    }
+}
+
+/// Records entering a call frame and increments its folded stack count when
+/// `now_ns - last_sample_ns >= sample_interval_ns` (or on every call when interval is `0`).
+pub fn SampleStack.pre_call(mut s: SampleStack, frame: FrameInfo, now_ns: u64) {
+    s.stack.push(frame.clone())
+    let should_sample = if s.sample_interval_ns == 0u64 || !s.has_sampled {
+        true
+    } else {
+        now_ns >= s.last_sample_ns && (now_ns - s.last_sample_ns) >= s.sample_interval_ns
+    }
+    if should_sample {
+        let key = format_stack(s.stack.view_of())
+        let next = (s.call_counts.get_cloned(key) ?? 0u64) + 1u64
+        let _ = s.call_counts.insert(key, next)
+        s.last_sample_ns = now_ns
+        s.has_sampled = true
+    }
+}
+
+/// Records leaving the innermost call frame (ports `SampleStack::postFunctionCallHook`).
+pub fn SampleStack.post_call(mut s: SampleStack) {
+    if !s.stack.is_empty() {
+        let _ = s.stack.pop() ?? .Generic { pos: "" }
+    }
+}
+
+/// Renders all recorded folded stack samples in deterministic sorted order.
+pub fn SampleStack.render_folded(s: SampleStack) -> str {
+    let out = std.bytes.Bytes.new()
+    let ents = s.call_counts.entries_cloned()
+    for i in 0..ents.len() {
+        out.push_str(ents[i].0)
+        out.push_str(" ${ents[i].1}\n")
+    }
+    out.into_str_lossy()
+}
+
+/// Clears accumulated counts while keeping the current active call stack.
+pub fn SampleStack.clear_counts(mut s: SampleStack) {
+    s.call_counts = std.BTreeMap.new<str, u64>()
+}

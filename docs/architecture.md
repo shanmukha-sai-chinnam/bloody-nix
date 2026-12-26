@@ -59,6 +59,7 @@ bloody-nix/
     │   ├── eval_cache.blood
     │   ├── eval_core.blood
     │   ├── eval_error.blood
+    │   ├── eval_profiler.blood
     │   ├── eval_profiler_settings.blood
     │   ├── eval_settings.blood
     │   ├── function_trace.blood

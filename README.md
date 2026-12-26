@@ -30,7 +30,7 @@
 | Phase 3 | Hashing + NAR (`hash`, `nar` via `std.crypto` + `std.hash.Blake3`) | Complete · verified vs `nix 2.35.6` |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Complete · see [benchmarks](docs/benchmarks.md) |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Complete · 145 / 145 tests |
-| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`3`) · `nix_store` (`44`) · `nix_store_os` (`4`) · `nix_expr` (`17`) · `bloody-nix-eval` | 148 modules · 349 / 349 tests |
+| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`3`) · `nix_store` (`44`) · `nix_store_os` (`4`) · `nix_expr` (`18`) · `bloody-nix-eval` | 149 modules · 351 / 351 tests |
 
 | Package | Contents | Verification |
 |---|---|---|
@@ -38,7 +38,7 @@
 | `nix_util_os` | Tier C FFI-isolated crate (`std.os.DirFd` / `std.os.Fd` / `std.os.Libc`): `file_system_at`, `stream_descriptor`, `linux_namespaces` (keeps `nix_util` 100% zero C FFI) | included in suite |
 | `nix_store` | Zero-FFI `libstore` crate (`44` modules): `store_path`, `content_address`, `store_dir_config`, `path_info`, `nar_info`, `derivations`, `output_specs`, `store_reference`, `downstream_placeholder`, `realisation`, `build_result`, `path_references`, `path_with_outputs`, `names`, `references`, `derived_path_map`, `common_protocol`, `export_import`, `make_content_addressed`, `worker_protocol`, `worker_protocol_connection`, `binary_cache_store`, `local_binary_cache_store`, `serve_protocol`, `serve_protocol_connection`, `machines`, `indirect_root_store`, `local_gc`, `store_registration`, `store_db`, `store_closure`, `s3_url`, `s3_binary_cache_store`, `local_fs_store`, `profiles`, `derived_path`, `named_key`, `outputs_query`, `remote_fs_accessor`, `restricted_store`, `nar_info_disk_cache`, `local_overlay_store`, `http_binary_cache_store`, `dummy_store` | included in suite |
 | `nix_store_os` | Tier C FFI-isolated crate (`std.sys.Unix` + `std.os.Libc`): `uds_remote_store` (live `nix-daemon` RPC: handshake v1.38, `IsValidPath`, `QueryPathInfo`), `path_locks` (`flock(2)` advisory locking), `posix_fs_canonicalise` (`0444`/`0555` + `mtime=1`), `optimise_store` (`.links/` hard-link dedup) | included in suite |
-| `nix_expr` | Zero-FFI `libexpr` crate (`17` modules): `search_path`, `symbol_table`, `print_literal`, `attr_path`, `lexer`, `value`, `eval_core`, `json_value`, `diagnose`, `function_trace`, `eval_profiler_settings`, `eval_settings`, `value_to_xml`, `eval_error`, `paths`, `print_ambiguous`, `eval_cache` (verified vs `nix eval` & `builtins.toXML`) | included in suite |
+| `nix_expr` | Zero-FFI `libexpr` crate (`18` modules): `search_path`, `symbol_table`, `print_literal`, `attr_path`, `lexer`, `value`, `eval_core`, `json_value`, `diagnose`, `function_trace`, `eval_profiler`, `eval_profiler_settings`, `eval_settings`, `value_to_xml`, `eval_error`, `paths`, `print_ambiguous`, `eval_cache` (verified vs `nix eval` & `builtins.toXML`) | included in suite |
 | `bloody_nix_hash` | Standalone CLI (`file`, `path`, `convert`; 376 KB release binary, zero C FFI) | 13 / 13 exact matches vs `nix 2.35.6` (MD5, SHA-1, SHA-256, SHA-512, BLAKE3) |
 | `bloody_nix_eval` | Standalone CLI (`--expr`, `--file`, `--json`, `--version`; 273 KB release binary, zero C FFI) | Verified vs `nix eval` (`nix 2.35.6`) |
 | `bloody_nix_store` | Standalone CLI (`ping`, `is-valid`, `path-info [--json]`; 443 KB release binary, live `nix-daemon` RPC) | Exact field-for-field JSON match vs `nix path-info --json --json-format 1` |

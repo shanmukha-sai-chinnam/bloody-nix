@@ -1,0 +1,43 @@
+namespace nix_expr.eval_profiler
+
+// Tests for `nix_expr.eval_profiler`.
+
+test "eval_profiler symbolizes all FrameInfo kinds and computes sampling period" {
+    assert period_ns_from_frequency(0u64) == 0u64
+    assert period_ns_from_frequency(100u64) == 10000000u64
+    assert period_ns_from_frequency(1000u64) == 1000000u64
+
+    assert FrameInfo.Lambda { pos: "a.nix:1:1", name: .Some("f") }.symbolize() == "a.nix:1:1:f"
+    assert FrameInfo.Lambda { pos: "a.nix:1:1", name: .None }.symbolize() == "a.nix:1:1"
+    assert FrameInfo.PrimOp { call_pos: .Some("b.nix:2:3"), name: "map" }.symbolize() == "b.nix:2:3:primop map"
+    assert FrameInfo.PrimOp { call_pos: .None, name: "map" }.symbolize() == "primop map"
+    assert FrameInfo.Functor { pos: "c.nix:4:5" }.symbolize() == "c.nix:4:5:functor"
+    assert FrameInfo.DerivationStrict { call_pos: .None, drv_name: "hello" }.symbolize() == "primop derivationStrict:hello"
+    assert FrameInfo.Generic { pos: "d.nix:9:1" }.symbolize() == "d.nix:9:1"
+}
+
+test "eval_profiler SampleStack records folded flamegraph samples and respects interval" {
+    // frequency=0 samples every single call.
+    let s = new_sampler(0u64)
+    s.pre_call(.Lambda { pos: "main.nix:1:1", name: .Some("main") }, 0u64)
+    s.pre_call(.PrimOp { call_pos: .None, name: "map" }, 10u64)
+    s.post_call()
+    s.pre_call(.PrimOp { call_pos: .None, name: "map" }, 20u64)
+    s.post_call()
+    s.post_call()
+    // Extra post_call on empty stack is a safe no-op.
+    s.post_call()
+
+    let folded = s.render_folded()
+    assert folded == "main.nix:1:1:main 1\nmain.nix:1:1:main;primop map 2\n"
+
+    // frequency=100 Hz (10ms period) skips samples inside the interval.
+    let throttled = new_sampler(100u64)
+    throttled.pre_call(.Generic { pos: "a.nix:1:1" }, 0u64)
+    throttled.pre_call(.Generic { pos: "b.nix:2:2" }, 5000000u64)
+    throttled.pre_call(.Generic { pos: "c.nix:3:3" }, 10000000u64)
+    assert throttled.call_counts.len() == 2u64
+    throttled.clear_counts()
+    assert throttled.call_counts.len() == 0u64
+    assert throttled.stack.len() == 3u64
+}
