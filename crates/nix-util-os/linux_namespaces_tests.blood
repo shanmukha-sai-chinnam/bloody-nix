@@ -1,0 +1,66 @@
+namespace nix_util_os.linux_namespaces
+
+// Tests for `nix_util_os.linux_namespaces`.
+
+test "linux_namespaces sysctl parsing handles whitespace, zero, positive, and invalid values" {
+    assert parse_ns_sysctl_u64("0") == .Some(0u64)
+    assert parse_ns_sysctl_u64("  0\n") == .Some(0u64)
+    assert parse_ns_sysctl_u64("31234\n") == .Some(31234u64)
+    assert parse_ns_sysctl_u64("") == .None
+    assert parse_ns_sysctl_u64("  \n") == .None
+    assert parse_ns_sysctl_u64("abc") == .None
+
+    assert !is_ns_sysctl_enabled("0\n")
+    assert !is_ns_sysctl_enabled("")
+    assert is_ns_sysctl_enabled("1\n")
+    assert is_ns_sysctl_enabled("65536\n")
+}
+
+test "linux_namespaces translates statvfs flags to mount flags accurately" {
+    let base = MS_REMOUNT | MS_BIND
+    assert translate_statvfs_to_mount_flags(0u64) == base
+    assert translate_statvfs_to_mount_flags(ST_RDONLY) == base
+    assert translate_statvfs_to_mount_flags(ST_NODEV) == (base | MS_NODEV)
+    assert translate_statvfs_to_mount_flags(ST_NOSUID) == (base | MS_NOSUID)
+    assert translate_statvfs_to_mount_flags(ST_NOEXEC) == (base | MS_NOEXEC)
+    assert translate_statvfs_to_mount_flags(ST_NOATIME) == (base | MS_NOATIME)
+    assert translate_statvfs_to_mount_flags(ST_NODIRATIME) == (base | MS_NODIRATIME)
+    // Distinct bit positions between statvfs and mount(2):
+    assert translate_statvfs_to_mount_flags(ST_RELATIME) == (base | MS_RELATIME)
+    assert translate_statvfs_to_mount_flags(ST_SYNCHRONOUS) == (base | MS_SYNCHRONOUS)
+    assert translate_statvfs_to_mount_flags(ST_NOSYMFOLLOW) == (base | MS_NOSYMFOLLOW)
+
+    let all_st = ST_RDONLY | ST_NODEV | ST_NOSUID | ST_NOEXEC | ST_NOATIME
+        | ST_NODIRATIME | ST_RELATIME | ST_SYNCHRONOUS | ST_NOSYMFOLLOW
+    let all_ms = base | MS_NODEV | MS_NOSUID | MS_NOEXEC | MS_NOATIME
+        | MS_NODIRATIME | MS_RELATIME | MS_SYNCHRONOUS | MS_NOSYMFOLLOW
+    assert translate_statvfs_to_mount_flags(all_st) == all_ms
+}
+
+test "linux_namespaces remount_writable_flags enforces private mount namespace" {
+    assert remount_writable_flags("/nix/store", 0u64, false)? == .None
+    assert remount_writable_flags("/nix/store", ST_NODEV | ST_NOSUID, false)? == .None
+
+    let refused = try {
+        let _ = remount_writable_flags("/nix/store", ST_RDONLY | ST_NODEV, false)?
+        false
+    } catch {
+        NamespaceError.NotInPrivateMountNs { path } => path == "/nix/store"
+        NamespaceError.Io { .. } => false
+    }
+    assert refused
+
+    assert remount_writable_flags("/nix/store", ST_RDONLY | ST_NODEV | ST_RELATIME, true)?
+        == .Some(MS_REMOUNT | MS_BIND | MS_NODEV | MS_RELATIME)
+}
+
+test "linux_namespaces probe_host_namespaces inspects real Linux /proc" {
+    provide { std.sys.SystemFs } {
+        let probe = probe_host_namespaces()
+        assert probe.has_mnt_ns_file
+        assert probe.has_pid_ns_file
+        if probe.has_user_ns_file {
+            assert probe.max_user_namespaces is .Some(_)
+        }
+    }
+}

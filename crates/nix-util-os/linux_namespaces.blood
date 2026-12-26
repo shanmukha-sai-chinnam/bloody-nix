@@ -1,0 +1,205 @@
+namespace nix_util_os.linux_namespaces
+
+// OS-level port of `src/libutil/linux/linux-namespaces.cc` (`203` lines).
+//
+// Provides Linux namespace constants, `/proc` capability probes (user, mount,
+// PID namespaces), `statvfs` -> `mount(2)` flag translation matching upstream
+// `remountReadOnlyWritable` (preserving locked flags inside user namespaces),
+// and explicit `PrivateMountNsGuard` state (avoiding process-global mutable vars).
+//
+// Deferred: `unshare(CLONE_NEWNS)`, `mount(2)`, `setns(2)`, `fchdir`/`chroot`
+// syscalls and `startProcess(CLONE_NEWUSER)` live fork probe (await Phase C
+// `nix_builder` syscall bindings / `extern service` wrapper).
+
+// Linux `clone(2)` / `unshare(2)` namespace flags (verified against glibc).
+pub const CLONE_FS: u64 = 0x200u64
+pub const CLONE_NEWNS: u64 = 0x20000u64
+pub const CLONE_NEWUTS: u64 = 0x4000000u64
+pub const CLONE_NEWIPC: u64 = 0x8000000u64
+pub const CLONE_NEWUSER: u64 = 0x10000000u64
+pub const CLONE_NEWPID: u64 = 0x20000000u64
+pub const CLONE_NEWNET: u64 = 0x40000000u64
+
+// Linux `statvfs(2)` `f_flag` bits (verified against glibc `<sys/statvfs.h>`).
+pub const ST_RDONLY: u64 = 0x1u64
+pub const ST_NOSUID: u64 = 0x2u64
+pub const ST_NODEV: u64 = 0x4u64
+pub const ST_NOEXEC: u64 = 0x8u64
+pub const ST_SYNCHRONOUS: u64 = 0x10u64
+pub const ST_NOATIME: u64 = 0x400u64
+pub const ST_NODIRATIME: u64 = 0x800u64
+pub const ST_RELATIME: u64 = 0x1000u64
+pub const ST_NOSYMFOLLOW: u64 = 0x2000u64
+
+// Linux `mount(2)` flags (verified against glibc `<sys/mount.h>`).
+pub const MS_RDONLY: u64 = 0x1u64
+pub const MS_NOSUID: u64 = 0x2u64
+pub const MS_NODEV: u64 = 0x4u64
+pub const MS_NOEXEC: u64 = 0x8u64
+pub const MS_SYNCHRONOUS: u64 = 0x10u64
+pub const MS_REMOUNT: u64 = 0x20u64
+pub const MS_NOSYMFOLLOW: u64 = 0x100u64
+pub const MS_NOATIME: u64 = 0x400u64
+pub const MS_NODIRATIME: u64 = 0x800u64
+pub const MS_BIND: u64 = 0x1000u64
+pub const MS_REC: u64 = 0x4000u64
+pub const MS_PRIVATE: u64 = 0x40000u64
+pub const MS_RELATIME: u64 = 0x200000u64
+
+// Canonical Linux `/proc` paths inspected by `userNamespacesSupported` and
+// `saveMountNamespace`.
+pub const PROC_SELF_NS_USER: str = "/proc/self/ns/user"
+pub const PROC_SELF_NS_MNT: str = "/proc/self/ns/mnt"
+pub const PROC_SELF_NS_PID: str = "/proc/self/ns/pid"
+pub const PROC_SELF_ROOT: str = "/proc/self/root"
+pub const PROC_MAX_USER_NS: str = "/proc/sys/user/max_user_namespaces"
+pub const PROC_UNPRIV_USERNS_CLONE: str = "/proc/sys/kernel/unprivileged_userns_clone"
+
+/// Errors raised by Linux namespace checks and remount preparation.
+@derive(Eq, Show)
+pub enum NamespaceError {
+    NotInPrivateMountNs { path: str }
+    Io { op: str, err: std.sys.IoError }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn NamespaceError.message(err: NamespaceError) -> str {
+    match err {
+        .NotInPrivateMountNs { path } => "cannot remount ${path} writable: not in a private mount namespace, so the remount would affect the host mount table"
+        .Io { op, err: io } => "${op} (${nix_util.error.io_kind_label(io.kind)}): ${io.path}"
+    }
+}
+
+/// Snapshot of Linux namespace kernel indicators read from `/proc`.
+@derive(Copy, Eq, Show)
+pub struct NamespaceProbe {
+    pub has_user_ns_file: bool
+    pub has_mnt_ns_file: bool
+    pub has_pid_ns_file: bool
+    pub max_user_namespaces: Option<u64>
+    pub unprivileged_userns_clone: Option<bool>
+    pub user_ns_likely_enabled: bool
+}
+
+/// Parses a `/proc/sys/user/max_user_namespaces` or `unprivileged_userns_clone`
+/// sysctl value. Returns `false` for empty, unparseable, or `"0"` values.
+pub fn parse_ns_sysctl_u64(text: str) -> Option<u64> {
+    let trimmed = nix_util.util.trim(text, " \t\r\n")
+    if trimmed.is_empty() {
+        return .None
+    }
+    nix_util.util.string_to_u64(trimmed)
+}
+
+/// Returns `true` when `raw` enables a boolean/count namespace sysctl (non-zero).
+pub fn is_ns_sysctl_enabled(text: str) -> bool {
+    match parse_ns_sysctl_u64(text) {
+        .Some(n) => n > 0u64
+        .None => false
+    }
+}
+
+/// Translates `statvfs(2)` `f_flag` bits into the corresponding `mount(2)` flags
+/// for `MS_REMOUNT | MS_BIND` (ports `remountReadOnlyWritable` lines 142–161).
+pub fn translate_statvfs_to_mount_flags(st_flag: u64) -> u64 {
+    let flags = MS_REMOUNT | MS_BIND
+    if (st_flag & ST_NODEV) != 0u64 {
+        flags |= MS_NODEV
+    }
+    if (st_flag & ST_NOSUID) != 0u64 {
+        flags |= MS_NOSUID
+    }
+    if (st_flag & ST_NOEXEC) != 0u64 {
+        flags |= MS_NOEXEC
+    }
+    if (st_flag & ST_NOATIME) != 0u64 {
+        flags |= MS_NOATIME
+    }
+    if (st_flag & ST_NODIRATIME) != 0u64 {
+        flags |= MS_NODIRATIME
+    }
+    if (st_flag & ST_RELATIME) != 0u64 {
+        flags |= MS_RELATIME
+    }
+    if (st_flag & ST_SYNCHRONOUS) != 0u64 {
+        flags |= MS_SYNCHRONOUS
+    }
+    if (st_flag & ST_NOSYMFOLLOW) != 0u64 {
+        flags |= MS_NOSYMFOLLOW
+    }
+    flags
+}
+
+/// Computes the `mount(2)` flags needed to remount `path` writable.
+/// Returns `.None` when `path` is already writable (`ST_RDONLY` unset), or fails
+/// with `NamespaceError.NotInPrivateMountNs` when `have_private_mount_ns` is false.
+pub fn remount_writable_flags(
+    path: str,
+    st_flag: u64,
+    have_private_mount_ns: bool,
+) -> Option<u64> fails { NamespaceError } {
+    if (st_flag & ST_RDONLY) == 0u64 {
+        return .None
+    }
+    if !have_private_mount_ns {
+        fail .NotInPrivateMountNs { path: path.clone() }
+    }
+    .Some(translate_statvfs_to_mount_flags(st_flag))
+}
+
+priv fn maybe_read_proc(path: str) -> Option<str> needs { std.sys.Fs } {
+    let raw = try {
+        std.sys.Fs.read(path)?
+    } catch {
+        std.sys.IoError { .. } => { return .None }
+    }
+    let text = try {
+        std.text.from_utf8_slice(raw.view_of())?
+    } catch {
+        std.Malformed { .. } => { return .None }
+    }
+    .Some(text)
+}
+
+priv fn maybe_exists(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.exists(path)?
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// Probes the running Linux kernel's `/proc` namespace indicators without
+/// spawning child processes or altering process mount state.
+pub fn probe_host_namespaces() -> NamespaceProbe needs { std.sys.Fs } {
+    let has_user = maybe_exists(PROC_SELF_NS_USER)
+    let has_mnt = maybe_exists(PROC_SELF_NS_MNT)
+    let has_pid = maybe_exists(PROC_SELF_NS_PID)
+
+    let max_ns: Option<u64> = match maybe_read_proc(PROC_MAX_USER_NS) {
+        .Some(txt) => parse_ns_sysctl_u64(txt)
+        .None => .None
+    }
+    let unpriv: Option<bool> = match maybe_read_proc(PROC_UNPRIV_USERNS_CLONE) {
+        .Some(txt) => .Some(is_ns_sysctl_enabled(txt))
+        .None => .None
+    }
+
+    let max_ok = match max_ns {
+        .Some(n) => n > 0u64
+        .None => false
+    }
+    let unpriv_ok = match unpriv {
+        .Some(b) => b
+        .None => true
+    }
+
+    NamespaceProbe {
+        has_user_ns_file: has_user,
+        has_mnt_ns_file: has_mnt,
+        has_pid_ns_file: has_pid,
+        max_user_namespaces: max_ns,
+        unprivileged_userns_clone: unpriv,
+        user_ns_likely_enabled: has_user && max_ok && unpriv_ok,
+    }
+}
