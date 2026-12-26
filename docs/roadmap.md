@@ -235,21 +235,26 @@ Goal: a NixOS-feature-complete OS whose control plane runs **100% in Blood** ins
 - Create new crate/OS directories (`nix-store-os/`, `nix-builder/`, `nix-fetchers/`, `bloody-init/`, `bloody-switch/`, `os/`) only when shipping real code + tests — no empty stubs.
 - Keep built images (`qcow2`, WSL tarballs, bootstrap caches) out of git (`dist/`).
 
-### Phase A — Store Engine, OS Layer & Daemon Protocol *(Next)*
-- **A.1 Pure `libstore`:** **complete** (`references.cc`, `derived-path-map.cc`, `common-protocol.cc`, `export-import.cc`, `make-content-addressed.cc`).
-- **A.2 Tier C POSIX/Linux (`crates/nix-util-os`):** `async/stream-descriptor.cc` (`47` — **done**), `linux/linux-namespaces.cc` (`203` — **done**, probes + flag translation; syscalls deferred to Phase C), `unix/environment-variables.cc` (`65`), `unix/users.cc` (`70`), `unix/current-process.cc` (`67`), `unix/signals.cc` (`117`), `unix/file-descriptor.cc` (`357`), `unix/file-system.cc` (`421`), `unix/processes.cc` (`441`), `linux/processes.cc` (`410`).
-- **A.3 Store DB & GC (`crates/nix-store-os`):** on-disk SQLite FFI binding remains; relational model (`store_db.blood` matching `schema.sql` + `ca-specific-schema.sql` + mark-and-sweep GC), `local-gc.cc` (`152`), `local-binary-cache-store.cc` (`162`), `indirect-root-store.cc` (`47`), `pathlocks.cc` (`34`), and `store-registration.cc` (`169`) are **done**.
-- **A.4 Daemon RPC:** **complete** (`uds-remote-store.cc` `121` in `nix_store_os`, live handshake v1.38 + `IsValidPath` + `QueryPathInfo` verified against `/nix/var/nix/daemon-socket/socket` / `nix-daemon 2.35.6`; `serve-protocol.cc` `263` + `serve-protocol-connection.cc` `107` in `nix_store`).
-- **Exit gate:** **partial live parity achieved** (`bloody-nix-store` `ping`, `is-valid`, `path-info --json` match `nix 2.35.6` field-for-field over `/nix/var/nix/daemon-socket/socket`); SQLite DB + GC (`local-gc.cc`, `store-registration.cc`) remain for full standalone local store.
+### Phase A — Store Engine, OS Layer & Daemon Protocol *(Nearly complete)*
+- **A.1 Pure `libstore`:** **complete** (`references.cc`, `derived-path-map.cc`, `common-protocol.cc`, `export-import.cc`, `make-content-addressed.cc`, `outputs-query.cc`, `remote-fs-accessor.cc`, `restricted-store.cc`, `nar-info-disk-cache.cc`, `local-overlay-store.cc`, `http-binary-cache-store.cc`, `s3-binary-cache-store.cc`, `binary-cache-store.cc`, `dummy-store.cc`, `store_closure.blood` subset of `misc.cc`).
+- **A.2 Tier C POSIX/Linux (`crates/nix-util-os`):** `async/stream-descriptor.cc` (`47` — **done**), `linux/linux-namespaces.cc` (`203` — **done**, probes + flag translation; syscalls deferred to Phase C), remaining: `unix/users.cc`, `unix/current-process.cc`, `unix/signals.cc`, `unix/file-descriptor.cc`, `unix/file-system.cc`, `unix/processes.cc`, `linux/cgroup.cc` (`destroyCgroup`), `linux/processes.cc`.
+- **A.3 Store DB & GC (`crates/nix-store-os`):** **on-disk SQLite DONE via pure-Blood `bsqlite` (zero C FFI!)** (`sqlite_store.blood` matching exact `schema.sql` + `ca-specific-schema.sql`, `DeleteSelfRefs` trigger, parameterized CRUD), plus `store_db.blood`, `local-gc.cc`, `local-binary-cache-store.cc`, `indirect-root-store.cc`, `pathlocks.cc`, `store-registration.cc`. **Next:** wire `bsqlite` persistence into `nar_info_disk_cache` and `eval_cache`.
+- **A.4 Daemon RPC:** **complete** (`uds-remote-store.cc` live handshake v1.38 + `IsValidPath` + `QueryPathInfo` verified vs `nix-daemon 2.35.6`; `serve-protocol.cc`, `serve-protocol-connection.cc`, `worker-protocol.cc`, `worker-protocol-connection.cc`). **Next:** expose `QueryValidPaths`, `AddTempRoot`, `NarFromPath` on `uds_remote_store` + recorded wire-transcript tests + optional `nar-bridge` HTTP server (`pkg/http`).
+- **Exit gate:** standalone local store (`bsqlite` + GC + cache) and live daemon RPC parity verified end-to-end.
 
 ### Phase B — Full Lazy Evaluator (`crates/nix-expr` + `bloody-nix-eval`)
-- **B.1 Foundations:** **complete** (`function-trace.cc`, `diagnose.cc`, `eval-profiler-settings.cc`, `eval-settings.cc` pure, `value-to-xml.cc`, `eval-error.cc`, `paths.cc` pure).
+- **B.1 Foundations:** **complete** (`function-trace.cc`, `diagnose.cc`, `eval-profiler.cc`, `eval-profiler-settings.cc`, `eval-settings.cc` pure, `value-to-xml.cc`, `eval-error.cc`, `paths.cc` pure, `print-ambiguous.cc`, `eval-cache.cc`, `get-drvs.cc`).
 - **B.2 Syntax & interpolation:** **complete** (`${...}` interpolation, `\${`/`''$`/`'''` escapes, indented-string dedent, path literals `./`, `../`, `/abs`, `inherit`/`inherit (s)`, `with` scoping stack; verified byte-for-byte vs `nix 2.35.6`).
 - **B.3 Functions & closures:** **complete** (`x: body`, `{ a, b ? default, ... } @ args: body`, `args @ { ... }: body`, curried application, lexical capture, recursive `let`/`rec` functions; verified vs `nix 2.35.6` & `builtins.toXML`).
-- **B.4 Laziness & contexts:** thunks, memoization, string contexts (store-path dependencies).
-- **B.5 Core `builtins.*` & CLI:** **complete** (`59` primops/builtins incl. `storeDir`, `attrValues`, `intersectAttrs`, `catAttrs`, `mapAttrs`, `partition`, `groupBy`, `sort`, `replaceStrings`, `placeholder`, `functionArgs`, `add`, `sub`, `mul`, `lessThan`, `typeOf`, `is*`, `length`, `head`, `tail`, `elem`, `elemAt`, `concatLists`, `concatMap`, `genList`, `foldl'`, `map`, `filter`, `all`, `any`, `concatStringsSep`, `substring`, `baseNameOf`, `dirOf`, `removeAttrs`, `attrNames`, `hasAttr`, `getAttr`, `listToAttrs`, `toJSON`, `fromJSON`, `toXML`, `toString`, `stringLength`, `compareVersions`, `parseDrvName`, `hashString`, `toFile`, `derivation` computing exact `.drvPath`/`outPath` vs `nix 2.35.6`, `throw`, `abort`, dynamic `set.${expr}`, global aliases, and `bloody-nix-eval --file`). All 3 `lib/{trivial,lists,attrsets}.nix` libraries execute natively on `bloody-nix-eval`.
-- **Remaining in Phase B:** B.4 lazy thunks + memoization + shared env arena (needed so large multi-lib closures avoid quadratic `captured_env` cloning), string contexts, `import`, and `derivation`.
-- **Exit gate:** `bloody-nix-eval` evaluates `lib/trivial.nix`, `lib/lists.nix`, `lib/attrsets.nix`, and a minimal module system natively with `200+` passing `scripts/diff_fuzz.py` cases vs `nix 2.35.6`.
+- **B.4 Laziness, VM split & contexts *(Top Priority Post-Reset)*:** split `eval_core.blood` (`2,104` lines) into **Parser → AST → Thunk/Bytecode Evaluator** with memoized thunks, blackhole infinite-recursion detection, shared env arena (modeled on `tvix-eval` / `rnix`), full `NixStringContext` tracking (`plain`/`drvDeep`/`drvOutput`/`allOutputs`), `import`, `readFile`, `pathExists`, `readDir`, real lazy `builtins.tryEval`, and multi-output / `inputDrvs` `derivation`.
+- **B.5 Core `builtins.*` & CLI:** **`70` builtins complete** (added `splitVersion`, `div`, `bitAnd`, `bitOr`, `bitXor`, `zipAttrsWith`, `seq`, `deepSeq`, `addErrorContext`, `hasContext`, `unsafeDiscardStringContext` on top of the previous `59`; verified **`200/200`** differential fuzz cases vs `nix 2.35.6`).
+- **B.6 Cross-Project Characterization & Hardening *(Modeled on Lix / Tvix / `fix`)*:**
+  - Harvest `upstream/nix/tests/functional/lang/` into a strict-compat vs experimental-v2 fixture matrix.
+  - Add byte-for-byte `.drv` ATerm differential tests against `nix-instantiate`.
+  - Add fuzzing for `worker_protocol_connection.decode_stderr_stream` + recorded `nix-daemon` / `--serve` wire-capture fixtures.
+  - Give the `7` remaining `nix_util` modules (`ansicolor`, `base16`, `compute_levels`, `exit`, `merkle_files`, `repair_flag`, `source_accessor`) dedicated `*_tests.blood` files; spot-check `len() -` invariants in `lru_cache`, `base_nix32`, and `os_canon_path`.
+  - Pin GitHub Actions in `.github/workflows/{ci,pages}.yml` to full commit SHAs (already on Node 24 majors `v7`/`v6`/`v5`, 0 CI warnings) and add a nightly `tests/lang/` + `--tsan` lane once concurrency lands.
+- **Exit gate:** `bloody-nix-eval` evaluates `lib/{trivial,lists,attrsets}.nix`, harvested `tests/lang/` subset, `.drv` ATerm goldens, and a minimal module system natively with `200+` passing `scripts/diff_fuzz.py` cases vs `nix 2.35.6`.
 
 ### Phase C — Sandboxed Linux Builder (`crates/nix-builder`)
 - User/mount/PID/UTS/IPC/net namespaces (`clone`/`unshare`/`pivot_root`), read-only `/nix/store` binds, writable build dir, minimal `/proc` & `/dev`.
@@ -260,6 +265,8 @@ Goal: a NixOS-feature-complete OS whose control plane runs **100% in Blood** ins
 ### Phase D — Fetchers, Lockfiles & Binary Cache (`crates/nix-fetchers`)
 - Content-addressed lockfile (`bloody.lock` + `flake.lock` reader).
 - HTTP/TLS cache client (`.narinfo` fetch, Ed25519 verify, `zstd`/`xz`/`bzip2` unpack into `/nix/store`).
+- Local `nar-bridge`-style HTTP binary-cache server (`pkg/http`) so stock `nix` can pull directly from `bloody-nix-store`.
+- Optional chunked content-addressed blob dedup layer (Tvix/Snix `castore`-inspired) for compact BloodyOS images.
 - Git / tarball source fetchers for minimal OS recipes.
 - **Exit gate:** Empty store pulls, verifies, and unpacks bootstrap package closure with zero C++ `nix`.
 
