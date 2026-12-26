@@ -55,6 +55,9 @@ jobs:
       - name: Add Blood to PATH
         run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
+      - name: Fetch locked Blood packages
+        run: blood pkg fetch
+
       - name: Run checks, VM + native tests, CLIs, diff suite, docs & stats
         run: ./scripts/check.sh
 
@@ -92,6 +95,9 @@ jobs:
 
       - name: Add Blood to PATH
         run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch locked Blood packages
+        run: blood pkg fetch
 
       - name: Run memory-guard lane
         run: blood test --engine native --release --guard
