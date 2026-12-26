@@ -50,6 +50,7 @@ Keep doc counts synced automatically with `python3 ./scripts/sync_stats.py --wri
 - `./scripts/coverage_audit.sh` — crate/module/test/fixture counts, upstream `.cc` inventory, untested modules, smell & duplicate-helper scan
 - `./scripts/upgrade_blood.sh [--check | --apply]` — checks/installs latest `anomalyco/blood` release with SHA-256 verification
 - `./scripts/release_artifacts.sh [OUT_DIR]` — builds release CLIs into `dist/release/`, writes/verifies `SHA256SUMS`, and emits CycloneDX 1.5 `sbom.cdx.json`
+- `./scripts/build_rootfs.sh [--target wsl-x86_64|qemu-x86_64]` — builds deterministic BloodyOS rootfs tarball/initramfs + `SHA256SUMS` into `dist/os/`
 - `./scripts/cleanup.sh [--dry-run | --apply] [--old-toolchains]` — previews or removes local `dist/`, `__pycache__/`, `*.pyc`/`*.tmp`, repo-scoped `/tmp/bnix-*` dirs, and optionally inactive `~/.blood/toolchains/*`
 - `./scripts/bench.sh` — release build times, CLI throughput, and peak RSS
 

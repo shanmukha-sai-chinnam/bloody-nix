@@ -30,7 +30,7 @@
 | Phase A | Store engine, pure-Blood `bsqlite` DBs, OS layer, GC & live `nix-daemon` RPC | Complete |
 | Phase B | Lazy evaluator (`thunk_eval`), `StringContext`, multi-output/`__structuredAttrs` drvs, `import`, floats, byte strings | Nearly complete (B.1–B.5 done; B.6 nightly/tsan left) |
 | Phase C–E | `nix-builder`, zero-FFI `nix-fetchers`, `bloody-switch` + `os/modules/` | Complete |
-| Phase F | `bloody-init`, `os/pkgs/` (`19` pkgs), `os/targets/{qemu,wsl}-x86_64` | Core done (image boot next) |
+| Phase F | `bloody-init`, `os/pkgs/` (`19` pkgs), `os/targets/{qemu,wsl}-x86_64`, `build_rootfs.sh` | Complete |
 | Phase G | Double-bootstrap self-hosting & chaos/sandbox test matrix | Planned |
 
 Full phase-by-phase breakdown, upstream C++ line counts, and completed/remaining items live in [docs/roadmap.md](docs/roadmap.md). Module layout lives in [docs/architecture.md](docs/architecture.md).
