@@ -1,0 +1,33 @@
+namespace nix_util.base16
+
+// Dedicated tests for `nix_util.base16`.
+
+test "base16 encodes, decodes, and rejects odd-length or invalid hex" {
+    assert encoded_len(0u64) == 0u64
+    assert encoded_len(32u64) == 64u64
+    let empty: [u8; 0] = []
+    assert encode(empty) == ""
+    assert decode("")?.is_empty()
+
+    let sample: [u8; 4] = [0x00u8, 0xabu8, 0xcdu8, 0xffu8]
+    assert encode(sample) == "00abcdff"
+    assert decode("00ABCDff")? == [0x00u8, 0xabu8, 0xcdu8, 0xffu8]
+
+    let odd_ok = try {
+        let _ = decode("abc")?
+        false
+    } catch {
+        nix_util.FormatError { at: 3u64, kind: .OddLength } => true
+        nix_util.FormatError { .. } => false
+    }
+    assert odd_ok
+
+    let bad_ok = try {
+        let _ = decode("0g")?
+        false
+    } catch {
+        nix_util.FormatError { at: 1u64, kind: .InvalidChar { ch: 'g' } } => true
+        nix_util.FormatError { .. } => false
+    }
+    assert bad_ok
+}

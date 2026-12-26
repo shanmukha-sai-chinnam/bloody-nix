@@ -1,0 +1,8 @@
+namespace nix_util.repair_flag
+
+// Dedicated tests for `nix_util.repair_flag`.
+
+test "repair_flag distinguishes Repair and NoRepair" {
+    assert !RepairFlag.NoRepair.is_repair()
+    assert RepairFlag.Repair.is_repair()
+}

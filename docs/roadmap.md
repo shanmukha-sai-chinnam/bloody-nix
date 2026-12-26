@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`3`) · `nix_store` (`44`) · `nix_store_os` (`7`) · `nix_expr` (`19`) · `bloody-nix-eval` | 153 modules (356 / 356 tests) |
+| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`3`) · `nix_store` (`44`) · `nix_store_os` (`7`) · `nix_expr` (`19`) · `bloody-nix-eval` | 153 modules (363 / 363 tests) |
 | Phase A | Store engine, daemon RPC, SQLite DB & GC (`nix_store`, `nix_util_os`, `nix_store_os`) | Next |
 | Phase B | Full lazy evaluator (`${...}`, closures, thunks, contexts, `builtins.*`, `--file`) | Planned |
 | Phase C | Sandboxed Linux builder (`crates/nix-builder`, namespaces, FODs, build logs) | Planned |
@@ -254,7 +254,7 @@ Goal: a NixOS-feature-complete OS whose control plane runs **100% in Blood** ins
   - Harvest `upstream/nix/tests/functional/lang/` into a strict-compat vs experimental-v2 fixture matrix.
   - Add byte-for-byte `.drv` ATerm differential tests against `nix-instantiate`.
   - Add fuzzing for `worker_protocol_connection.decode_stderr_stream` + recorded `nix-daemon` / `--serve` wire-capture fixtures.
-  - Give the `7` remaining `nix_util` modules (`ansicolor`, `base16`, `compute_levels`, `exit`, `merkle_files`, `repair_flag`, `source_accessor`) dedicated `*_tests.blood` files; spot-check `len() -` invariants in `lru_cache`, `base_nix32`, and `os_canon_path`.
+  - ~~Give the `7` remaining `nix_util` modules (`ansicolor`, `base16`, `compute_levels`, `exit`, `merkle_files`, `repair_flag`, `source_accessor`) dedicated `*_tests.blood` files; spot-check `len() -` invariants in `lru_cache`, `base_nix32`, and `os_canon_path`.~~ **Done** (`0` modules without own `*_tests.blood`; all `len() -` subtractions verified guarded).
   - Pin GitHub Actions in `.github/workflows/{ci,pages}.yml` to full commit SHAs (already on Node 24 majors `v7`/`v6`/`v5`, 0 CI warnings) and add a nightly `tests/lang/` + `--tsan` lane once concurrency lands.
   - Byte-oriented Nix strings (arbitrary non-NUL bytes, byte-indexed `substring`/`stringLength`, UTF-8 multibyte + high-byte fixtures vs `nix 2.35.6`).
   - IEEE 754 float parity (`-0.0`, `1e20`, `int + float`, `floor`/`ceil`, `toJSON`/`toXML` precision + `diff_fuzz.py` float rules).

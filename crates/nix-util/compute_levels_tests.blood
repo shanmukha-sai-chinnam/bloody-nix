@@ -1,0 +1,7 @@
+namespace nix_util.compute_levels
+
+// Dedicated tests for `nix_util.compute_levels`.
+
+test "compute_levels returns empty list without libcpuid" {
+    assert compute_levels().is_empty()
+}

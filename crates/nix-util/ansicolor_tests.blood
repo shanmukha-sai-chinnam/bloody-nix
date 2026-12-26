@@ -1,0 +1,16 @@
+namespace nix_util.ansicolor
+
+// Dedicated tests for `nix_util.ansicolor`.
+
+test "ansicolor constants match upstream SGR escape sequences" {
+    assert NORMAL == "\x1b[0m"
+    assert BOLD == "\x1b[1m"
+    assert FAINT == "\x1b[2m"
+    assert ITALIC == "\x1b[3m"
+    assert RED == "\x1b[31;1m"
+    assert GREEN == "\x1b[32;1m"
+    assert WARNING == "\x1b[35;1m"
+    assert BLUE == "\x1b[34;1m"
+    assert MAGENTA == "\x1b[35;1m"
+    assert CYAN == "\x1b[36;1m"
+}

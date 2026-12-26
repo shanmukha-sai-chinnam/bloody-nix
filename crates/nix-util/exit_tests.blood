@@ -1,0 +1,13 @@
+namespace nix_util.exit
+
+// Dedicated tests for `nix_util.exit`.
+
+test "exit helpers preserve status code semantics" {
+    let z = ok()
+    assert z.code() == 0
+    assert z.is_ok()
+    let fail_e = with_status(42)
+    assert fail_e.code() == 42
+    assert !fail_e.is_ok()
+    assert z != fail_e
+}

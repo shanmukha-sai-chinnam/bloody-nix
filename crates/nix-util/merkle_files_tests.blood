@@ -1,0 +1,24 @@
+namespace nix_util.merkle_files
+
+// Dedicated tests for `nix_util.merkle_files`.
+
+test "merkle_files mode conversions round-trip and reject unknown modes" {
+    assert raw_mode(.Directory) == 16384u32
+    assert raw_mode(.Regular) == 33188u32
+    assert raw_mode(.Executable) == 33261u32
+    assert raw_mode(.Symlink) == 40960u32
+
+    assert mode_octal(.Directory) == "40000"
+    assert mode_octal(.Regular) == "100644"
+    assert mode_octal(.Executable) == "100755"
+    assert mode_octal(.Symlink) == "120000"
+
+    assert decode_mode(16384u32) == .Some(.Directory)
+    assert decode_mode(33188u32) == .Some(.Regular)
+    assert decode_mode(33261u32) == .Some(.Executable)
+    assert decode_mode(40960u32) == .Some(.Symlink)
+    assert decode_mode(12345u32).is_none()
+
+    let te = TreeEntry { mode: .Regular, hash: nix_util.hash.hash_str(.SHA1, "hi") }
+    assert te.mode == .Regular
+}

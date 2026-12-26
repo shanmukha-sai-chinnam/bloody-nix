@@ -1,0 +1,22 @@
+namespace nix_util.source_accessor
+
+// Dedicated tests for `nix_util.source_accessor`.
+
+test "source_accessor stat helpers, PathDisplay, and error messages" {
+    let reg = nar_node_stat(.Regular { contents: [1u8, 2u8, 3u8], executable: true })
+    assert reg.type_string() == "regular"
+    assert reg.file_size == .Some(3u64)
+    assert reg.is_executable
+    assert !reg.is_not_nar_serialisable()
+
+    let sock = Stat { file_type: .Socket, file_size: .None, is_executable: false, nar_offset: .None }
+    assert sock.type_string() == "socket"
+    assert sock.is_not_nar_serialisable()
+
+    let disp = default_path_display()
+    let cp = nix_util.canon_path.parse("/a/b")?
+    assert disp.show_path(cp) == "«unknown»/a/b"
+
+    let e: AccessorError = .FileNotFound { path: "/missing" }
+    assert e.message() == "file '/missing' does not exist"
+}
