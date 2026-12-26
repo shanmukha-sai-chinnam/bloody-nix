@@ -1139,7 +1139,8 @@ priv fn apply_primop(
         out_ctx.insert(.Opaque { path: sp.clone() })
         return .Str { value: store.print_store_path(sp), context: out_ctx }
     }
-    if name == "derivation" {
+    if name == "derivation" || name == "derivationStrict" {
+        let is_strict = name == "derivationStrict"
         let av = force_whnf(mut vm, args[0])?
         let .Attrs { entries } = av else { fail .TypeError { expected: "set", got: av.type_name(), line: span.line, col: span.col } }
         let .Some(name_tid) = entries.get_cloned("name") else { fail .AttrMissing { name: "name", line: span.line, col: span.col } }
@@ -1159,6 +1160,35 @@ priv fn apply_primop(
                 collected_ctx.merge(actx)
             }
         }
+        let has_outputs_attr = entries.contains("outputs")
+        let output_names = Vec.new<str>()
+        if entries.get_cloned("outputs") is .Some(outs_tid) {
+            let outs_val = force_whnf(mut vm, outs_tid)?
+            let .List { items: oitems } = outs_val else { fail .TypeError { expected: "list", got: outs_val.type_name(), line: span.line, col: span.col } }
+            if oitems.is_empty() {
+                fail .Thrown { message: "derivation cannot have an empty list of outputs" }
+            }
+            let seen = std.BTreeMap.new<str, bool>()
+            for oi in 0..oitems.len() {
+                let (oname, _) = coerce_str_with_ctx(force_whnf(mut vm, oitems[oi])?, span)?
+                if oname.is_empty() {
+                    fail .Thrown { message: "derivation output name cannot be empty" }
+                }
+                if seen.contains(oname) {
+                    fail .Thrown { message: "duplicate derivation output '${oname}'" }
+                }
+                let _ = seen.insert(oname.clone(), true)
+                output_names.push(oname)
+            }
+        } else {
+            output_names.push("out")
+        }
+        let sorted_out_names_map = std.BTreeMap.new<str, bool>()
+        for soi in 0..output_names.len() {
+            let _ = sorted_out_names_map.insert(output_names[soi].clone(), true)
+        }
+        let sorted_out_pairs = sorted_out_names_map.entries_cloned()
+
         let store = nix_store.store_dir_config.default_config()
         let env_map = std.BTreeMap.new<str, str>()
         let pairs = entries.entries_cloned()
@@ -1173,7 +1203,18 @@ priv fn apply_primop(
         let _ = env_map.insert("builder", builder.clone())
         let _ = env_map.insert("name", drv_name.clone())
         let _ = env_map.insert("system", platform.clone())
-        let _ = env_map.insert("out", "")
+        if has_outputs_attr {
+            let _ = env_map.insert("outputs", nix_util.strings.concat_sep(" ", output_names.view_of()))
+        }
+        let deferred_outs = Vec.with_capacity<nix_store.derivations.NamedOutput>(sorted_out_pairs.len())
+        for di in 0..sorted_out_pairs.len() {
+            let oname = sorted_out_pairs[di].0
+            let _ = env_map.insert(oname.clone(), "")
+            deferred_outs.push(nix_store.derivations.NamedOutput {
+                name: oname.clone(),
+                output: .Deferred,
+            })
+        }
 
         // Populate real input_srcs and input_drvs from collected StringContext.
         let input_srcs = Vec.new<nix_store.store_path.StorePath>()
@@ -1210,9 +1251,6 @@ priv fn apply_primop(
             })
         }
 
-        let deferred_outs: Vec<nix_store.derivations.NamedOutput> = [
-            nix_store.derivations.NamedOutput { name: "out", output: .Deferred },
-        ]
         let pre_drv = nix_store.derivations.Derivation {
             name: drv_name.clone(),
             outputs: deferred_outs,
@@ -1225,12 +1263,20 @@ priv fn apply_primop(
         }
         let pre_aterm = pre_drv.unparse(store) catch { err => { fail .Thrown { message: err.message() } } }
         let pre_hash = nix_util.hash.hash_str(.SHA256, pre_aterm)
-        let out_sp = store.make_output_path("out", pre_hash, drv_name) catch { err => { fail .Thrown { message: err.message() } } }
-        let out_path_str = store.print_store_path(out_sp)
-        let _ = env_map.insert("out", out_path_str.clone())
-        let final_outs: Vec<nix_store.derivations.NamedOutput> = [
-            nix_store.derivations.NamedOutput { name: "out", output: .InputAddressed { path: out_sp } },
-        ]
+
+        let out_path_map = std.BTreeMap.new<str, str>()
+        let final_outs = Vec.with_capacity<nix_store.derivations.NamedOutput>(sorted_out_pairs.len())
+        for fi in 0..sorted_out_pairs.len() {
+            let oname = sorted_out_pairs[fi].0
+            let osp = store.make_output_path(oname, pre_hash, drv_name) catch { err => { fail .Thrown { message: err.message() } } }
+            let op_str = store.print_store_path(osp)
+            let _ = env_map.insert(oname.clone(), op_str.clone())
+            let _ = out_path_map.insert(oname.clone(), op_str)
+            final_outs.push(nix_store.derivations.NamedOutput {
+                name: oname.clone(),
+                output: .InputAddressed { path: osp },
+            })
+        }
         let final_drv = nix_store.derivations.Derivation {
             name: drv_name.clone(),
             outputs: final_outs,
@@ -1243,25 +1289,69 @@ priv fn apply_primop(
         }
         let drv_sp = nix_store.derivations.compute_store_path(store, final_drv) catch { err => { fail .Thrown { message: err.message() } } }
         let drv_path_str = store.print_store_path(drv_sp)
+        let drv_ctx = nix_expr.string_context.empty()
+        drv_ctx.insert(.DrvDeep { drv_path: drv_sp.clone() })
 
-        let out_ctx = nix_expr.string_context.empty()
-        out_ctx.insert(.Built {
+        if is_strict {
+            let strict_res = std.BTreeMap.new<str, ThunkId>()
+            let _ = strict_res.insert("drvPath", alloc_val(mut vm, .Str { value: drv_path_str, context: drv_ctx }))
+            for si in 0..output_names.len() {
+                let oname = output_names[si]
+                let op_str = out_path_map.get_cloned(oname) ?? ""
+                let octx = nix_expr.string_context.empty()
+                octx.insert(.Built {
+                    drv: nix_store.derived_path.SingleDerivedPath {
+                        base: drv_sp.clone(),
+                        chain: [oname.clone()],
+                    },
+                })
+                let _ = strict_res.insert(oname.clone(), alloc_val(mut vm, .Str { value: op_str, context: octx }))
+            }
+            return .Attrs { entries: strict_res }
+        }
+
+        let first_out = output_names[0]
+        let first_out_path = out_path_map.get_cloned(first_out) ?? ""
+        let first_out_ctx = nix_expr.string_context.empty()
+        first_out_ctx.insert(.Built {
             drv: nix_store.derived_path.SingleDerivedPath {
                 base: drv_sp.clone(),
-                chain: ["out"],
+                chain: [first_out.clone()],
             },
         })
-        let drv_ctx = nix_expr.string_context.empty()
-        drv_ctx.insert(.DrvDeep { drv_path: drv_sp })
 
         let res = entries.clone()
         let _ = res.insert("type", alloc_val(mut vm, .Str { value: "derivation", context: nix_expr.string_context.empty() }))
-        let _ = res.insert("name", alloc_val(mut vm, .Str { value: drv_name, context: nix_expr.string_context.empty() }))
-        let _ = res.insert("system", alloc_val(mut vm, .Str { value: platform, context: nix_expr.string_context.empty() }))
-        let _ = res.insert("builder", alloc_val(mut vm, .Str { value: builder, context: bctx }))
-        let _ = res.insert("outputName", alloc_val(mut vm, .Str { value: "out", context: nix_expr.string_context.empty() }))
-        let _ = res.insert("outPath", alloc_val(mut vm, .Str { value: out_path_str, context: out_ctx }))
-        let _ = res.insert("drvPath", alloc_val(mut vm, .Str { value: drv_path_str, context: drv_ctx }))
+        let _ = res.insert("name", alloc_val(mut vm, .Str { value: drv_name.clone(), context: nix_expr.string_context.empty() }))
+        let _ = res.insert("system", alloc_val(mut vm, .Str { value: platform.clone(), context: nix_expr.string_context.empty() }))
+        let _ = res.insert("builder", alloc_val(mut vm, .Str { value: builder.clone(), context: bctx.clone() }))
+        let _ = res.insert("outputName", alloc_val(mut vm, .Str { value: first_out.clone(), context: nix_expr.string_context.empty() }))
+        let _ = res.insert("outPath", alloc_val(mut vm, .Str { value: first_out_path, context: first_out_ctx }))
+        let _ = res.insert("drvPath", alloc_val(mut vm, .Str { value: drv_path_str.clone(), context: drv_ctx.clone() }))
+        if has_outputs_attr {
+            let outs_tids = Vec.with_capacity<ThunkId>(output_names.len())
+            for li in 0..output_names.len() {
+                outs_tids.push(alloc_val(mut vm, .Str { value: output_names[li].clone(), context: nix_expr.string_context.empty() }))
+            }
+            let _ = res.insert("outputs", alloc_val(mut vm, .List { items: outs_tids }))
+        }
+        // Attach per-output attrsets (`drv.out`, `drv.dev`, ...) matching nixpkgs `derivation`.
+        let out_entries_base = res.clone()
+        for oi2 in 0..output_names.len() {
+            let oname = output_names[oi2]
+            let op_str = out_path_map.get_cloned(oname) ?? ""
+            let octx = nix_expr.string_context.empty()
+            octx.insert(.Built {
+                drv: nix_store.derived_path.SingleDerivedPath {
+                    base: drv_sp.clone(),
+                    chain: [oname.clone()],
+                },
+            })
+            let o_set = out_entries_base.clone()
+            let _ = o_set.insert("outputName", alloc_val(mut vm, .Str { value: oname.clone(), context: nix_expr.string_context.empty() }))
+            let _ = o_set.insert("outPath", alloc_val(mut vm, .Str { value: op_str, context: octx }))
+            let _ = res.insert(oname.clone(), alloc_val(mut vm, .Attrs { entries: o_set }))
+        }
         return .Attrs { entries: res }
     }
     fail .UndefinedVar { name: name.clone(), line: span.line, col: span.col }
@@ -1946,6 +2036,7 @@ pub fn new_vm(move ast: nix_expr.ast.Ast) -> (Vm, EnvId) {
     register_primop(mut vm, mut builtins, "toXML", 1u64)
     register_primop(mut vm, mut builtins, "toFile", 2u64)
     register_primop(mut vm, mut builtins, "derivation", 1u64)
+    register_primop(mut vm, mut builtins, "derivationStrict", 1u64)
     let _ = builtins.insert("storeDir", alloc_val(mut vm, .Str { value: "/nix/store", context: nix_expr.string_context.empty() }))
 
     let root_map = std.BTreeMap.new<str, ThunkId>()
