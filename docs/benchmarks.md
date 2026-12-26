@@ -16,10 +16,10 @@ Measured on NixOS-WSL · `blood 0.0.23 (#304e45c1)` · `nix 2.35.6` · `clang 21
 | Binary | Size | Build (`--release`) | Peak RSS |
 |---|---:|---:|---:|
 | `bloody-nix-hash` | 376K | 2,779.7 ms | 676,508 KB |
-| `bloody-init` | 428K | — | — |
-| `bloody-nix-store` | 604K | — | — |
+| `bloody-init` | 428K | 3,039.7 ms | 736,120 KB |
+| `bloody-nix-store` | 604K | 714.5 ms *(warm)* | 110,008 KB |
 | `bloody-nix-eval` | 1,021K | 3,764.4 ms | 775,028 KB |
-| `bloody-switch` | 1.2M | — | — |
+| `bloody-switch` | 1,128K | 4,136.5 ms | 761,128 KB |
 
 ### BloodyOS Boot & Artifact Sizes
 
