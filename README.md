@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/bloody-nix-logo.svg" alt="bloody-nix logo" width="180" />
+  <img src="docs/assets/bloody-nix-logo.jpg" alt="bloody-nix logo" width="220" />
 </p>
 
 <h1 align="center">🩸 bloody-nix</h1>

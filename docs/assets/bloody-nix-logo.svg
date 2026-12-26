@@ -1,85 +1,50 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="-132 -130 264 296" width="240" height="270" role="img" aria-label="bloody-nix logo">
   <title>bloody-nix — Nix in Blood</title>
   <defs>
-    <linearGradient id="blood-dark" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#9e0014"/>
-      <stop offset="55%" stop-color="#62000c"/>
-      <stop offset="100%" stop-color="#2e0006"/>
+    <linearGradient id="ruby-deep" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#b91c1c"/>
+      <stop offset="48%" stop-color="#7f1d1d"/>
+      <stop offset="100%" stop-color="#3b0509"/>
     </linearGradient>
-    <linearGradient id="blood-bright" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#e3001e"/>
-      <stop offset="52%" stop-color="#a80015"/>
-      <stop offset="100%" stop-color="#58000b"/>
+    <linearGradient id="ruby-lit" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ff3b5c"/>
+      <stop offset="42%" stop-color="#dc2626"/>
+      <stop offset="100%" stop-color="#6b0a12"/>
     </linearGradient>
-    <linearGradient id="drip-grad" x1="25%" y1="0%" x2="75%" y2="100%">
-      <stop offset="0%" stop-color="#5e000b"/>
-      <stop offset="28%" stop-color="#c40018"/>
-      <stop offset="68%" stop-color="#ff1a36"/>
-      <stop offset="100%" stop-color="#4d0009"/>
+    <linearGradient id="bevel-rim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ff99ab" stop-opacity="0.72"/>
+      <stop offset="50%" stop-color="#f43f5e" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#450a0a" stop-opacity="0.0"/>
     </linearGradient>
-    <radialGradient id="drop-gloss" cx="35%" cy="30%" r="62%">
-      <stop offset="0%" stop-color="#ff5a6e"/>
-      <stop offset="42%" stop-color="#cf0018"/>
-      <stop offset="86%" stop-color="#61000b"/>
-      <stop offset="100%" stop-color="#360006"/>
+    <radialGradient id="glass-drop" cx="35%" cy="30%" r="68%">
+      <stop offset="0%" stop-color="#ff9eae"/>
+      <stop offset="30%" stop-color="#e11d48"/>
+      <stop offset="76%" stop-color="#7f1d1d"/>
+      <stop offset="100%" stop-color="#360408"/>
     </radialGradient>
   </defs>
 
-  <!-- Nix 6-lambda snowflake with ruby crystal depth & subtle edge highlights -->
-  <g stroke="#2a0005" stroke-width="0.6" stroke-linejoin="round">
-    <path d="M-10.00,31.18 L102.00,31.18 L102.00,51.96 L44.00,51.96 L66.00,90.07 L36.00,79.67 L20.00,51.96 L2.00,51.96 Z" fill="url(#blood-dark)"/>
-    <path d="M-32.00,6.93 L24.00,103.92 L6.00,114.32 L-23.00,64.09 L-45.00,102.19 L-51.00,71.01 L-35.00,43.30 L-44.00,27.71 Z" fill="url(#blood-bright)"/>
-    <path d="M-22.00,-24.25 L-78.00,72.75 L-96.00,62.35 L-67.00,12.12 L-111.00,12.12 L-87.00,-8.66 L-55.00,-8.66 L-46.00,-24.25 Z" fill="url(#blood-dark)"/>
-    <path d="M10.00,-31.18 L-102.00,-31.18 L-102.00,-51.96 L-44.00,-51.96 L-66.00,-90.07 L-36.00,-79.67 L-20.00,-51.96 L-2.00,-51.96 Z" fill="url(#blood-bright)"/>
-    <path d="M32.00,-6.93 L-24.00,-103.92 L-6.00,-114.32 L23.00,-64.09 L45.00,-102.19 L51.00,-71.01 L35.00,-43.30 L44.00,-27.71 Z" fill="url(#blood-dark)"/>
-    <path d="M22.00,24.25 L78.00,-72.75 L96.00,-62.35 L67.00,-12.12 L111.00,-12.12 L87.00,8.66 L55.00,8.66 L46.00,24.25 Z" fill="url(#blood-bright)"/>
+  <!-- Minimal beveled hexagonal crimson-glass lambda mark -->
+  <g stroke="url(#bevel-rim)" stroke-width="1.2" stroke-linejoin="round">
+    <path d="M-10.00,31.18 L102.00,31.18 L102.00,51.96 L44.00,51.96 L66.00,90.07 L36.00,79.67 L20.00,51.96 L2.00,51.96 Z" fill="url(#ruby-deep)"/>
+    <path d="M-32.00,6.93 L24.00,103.92 L6.00,114.32 L-23.00,64.09 L-45.00,102.19 L-51.00,71.01 L-35.00,43.30 L-44.00,27.71 Z" fill="url(#ruby-lit)"/>
+    <path d="M-22.00,-24.25 L-78.00,72.75 L-96.00,62.35 L-67.00,12.12 L-111.00,12.12 L-87.00,-8.66 L-55.00,-8.66 L-46.00,-24.25 Z" fill="url(#ruby-deep)"/>
+    <path d="M10.00,-31.18 L-102.00,-31.18 L-102.00,-51.96 L-44.00,-51.96 L-66.00,-90.07 L-36.00,-79.67 L-20.00,-51.96 L-2.00,-51.96 Z" fill="url(#ruby-lit)"/>
+    <path d="M32.00,-6.93 L-24.00,-103.92 L-6.00,-114.32 L23.00,-64.09 L45.00,-102.19 L51.00,-71.01 L35.00,-43.30 L44.00,-27.71 Z" fill="url(#ruby-deep)"/>
+    <path d="M22.00,24.25 L78.00,-72.75 L96.00,-62.35 L67.00,-12.12 L111.00,-12.12 L87.00,8.66 L55.00,8.66 L46.00,24.25 Z" fill="url(#ruby-lit)"/>
   </g>
 
-  <!-- Subtle wet top-edge crystal sheen -->
-  <g fill="none" stroke="#ff8a98" stroke-width="1.4" stroke-linecap="round" opacity="0.35">
-    <path d="M-99,-50 L-47,-50"/>
-    <path d="M-21,-102 L-5,-111"/>
-    <path d="M79,-70 L93,-62"/>
-    <path d="M-6,33 L98,33"/>
+  <!-- Crisp minimal specular facets -->
+  <g fill="none" stroke="#ffd1da" stroke-width="1.0" stroke-linecap="round" opacity="0.42">
+    <path d="M-99,-49.5 L-46,-49.5"/>
+    <path d="M-21.5,-101.5 L-6.5,-110.5"/>
+    <path d="M79,-69.5 L93,-61.5"/>
+    <path d="M-5.5,33.5 L98,33.5"/>
   </g>
 
-  <!-- Attached viscous blood drips clinging seamlessly to lower lambda edges -->
-  <g>
-    <!-- Far-left upper-bar drip -->
-    <path d="M-101,-33 C-96,-31.5 -94.2,-24 -94.2,-15.5 C-94.2,-10 -91.2,-7 -90.8,-1.5 C-90.4,3.8 -94.0,7 -97.0,7 C-100.0,7 -103.4,3.8 -102.8,-1.5 C-102.3,-7 -100.2,-10.5 -100.2,-16.5 C-100.2,-24 -101,-30 -102,-33 Z" fill="url(#drip-grad)"/>
-    <ellipse cx="-98.6" cy="0.2" rx="1.4" ry="2.7" fill="#ffb3bc" opacity="0.62"/>
-    <circle cx="-97.0" cy="4.2" r="0.7" fill="#ffd9de" opacity="0.5"/>
-
-    <!-- Lower-left tip drip -->
-    <path d="M-95.5,60 C-91.5,63.5 -89.2,69 -89.2,75 C-89.2,80 -85.6,84.5 -85.6,90 C-85.6,95.4 -89.2,98.8 -93.3,98.8 C-97.4,98.8 -101.0,95.4 -101.0,90 C-101.0,84.5 -97.4,80 -97.4,75 C-97.4,67.5 -97,62 -96,60 Z" fill="url(#drip-grad)"/>
-    <ellipse cx="-95.6" cy="89.1" rx="1.8" ry="3.4" fill="#ffb3bc" opacity="0.6"/>
-    <circle cx="-93.8" cy="94.6" r="0.85" fill="#ffd9de" opacity="0.48"/>
-
-    <!-- Left-center spur drip -->
-    <path d="M-49.6,95 C-47.4,99 -46.6,104 -46.6,109.5 C-46.6,113.5 -49.6,117 -49.6,121 C-49.6,125 -46.6,128 -43.0,128 C-39.4,128 -36.4,125 -36.4,121 C-36.4,117 -39.4,113.5 -39.4,109.5 C-39.4,103.5 -40.5,98.5 -42.6,94.5 Z" fill="url(#drip-grad)"/>
-    <ellipse cx="-45.2" cy="120.0" rx="1.5" ry="2.8" fill="#ffb3bc" opacity="0.6"/>
-
-    <!-- Primary long drip hanging off bottom-most tip -->
-    <path d="M5.2,110.5 C8.8,113 10.2,119 10.2,126.5 C10.2,132.5 6.6,136.5 6.6,143 C6.6,149.2 11.0,153.8 16.5,153.8 C22.0,153.8 26.4,149.2 26.4,143 C26.4,136.5 22.8,132.5 22.8,125 C22.8,116 23.8,108 24.5,102.5 Z" fill="url(#drip-grad)"/>
-    <ellipse cx="13.0" cy="141.6" rx="2.3" ry="4.5" fill="#ffb8c1" opacity="0.62"/>
-    <circle cx="15.8" cy="148.6" r="1.1" fill="#ffe0e4" opacity="0.5"/>
-
-    <!-- Bottom-right spur drip -->
-    <path d="M59.8,86.5 C62.3,88.8 63.2,93 63.2,97.5 C63.2,101.8 60.4,105 60.4,109 C60.4,113.1 63.3,116.2 66.8,116.2 C70.3,116.2 73.2,113.1 73.2,109 C73.2,105 70.4,101.8 70.4,97.5 C70.4,93 68.5,88.8 66.2,87.5 Z" fill="url(#drip-grad)"/>
-    <ellipse cx="64.8" cy="108.1" rx="1.5" ry="2.7" fill="#ffb3bc" opacity="0.6"/>
-
-    <!-- Right-bar drip -->
-    <path d="M83.8,50.4 C87,51.2 89.2,54.5 89.2,60 C89.2,64.2 86.0,67.8 86.0,72.2 C86.0,76.8 89.4,80.2 93.4,80.2 C97.4,80.2 100.8,76.8 100.8,72.2 C100.8,67.8 97.6,64.2 97.6,60 C97.6,54.5 99.6,51.2 102.2,50.4 Z" fill="url(#drip-grad)"/>
-    <ellipse cx="91.2" cy="71.2" rx="1.6" ry="2.9" fill="#ffb3bc" opacity="0.58"/>
-
-    <!-- Detached falling droplets -->
-    <path d="M-43,137 C-43,137 -49.2,145 -49.2,149.6 C-49.2,153.0 -46.4,155.8 -43,155.8 C-39.6,155.8 -36.8,153.0 -36.8,149.6 C-36.8,145 -43,137 -43,137 Z" fill="url(#drop-gloss)"/>
-    <ellipse cx="-44.9" cy="149.2" rx="1.25" ry="2.2" fill="#ffc4cb" opacity="0.65"/>
-
-    <path d="M93.4,90 C93.4,90 88.0,97.2 88.0,101.2 C88.0,104.2 90.4,106.7 93.4,106.7 C96.4,106.7 98.8,104.2 98.8,101.2 C98.8,97.2 93.4,90 93.4,90 Z" fill="url(#drop-gloss)"/>
-    <ellipse cx="91.8" cy="100.9" rx="1.0" ry="1.8" fill="#ffc4cb" opacity="0.65"/>
-
-    <path d="M-74,110 C-74,110 -78.2,115.6 -78.2,118.6 C-78.2,120.9 -76.3,122.8 -74,122.8 C-71.7,122.8 -69.8,120.9 -69.8,118.6 C-69.8,115.6 -74,110 -74,110 Z" fill="url(#drop-gloss)"/>
-    <ellipse cx="-75.1" cy="118.3" rx="0.85" ry="1.5" fill="#ffc4cb" opacity="0.6"/>
-  </g>
+  <!-- Single minimal glossy droplet + micro-drop detaching from bottom tip -->
+  <path d="M6.2,112.5 C7.5,117.5 11.2,122.5 11.2,127.0 C11.2,130.6 8.3,133.4 4.8,133.4 C1.3,133.4 -1.6,130.6 -1.6,127.0 C-1.6,122.5 2.4,117.5 4.2,112.5 Z" fill="url(#glass-drop)"/>
+  <ellipse cx="2.7" cy="126.4" rx="1.25" ry="2.2" fill="#ffe1e6" opacity="0.68"/>
+  <circle cx="9.2" cy="143.0" r="2.6" fill="url(#glass-drop)"/>
+  <circle cx="8.3" cy="142.2" r="0.7" fill="#ffe1e6" opacity="0.7"/>
 </svg>

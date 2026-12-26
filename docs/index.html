@@ -226,9 +226,13 @@
   }
   .emblem {
     position: relative;
-    width: clamp(148px, 24vw, 214px);
+    width: clamp(190px, 30vw, 276px);
     height: auto;
-    filter: drop-shadow(0 16px 38px rgba(200, 0, 24, 0.58));
+    border-radius: 28px;
+    mix-blend-mode: lighten;
+    -webkit-mask-image: radial-gradient(circle at center, #000 58%, transparent 82%);
+    mask-image: radial-gradient(circle at center, #000 58%, transparent 82%);
+    filter: drop-shadow(0 18px 42px rgba(220, 38, 38, 0.55));
   }
 
   /* Metallic blood-shimmer wordmark */
@@ -501,7 +505,7 @@
 <main class="hero">
   <div class="emblem-wrap" id="emblem-anchor">
     <div class="emblem-glow"></div>
-    <img class="emblem" id="emblem-img" src="assets/bloody-nix-logo.svg" alt="bloody-nix dripping blood snowflake emblem">
+    <img class="emblem" id="emblem-img" src="assets/bloody-nix-logo.jpg" alt="bloody-nix glossy crimson crystal emblem">
   </div>
 
   <div class="title-wrap">
@@ -583,15 +587,11 @@
   const statsToggle = document.getElementById("stats-toggle");
   const prefersReduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-  // Exact SVG tip coordinates of bloody-nix-logo.svg (viewBox -132 -130 264 296)
-  const SVG_VB = { x: -132, y: -130, w: 264, h: 296 };
+  // Tip coordinates aligned with the glossy bottom glass droplet of bloody-nix-logo.jpg
+  const SVG_VB = { x: -132, y: -130, w: 264, h: 264 };
   const LOGO_TIPS = [
-    [-97.0, 6.2],
-    [-93.3, 97.6],
-    [-43.0, 127.0],
-    [16.5, 152.5],
-    [66.8, 115.2],
-    [93.4, 79.0],
+    [-2.0, 96.0],
+    [2.0, 102.0],
   ];
 
   let W = 0, H = 0, dpr = 1;
