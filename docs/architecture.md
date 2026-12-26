@@ -92,6 +92,7 @@ bloody-nix/
     │   ├── names.blood
     │   ├── nar_info.blood
     │   ├── output_specs.blood
+    │   ├── outputs_query.blood
     │   ├── path_info.blood
     │   ├── path_references.blood
     │   ├── path_with_outputs.blood

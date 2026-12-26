@@ -1,0 +1,76 @@
+namespace nix_store.outputs_query
+
+// Tests for `nix_store.outputs_query`.
+
+priv fn dummy_info(sp: nix_store.store_path.StorePath) -> nix_store.path_info.ValidPathInfo {
+    nix_store.path_info.ValidPathInfo {
+        path: sp.clone(),
+        deriver: .None,
+        nar_hash: nix_util.hash.hash_str(.SHA256, "x"),
+        references: Vec.new<nix_store.store_path.StorePath>(),
+        registration_time: 0u64,
+        nar_size: 1u64,
+        ultimate: false,
+        sigs: Vec.new<nix_store.path_info.NamedSignature>(),
+        ca: .None,
+    }
+}
+
+test "resolve_single_derived_path resolves static, CA, and dynamic derivation chains with memoization" {
+    let cfg = nix_store.store_dir_config.default_config()
+    let db = nix_store.store_db.new_db(cfg)
+
+    let outer = nix_store.store_path.parse("00000000000000000000000000000000-outer.drv")?
+    let inner = nix_store.store_path.parse("11111111111111111111111111111111-inner.drv")?
+    let final_out = nix_store.store_path.parse("22222222222222222222222222222222-final")?
+    let static_drv = nix_store.store_path.parse("33333333333333333333333333333333-static.drv")?
+    let static_out = nix_store.store_path.parse("44444444444444444444444444444444-static")?
+
+    db.register_path(dummy_info(outer))?
+    db.register_path(dummy_info(inner))?
+    db.register_path(dummy_info(final_out))?
+    db.register_path(dummy_info(static_drv))?
+    db.register_path(dummy_info(static_out))?
+    db.register_drv_output(static_drv, "out", static_out)?
+
+    // Register CA build traces: outer!inner -> inner, inner!out -> final_out.
+    db.register_realisation(nix_store.realisation.Realisation {
+        id: nix_store.realisation.DrvOutput { drv_path: outer.clone(), output_name: "inner" },
+        out_path: inner.clone(),
+        signatures: Vec.new<nix_store.path_info.NamedSignature>(),
+        dependent_realisations: Vec.new<(nix_store.realisation.DrvOutput, nix_store.store_path.StorePath)>(),
+    })
+    db.register_realisation(nix_store.realisation.Realisation {
+        id: nix_store.realisation.DrvOutput { drv_path: inner.clone(), output_name: "out" },
+        out_path: final_out.clone(),
+        signatures: Vec.new<nix_store.path_info.NamedSignature>(),
+        dependent_realisations: Vec.new<(nix_store.realisation.DrvOutput, nix_store.store_path.StorePath)>(),
+    })
+
+    let caches = new_caches()
+    // Static path resolves even with ca_derivations=false.
+    let s_sdp = nix_store.derived_path.parse_single(cfg, "${cfg.print_store_path(static_drv)}^out", false)?
+    assert resolve_single_derived_path(db, s_sdp, false, mut caches) == .Some(static_out)
+    assert caches.queries_executed == 0u64
+
+    // Dynamic chain fails when ca_derivations=false, resolves when true.
+    let d_sdp = nix_store.derived_path.parse_single(cfg, "${cfg.print_store_path(outer)}^inner^out", true)?
+    assert resolve_single_derived_path(db, d_sdp, false, mut caches).is_none()
+    assert resolve_single_derived_path(db, d_sdp, true, mut caches) == .Some(final_out.clone())
+    assert caches.queries_executed == 2u64
+
+    // Second resolution hits memoization cache (no extra DB queries).
+    assert resolve_single_derived_path(db, d_sdp, true, mut caches) == .Some(final_out.clone())
+    assert caches.queries_executed == 2u64
+
+    // Missing realisation fails with MissingRealisation.
+    let names: [str; 1] = ["missing"]
+    let missed = try {
+        let _ = deep_query_output_map(db, outer, names, true, mut caches)?
+        false
+    } catch {
+        OutputsQueryError.MissingRealisation { output_name, .. } => output_name == "missing"
+        OutputsQueryError.UnknownOutput { .. } => false
+    }
+    assert missed
+}

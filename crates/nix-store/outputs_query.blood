@@ -1,0 +1,154 @@
+namespace nix_store.outputs_query
+
+// Zero-FFI port of `src/libstore/outputs-query.cc` (`248` lines).
+//
+// Memoized resolution of `SingleDerivedPath` and derivation output maps over
+// `nix_store.store_db.StoreDb` (`DerivationOutputs` + `BuildTraceV3` realisations)
+// without exponential re-traversal on diamond dynamic-derivation graphs.
+//
+// Deferred: `resolveDerivation` (`tryResolve` / `unresolve` callback hook over
+// full `Derivation` ASTs) and `queryPartialDerivationOutputMapCA` (which
+// depends on a parsed `Derivation` map).
+
+/// Errors raised while resolving derivation output maps.
+@derive(Eq, Show)
+pub enum OutputsQueryError {
+    MissingRealisation { drv_path: str, output_name: str }
+    UnknownOutput { drv_path: str, output_name: str }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn OutputsQueryError.message(err: OutputsQueryError) -> str {
+    match err {
+        .MissingRealisation { drv_path, output_name } => "cannot find output '${output_name}' of derivation '${drv_path}' (missing realisation)"
+        .UnknownOutput { drv_path, output_name } => "derivation '${drv_path}' does not have an output named '${output_name}'"
+    }
+}
+
+/// Shared memoization caches preventing exponential re-traversal
+/// (ports `ResolveCache` and `RealisationCache`).
+pub struct QueryCaches {
+    pub realisation_cache: std.BTreeMap<str, Option<nix_store.store_path.StorePath>>
+    pub queries_executed: u64
+}
+
+/// Creates empty `QueryCaches`.
+pub fn new_caches() -> QueryCaches {
+    QueryCaches {
+        realisation_cache: std.BTreeMap.new<str, Option<nix_store.store_path.StorePath>>(),
+        queries_executed: 0u64,
+    }
+}
+
+priv fn cache_key(
+    cfg: nix_store.store_dir_config.StoreDirConfig,
+    drv_path: nix_store.store_path.StorePath,
+    output_name: str,
+) -> str {
+    "${cfg.print_store_path(drv_path)}!${output_name}"
+}
+
+/// Resolves a single `(drv_path, output_name)` against static `DerivationOutputs`
+/// first, then (when `ca_derivations` is enabled) memoized `BuildTraceV3`
+/// realisations (ports `deepQueryPartialDerivationOutputImpl`).
+pub fn deep_query_partial_output(
+    db: nix_store.store_db.StoreDb,
+    drv_path: nix_store.store_path.StorePath,
+    output_name: str,
+    ca_derivations: bool,
+    mut caches: QueryCaches,
+) -> Option<nix_store.store_path.StorePath> {
+    let static_outs = db.query_drv_outputs(drv_path)
+    if static_outs.get_cloned(output_name) is .Some(printed) {
+        let parsed: Option<nix_store.store_path.StorePath> = try {
+            .Some(db.store_cfg.parse_store_path(printed)?)
+        } catch {
+            nix_store.store_dir_config.StoreDirError.BadPath { .. } => .None
+            nix_store.store_dir_config.StoreDirError.NotInStore { .. } => .None
+            nix_store.store_dir_config.StoreDirError.InvalidGitHashAlgo { .. } => .None
+            nix_store.store_dir_config.StoreDirError.FixedOutputRefsNotAllowed { .. } => .None
+            nix_store.store_dir_config.StoreDirError.NonSha256TextHash { .. } => .None
+        }
+        if parsed.is_some() {
+            return parsed
+        }
+    }
+    if !ca_derivations {
+        return .None
+    }
+    let ck = cache_key(db.store_cfg, drv_path, output_name)
+    if caches.realisation_cache.get_cloned(ck) is .Some(cached) {
+        return cached
+    }
+    caches.queries_executed += 1u64
+    let id = nix_store.realisation.DrvOutput {
+        drv_path: drv_path.clone(),
+        output_name: output_name.clone(),
+    }
+    let out: Option<nix_store.store_path.StorePath> = match db.query_realisation(id) {
+        .Some(r) => .Some(r.out_path.clone())
+        .None => .None
+    }
+    let _ = caches.realisation_cache.insert(ck, out.clone())
+    out
+}
+
+/// Resolves a `SingleDerivedPath` (opaque or arbitrarily deep dynamic-derivation
+/// chain) to a concrete `StorePath` (ports `resolveSingleDerivedPath`).
+pub fn resolve_single_derived_path(
+    db: nix_store.store_db.StoreDb,
+    sdp: nix_store.derived_path.SingleDerivedPath,
+    ca_derivations: bool,
+    mut caches: QueryCaches,
+) -> Option<nix_store.store_path.StorePath> {
+    let cur = sdp.base.clone()
+    for i in 0..sdp.chain.len() {
+        let .Some(next) = deep_query_partial_output(db, cur, sdp.chain[i], ca_derivations, mut caches) else {
+            return .None
+        }
+        cur = next
+    }
+    .Some(cur)
+}
+
+/// Queries the full partial output map for `drv_path` across the declared
+/// `output_names` (ports `deepQueryPartialDerivationOutputMap`).
+pub fn deep_query_partial_output_map(
+    db: nix_store.store_db.StoreDb,
+    drv_path: nix_store.store_path.StorePath,
+    output_names: [str],
+    ca_derivations: bool,
+    mut caches: QueryCaches,
+) -> std.BTreeMap<str, Option<nix_store.store_path.StorePath>> {
+    let out = std.BTreeMap.new<str, Option<nix_store.store_path.StorePath>>()
+    for i in 0..output_names.len() {
+        let name = output_names[i]
+        let resolved = deep_query_partial_output(db, drv_path, name, ca_derivations, mut caches)
+        let _ = out.insert(name.clone(), resolved)
+    }
+    out
+}
+
+/// Like `deep_query_partial_output_map`, but fails with `MissingRealisation`
+/// if any requested output is unresolved (ports `deepQueryDerivationOutputMap`).
+pub fn deep_query_output_map(
+    db: nix_store.store_db.StoreDb,
+    drv_path: nix_store.store_path.StorePath,
+    output_names: [str],
+    ca_derivations: bool,
+    mut caches: QueryCaches,
+) -> std.BTreeMap<str, nix_store.store_path.StorePath> fails { OutputsQueryError } {
+    let partial = deep_query_partial_output_map(db, drv_path, output_names, ca_derivations, mut caches)
+    let ents = partial.entries_cloned()
+    let out = std.BTreeMap.new<str, nix_store.store_path.StorePath>()
+    for i in 0..ents.len() {
+        let .Some(sp) = ents[i].1 else {
+            fail .MissingRealisation {
+                drv_path: db.store_cfg.print_store_path(drv_path),
+                output_name: ents[i].0.clone(),
+            }
+        }
+        let _ = out.insert(ents[i].0.clone(), sp.clone())
+    }
+    out
+}
