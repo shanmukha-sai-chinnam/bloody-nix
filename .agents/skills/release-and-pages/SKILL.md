@@ -10,9 +10,14 @@ description: >-
 
 ## Steps
 
-1. **Sync counts & docs**
-   - Verify test count from `./scripts/check.sh` matches `README.md`, `docs/roadmap.md`, and `docs/index.html`.
-   - Keep `docs/architecture.md` directory tree and intentional-differences table in sync.
+1. **Sync counts, specs & audit duplication (hard gate)**
+   ```sh
+   python3 -B ./scripts/sync_stats.py --write   # if modules/tests/builtins/fixtures/fuzz changed
+   python3 -B ./scripts/sync_stats.py --check
+   ./scripts/coverage_audit.sh
+   ```
+   - Also keep `spec/syntax.md`, `spec/store-paths.md`, `AGENTS.md`, and `docs/architecture.md` aligned whenever CLI subcommands, evaluator features, or shared helpers change.
+   - The `.agents/hooks/safety_gate.py` `PreToolUse` hook automatically runs `sync_stats.py --check` on every `git push` and blocks drifted pushes.
 
 2. **Validate web & SVG assets**
    ```sh
