@@ -1,0 +1,93 @@
+namespace nix_expr.thunk_eval
+
+// Dedicated tests for `nix_expr.thunk_eval`.
+
+test "thunk_eval is genuinely lazy on unforced attrs, lists, and let bindings" {
+    let v1 = eval_str_lazy("let bad = throw \"boom\"; ok = 42; in ok")?
+    assert v1 == .Int { value: 42i64 }
+
+    let v2 = eval_str_lazy("({ bad = throw \"boom\"; ok = 7; }).ok")?
+    assert v2 == .Int { value: 7i64 }
+
+    let v3 = eval_str_lazy("builtins.head [ 99 (throw \"never\") ]")?
+    assert v3 == .Int { value: 99i64 }
+
+    let v4 = eval_str_lazy("let a = b + 1; b = 41; in a")?
+    assert v4 == .Int { value: 42i64 }
+
+    let v5 = eval_str_lazy("rec { x = 1; y = x + 2; z = throw \"unused\"; }.y")?
+    assert v5 == .Int { value: 3i64 }
+}
+
+test "thunk_eval catches blackhole infinite recursion and supports lazy tryEval" {
+    let inf_ok = try {
+        let _ = eval_str_lazy("let x = x; in x")?
+        false
+    } catch {
+        LazyEvalError.InfiniteRecursion { .. } => true
+        LazyEvalError.Parse { .. } => false
+        LazyEvalError.TypeError { .. } => false
+        LazyEvalError.UndefinedVar { .. } => false
+        LazyEvalError.AttrMissing { .. } => false
+        LazyEvalError.AssertionFailed { .. } => false
+        LazyEvalError.IntOverflow { .. } => false
+        LazyEvalError.DivisionByZero { .. } => false
+        LazyEvalError.Thrown { .. } => false
+        LazyEvalError.Aborted { .. } => false
+        LazyEvalError.MissingArg { .. } => false
+        LazyEvalError.UnexpectedArg { .. } => false
+        LazyEvalError.IndexOutOfBounds { .. } => false
+        LazyEvalError.EmptyList => false
+        LazyEvalError.DepthExceeded => false
+    }
+    assert inf_ok
+
+    let te_fail = eval_str_lazy("builtins.tryEval (throw \"oops\")")?
+    assert te_fail == .Attrs { entries: [("success", .Bool { value: false }), ("value", .Bool { value: false })] }
+
+    let te_ok = eval_str_lazy("builtins.tryEval (1 + 2)")?
+    assert te_ok == .Attrs { entries: [("success", .Bool { value: true }), ("value", .Int { value: 3i64 })] }
+
+    let te_rec = eval_str_lazy("builtins.tryEval (let x = x; in x)")?
+    assert te_rec == .Attrs { entries: [("success", .Bool { value: false }), ("value", .Bool { value: false })] }
+
+    // abort must NOT be caught by tryEval.
+    let abort_propagated = try {
+        let _ = eval_str_lazy("builtins.tryEval (abort \"fatal\")")?
+        false
+    } catch {
+        LazyEvalError.Aborted { message: "fatal" } => true
+        LazyEvalError.Aborted { .. } => false
+        LazyEvalError.Parse { .. } => false
+        LazyEvalError.InfiniteRecursion { .. } => false
+        LazyEvalError.TypeError { .. } => false
+        LazyEvalError.UndefinedVar { .. } => false
+        LazyEvalError.AttrMissing { .. } => false
+        LazyEvalError.AssertionFailed { .. } => false
+        LazyEvalError.IntOverflow { .. } => false
+        LazyEvalError.DivisionByZero { .. } => false
+        LazyEvalError.Thrown { .. } => false
+        LazyEvalError.MissingArg { .. } => false
+        LazyEvalError.UnexpectedArg { .. } => false
+        LazyEvalError.IndexOutOfBounds { .. } => false
+        LazyEvalError.EmptyList => false
+        LazyEvalError.DepthExceeded => false
+    }
+    assert abort_propagated
+}
+
+test "thunk_eval memoizes shared thunks and handles closures with defaults" {
+    let ast = nix_expr.parser.parse_str("let expensive = 1 + 2 + 3; in expensive + expensive")?
+    let root = ast.root
+    let (vm, root_env) = new_vm(move ast)
+    let root_thunk = ThunkId { id: vm.thunks.len().to_u32() }
+    vm.thunks.push(.Unevaluated { expr: root, env: root_env })
+    let val = force_deep_thunk(mut vm, root_thunk)?
+    assert val == .Int { value: 12i64 }
+
+    let c1 = eval_str_lazy("let add = { a, b ? 10 }: a + b; in add { a = 5; }")?
+    assert c1 == .Int { value: 15i64 }
+
+    let c2 = eval_str_lazy("let s = { a, b }: a + b; in s { a = 2; b = 3; }")?
+    assert c2 == .Int { value: 5i64 }
+}

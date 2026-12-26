@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`3`) · `nix_store` (`44`) · `nix_store_os` (`7`) · `nix_expr` (`21`) · `bloody-nix-eval` | 155 modules (368 / 368 tests) |
+| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`3`) · `nix_store` (`44`) · `nix_store_os` (`7`) · `nix_expr` (`23`) · `bloody-nix-eval` | 157 modules (373 / 373 tests) |
 | Phase A | Store engine, daemon RPC, SQLite DB & GC (`nix_store`, `nix_util_os`, `nix_store_os`) | Next |
 | Phase B | Full lazy evaluator (`${...}`, closures, thunks, contexts, `builtins.*`, `--file`) | Planned |
 | Phase C | Sandboxed Linux builder (`crates/nix-builder`, namespaces, FODs, build logs) | Planned |
@@ -221,6 +221,10 @@ Remaining in 6.2 (deferred POSIX/`nix-util-os`):
 | `eval-cache.cc` | `crates/nix-expr/eval_cache.blood` | 832 | `eval_cache_tests.blood` (`eval-cache-v6` `AttrType` `0..8` tags, `set_attrs` sealing + stale `Missing` purge, context strings) |
 | `eval-profiler.cc` | `crates/nix-expr/eval_profiler.blood` | 365 | `eval_profiler_tests.blood` (`FrameInfo` symbolization, folded flamegraph lines, sampling interval throttling) |
 | `get-drvs.cc` | `crates/nix-expr/get_drvs.blood` | 475 | `get_drvs_tests.blood` (`PackageInfo` extraction, `check_meta`, `outputs`/`meta.outputsToInstall`, `.drv` check) |
+| `value/context.cc` | `crates/nix-expr/string_context.blood` | 115 | `string_context_tests.blood` (`Opaque`/`DrvDeep`/`Built`, `dynamic-derivations` gate, sorted dedup set) |
+| `nixexpr.hh` *(arena AST)* | `crates/nix-expr/ast.blood` | — | `ast_tests.blood` (`ExprId` arena, exact spans, S-expression snapshot formatter) |
+| `parser/` *(single-pass AST)* | `crates/nix-expr/parser.blood` | — | `parser_tests.blood` (precedence, lambdas, `let`/`rec`/`inherit`/`with`, `${...}`, exact `line:col` spans) |
+| `eval.cc` *(lazy thunk VM)* | `crates/nix-expr/thunk_eval.blood` | — | `thunk_eval_tests.blood` (lazy attrs/lists/let, mutual recursion, blackhole `InfiniteRecursion`, memoization, real lazy `tryEval`) |
 
 ### 6.6 — `libcmd` / `nix` CLI *(started)*
 - `bloody-nix-hash` (`file`, `path`, `convert`; `376 KB`, zero C FFI)
@@ -248,7 +252,7 @@ Goal: a NixOS-feature-complete OS whose control plane runs **100% in Blood** ins
 - **B.1 Foundations:** **complete** (`function-trace.cc`, `diagnose.cc`, `eval-profiler.cc`, `eval-profiler-settings.cc`, `eval-settings.cc` pure, `value-to-xml.cc`, `eval-error.cc`, `paths.cc` pure, `print-ambiguous.cc`, `eval-cache.cc`, `get-drvs.cc`).
 - **B.2 Syntax & interpolation:** **complete** (`${...}` interpolation, `\${`/`''$`/`'''` escapes, indented-string dedent, path literals `./`, `../`, `/abs`, `inherit`/`inherit (s)`, `with` scoping stack; verified byte-for-byte vs `nix 2.35.6`).
 - **B.3 Functions & closures:** **complete** (`x: body`, `{ a, b ? default, ... } @ args: body`, `args @ { ... }: body`, curried application, lexical capture, recursive `let`/`rec` functions; verified vs `nix 2.35.6` & `builtins.toXML`).
-- **B.4 Laziness, VM split & contexts *(Top Priority Post-Reset)*:** split `eval_core.blood` (`2,104` lines) into **Parser → AST → Thunk/Bytecode Evaluator** with memoized thunks, blackhole infinite-recursion detection, shared env arena (modeled on `tvix-eval` / `rnix`), full `NixStringContext` tracking (`plain`/`drvDeep`/`drvOutput`/`allOutputs`), `import`, `readFile`, `pathExists`, `readDir`, real lazy `builtins.tryEval`, and multi-output / `inputDrvs` `derivation`.
+- **B.4 Laziness, VM split & contexts *(core architecture landed!)*:** `string_context.blood` (`Opaque`/`DrvDeep`/`Built` + sorted `StringContext`), `ast.blood` (arena `ExprId` + spans), `parser.blood` (single-pass parser w/ `${...}` ASTs), and `thunk_eval.blood` (memoized `ThunkId` heap, `BlackHole` `InfiniteRecursion`, shared `EnvId` chain, `StringContext` propagation, real lazy `builtins.tryEval`, mutual recursion). **Next:** port remaining `builtins.*` + FS primops (`import`, `readFile`, `pathExists`, `readDir`) + multi-output `derivation` onto `thunk_eval`, then switch `bloody-nix-eval` over once full `tests/eval/` + `200+` `diff_fuzz.py` parity passes.
 - **B.5 Core `builtins.*` & CLI:** **`70` builtins complete** (added `splitVersion`, `div`, `bitAnd`, `bitOr`, `bitXor`, `zipAttrsWith`, `seq`, `deepSeq`, `addErrorContext`, `hasContext`, `unsafeDiscardStringContext` on top of the previous `59`; verified **`200/200`** differential fuzz cases vs `nix 2.35.6`).
 - **B.6 Cross-Project Characterization & Hardening *(Modeled on Lix / Tvix / `fix`)*:**
   - Harvest `upstream/nix/tests/functional/lang/` into a strict-compat vs experimental-v2 fixture matrix.

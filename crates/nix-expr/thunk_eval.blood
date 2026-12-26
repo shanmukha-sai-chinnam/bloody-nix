@@ -1,0 +1,1200 @@
+namespace nix_expr.thunk_eval
+
+// Zero-FFI lazy thunk evaluator over the arena-indexed `nix_expr.ast.Ast`.
+//
+// Phase B.4 architecture:
+// - Single-pass parse via `nix_expr.parser.parse_str` (no lambda source re-parsing).
+// - Shared `EnvId` parent-chain arena (no cloning `captured_env`).
+// - Memoized `ThunkId` slots (`Unevaluated -> BlackHole -> Evaluated`) with
+//   instant `InfiniteRecursion` detection on blackholes.
+// - Full `nix_expr.string_context.StringContext` carried on every `LazyVal.Str`.
+// - Real lazy `builtins.tryEval` (catches normal eval errors, propagates `abort`).
+// - Lazy list elements and attribute-set bindings (unforced `throw` never fails).
+
+/// Handle to a memoized thunk inside `Vm.thunks`.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct ThunkId {
+    pub id: u32
+}
+
+/// Handle to an environment frame inside `Vm.envs`.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct EnvId {
+    pub id: u32
+}
+
+/// Errors raised by lazy evaluation.
+@derive(Eq, Show)
+pub enum LazyEvalError {
+    Parse { err: nix_expr.parser.ParseError }
+    InfiniteRecursion { line: u64, col: u64 }
+    TypeError { expected: str, got: str, line: u64, col: u64 }
+    UndefinedVar { name: str, line: u64, col: u64 }
+    AttrMissing { name: str, line: u64, col: u64 }
+    AssertionFailed { line: u64, col: u64 }
+    IntOverflow { line: u64, col: u64 }
+    DivisionByZero { line: u64, col: u64 }
+    Thrown { message: str }
+    Aborted { message: str }
+    MissingArg { name: str }
+    UnexpectedArg { name: str }
+    IndexOutOfBounds { index: i64, len: u64 }
+    EmptyList
+    DepthExceeded
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn LazyEvalError.message(err: LazyEvalError) -> str {
+    match err {
+        .Parse { err: p } => p.message()
+        .InfiniteRecursion { line, col } => "infinite recursion encountered at ${line}:${col}"
+        .TypeError { expected, got, line, col } => "type error at ${line}:${col}: expected ${expected}, got ${got}"
+        .UndefinedVar { name, line, col } => "undefined variable '${name}' at ${line}:${col}"
+        .AttrMissing { name, line, col } => "attribute '${name}' missing at ${line}:${col}"
+        .AssertionFailed { line, col } => "assertion failed at ${line}:${col}"
+        .IntOverflow { line, col } => "integer overflow at ${line}:${col}"
+        .DivisionByZero { line, col } => "division by zero at ${line}:${col}"
+        .Thrown { message } => "error: ${message}"
+        .Aborted { message } => "evaluation aborted with the following error message: '${message}'"
+        .MissingArg { name } => "function called without required argument '${name}'"
+        .UnexpectedArg { name } => "function called with unexpected argument '${name}'"
+        .IndexOutOfBounds { index, len } => "list index ${index} out of bounds for length ${len}"
+        .EmptyList => "list is empty"
+        .DepthExceeded => "maximum evaluation depth exceeded"
+    }
+}
+
+/// Runtime value produced by forcing a `ThunkId` to weak head normal form (WHNF).
+@derive(Eq, Show)
+pub enum LazyVal {
+    Null
+    Bool { value: bool }
+    Int { value: i64 }
+    Float { raw: str }
+    Str { value: str, context: nix_expr.string_context.StringContext }
+    Path { value: str }
+    List { items: Vec<ThunkId> }
+    Attrs { entries: std.BTreeMap<str, ThunkId> }
+    Closure {
+        param: nix_expr.ast.FormalParam
+        body: nix_expr.ast.ExprId
+        env: EnvId
+    }
+    PrimOp {
+        name: str
+        arity: u64
+        args: Vec<ThunkId>
+    }
+}
+
+/// Returns Nix's `builtins.typeOf` string name for `v`.
+pub fn LazyVal.type_name(v: LazyVal) -> str {
+    match v {
+        .Null => "null"
+        .Bool { .. } => "bool"
+        .Int { .. } => "int"
+        .Float { .. } => "float"
+        .Str { .. } => "string"
+        .Path { .. } => "path"
+        .List { .. } => "list"
+        .Attrs { .. } => "set"
+        .Closure { .. } => "lambda"
+        .PrimOp { .. } => "lambda"
+    }
+}
+
+priv enum ThunkState {
+    Unevaluated { expr: nix_expr.ast.ExprId, env: EnvId }
+    BlackHole { span: nix_expr.lexer.Span }
+    Evaluated { val: LazyVal }
+}
+
+priv struct EnvFrame {
+    pub parent: Option<EnvId>
+    pub bindings: std.BTreeMap<str, ThunkId>
+    pub with_thunk: Option<ThunkId>
+}
+
+pub const MAX_EVAL_DEPTH: u64 = 256u64
+
+/// Lazy evaluation virtual machine holding the parsed `Ast`, thunk heap, and env arena.
+pub struct Vm {
+    pub ast: nix_expr.ast.Ast
+    priv thunks: Vec<ThunkState>
+    priv envs: Vec<EnvFrame>
+    pub depth: u64
+    pub force_count: u64
+}
+
+priv fn alloc_env(
+    mut vm: Vm,
+    parent: Option<EnvId>,
+    move bindings: std.BTreeMap<str, ThunkId>,
+    with_thunk: Option<ThunkId>,
+) -> EnvId {
+    let idx = vm.envs.len().to_u32()
+    vm.envs.push(EnvFrame {
+        parent: parent,
+        bindings: move bindings,
+        with_thunk: with_thunk,
+    })
+    EnvId { id: idx }
+}
+
+priv fn alloc_thunk(mut vm: Vm, expr: nix_expr.ast.ExprId, env: EnvId) -> ThunkId {
+    let idx = vm.thunks.len().to_u32()
+    vm.thunks.push(.Unevaluated { expr: expr, env: env })
+    ThunkId { id: idx }
+}
+
+priv fn alloc_val(mut vm: Vm, move val: LazyVal) -> ThunkId {
+    let idx = vm.thunks.len().to_u32()
+    vm.thunks.push(.Evaluated { val: move val })
+    ThunkId { id: idx }
+}
+
+priv fn patch_thunk_env(mut vm: Vm, tid: ThunkId, env: EnvId) {
+    let i = tid.id.to_u64()
+    if vm.thunks[i] is .Unevaluated { expr, env: _ } {
+        vm.thunks[i] = .Unevaluated { expr: expr, env: env }
+    }
+}
+
+priv fn enter_vm(mut vm: Vm) fails { LazyEvalError } {
+    if vm.depth >= MAX_EVAL_DEPTH {
+        fail .DepthExceeded
+    }
+    vm.depth += 1u64
+}
+
+priv fn leave_vm(mut vm: Vm) {
+    if vm.depth > 0u64 {
+        vm.depth -= 1u64
+    }
+}
+
+priv fn lookup_var(
+    mut vm: Vm,
+    env: EnvId,
+    name: str,
+    span: nix_expr.lexer.Span,
+) -> ThunkId fails { LazyEvalError } {
+    // First pass: lexical bindings (let, lambda params, rec attrs).
+    let cur: Option<EnvId> = .Some(env)
+    while cur is .Some(eid) {
+        let frame = vm.envs[eid.id.to_u64()]
+        if frame.bindings.get_cloned(name) is .Some(tid) {
+            return tid
+        }
+        cur = frame.parent
+    }
+    // Second pass: `with` scopes (innermost wins), lazily forcing container attrsets.
+    let wcur: Option<EnvId> = .Some(env)
+    while wcur is .Some(eid) {
+        let w_opt = vm.envs[eid.id.to_u64()].with_thunk
+        let parent = vm.envs[eid.id.to_u64()].parent
+        if w_opt is .Some(wtid) {
+            let wval = force_whnf(mut vm, wtid)?
+            match wval {
+                .Attrs { entries } => {
+                    if entries.get_cloned(name) is .Some(found) {
+                        return found
+                    }
+                }
+                other => {
+                    let wsp = nix_expr.lexer.Span { start: span.start, len: span.len, line: span.line, col: span.col }
+                    fail .TypeError { expected: "set", got: other.type_name(), line: wsp.line, col: wsp.col }
+                }
+            }
+        }
+        wcur = parent
+    }
+    fail .UndefinedVar { name: name.clone(), line: span.line, col: span.col }
+}
+
+priv fn checked_i64(
+    r: nix_util.checked_arithmetic.CheckedResult<i64>,
+    span: nix_expr.lexer.Span,
+) -> i64 fails { LazyEvalError } {
+    if r.divide_by_zero() {
+        fail .DivisionByZero { line: span.line, col: span.col }
+    }
+    match r.value_checked() {
+        .Some(v) => v
+        .None => { fail .IntOverflow { line: span.line, col: span.col } }
+    }
+}
+
+priv fn coerce_str_with_ctx(
+    v: LazyVal,
+    span: nix_expr.lexer.Span,
+) -> (str, nix_expr.string_context.StringContext) fails { LazyEvalError } {
+    match v {
+        .Str { value, context } => (value.clone(), context.clone())
+        .Path { value } => (value.clone(), nix_expr.string_context.empty())
+        other => { fail .TypeError { expected: "string", got: other.type_name(), line: span.line, col: span.col } }
+    }
+}
+
+priv fn eval_attr_name(
+    mut vm: Vm,
+    an: nix_expr.ast.AttrName,
+    env: EnvId,
+    span: nix_expr.lexer.Span,
+) -> str fails { LazyEvalError } {
+    match an {
+        .Static { name } => name.clone()
+        .Dynamic { expr } => {
+            let v = eval_expr(mut vm, expr, env)?
+            let (s, _) = coerce_str_with_ctx(v, span)?
+            s
+        }
+    }
+}
+
+priv fn dedent_indented(s: str) -> str {
+    let bytes = std.bytes.of_str(s)
+    let bv = bytes.view_of()
+    let n = bv.len()
+    let has_nl = for k in 0..n {
+        if bv[k] == '\n' {
+            break true
+        }
+    } else {
+        false
+    }
+    if !has_nl {
+        return s.clone()
+    }
+    let start: u64 = 0u64
+    let first_eol: u64 = 0u64
+    let only_ws = true
+    while first_eol < n && bv[first_eol] != '\n' {
+        if bv[first_eol] != ' ' && bv[first_eol] != '\t' {
+            only_ws = false
+        }
+        first_eol += 1u64
+    }
+    if only_ws && first_eol < n {
+        start = first_eol + 1u64
+    }
+    let min_indent: u64 = 100000u64
+    let i = start
+    while i < n {
+        let line_ws: u64 = 0u64
+        let j = i
+        while j < n && bv[j] == ' ' {
+            line_ws += 1u64
+            j += 1u64
+        }
+        if j < n && bv[j] != '\n' {
+            if line_ws < min_indent {
+                min_indent = line_ws
+            }
+        }
+        while j < n && bv[j] != '\n' {
+            j += 1u64
+        }
+        if j < n {
+            j += 1u64
+        }
+        i = j
+    }
+    if min_indent == 100000u64 {
+        min_indent = 0u64
+    }
+    let out = std.bytes.Bytes.with_capacity(n)
+    let p_idx = start
+    while p_idx < n {
+        let eol = p_idx
+        while eol < n && bv[eol] != '\n' {
+            eol += 1u64
+        }
+        let strip = min_indent
+        let line_pos = p_idx
+        while strip > 0u64 && line_pos < eol && bv[line_pos] == ' ' {
+            strip -= 1u64
+            line_pos += 1u64
+        }
+        if eol > line_pos {
+            out.push_bytes(bv[line_pos..eol])
+        }
+        if eol < n && bv[eol] == '\n' {
+            out.push_byte('\n')
+            p_idx = eol + 1u64
+        } else {
+            p_idx = eol
+        }
+    }
+    out.into_str_lossy()
+}
+
+priv fn eval_bindings_map(
+    mut vm: Vm,
+    bindings: [nix_expr.ast.AttrBinding],
+    env: EnvId,
+) -> std.BTreeMap<str, ThunkId> fails { LazyEvalError } {
+    let entries = std.BTreeMap.new<str, ThunkId>()
+    for i in 0..bindings.len() {
+        let b = bindings[i]
+        let key = eval_attr_name(mut vm, b.path[0].clone(), env, b.span)?
+        let val_thunk = alloc_thunk(mut vm, b.value, env)
+        if b.path.len() == 1u64 {
+            let _ = entries.insert(key, val_thunk)
+        } else {
+            // Build nested attribute set chain from back to front for `a.b.c = expr;`.
+            let cur_thunk = val_thunk
+            let j = b.path.len() - 1u64
+            while j >= 1u64 {
+                let seg = eval_attr_name(mut vm, b.path[j].clone(), env, b.span)?
+                let inner = std.BTreeMap.new<str, ThunkId>()
+                if j == 1u64 {
+                    if entries.get_cloned(key) is .Some(existing_tid) {
+                        if vm.thunks[existing_tid.id.to_u64()] is .Evaluated { val: .Attrs { entries: old_map } } {
+                            inner = old_map.clone()
+                        }
+                    }
+                }
+                let _ = inner.insert(seg, cur_thunk)
+                cur_thunk = alloc_val(mut vm, .Attrs { entries: inner })
+                j -= 1u64
+            }
+            let _ = entries.insert(key, cur_thunk)
+        }
+    }
+    entries
+}
+
+priv fn apply_primop(
+    mut vm: Vm,
+    name: str,
+    args: [ThunkId],
+    span: nix_expr.lexer.Span,
+) -> LazyVal fails { LazyEvalError } {
+    if name == "throw" {
+        let v = force_whnf(mut vm, args[0])?
+        let (msg, _) = coerce_str_with_ctx(v, span)?
+        fail .Thrown { message: msg }
+    }
+    if name == "abort" {
+        let v = force_whnf(mut vm, args[0])?
+        let (msg, _) = coerce_str_with_ctx(v, span)?
+        fail .Aborted { message: msg }
+    }
+    if name == "seq" {
+        let _ = force_whnf(mut vm, args[0])?
+        return force_whnf(mut vm, args[1])?
+    }
+    if name == "deepSeq" {
+        let _ = force_deep_thunk(mut vm, args[0])?
+        return force_whnf(mut vm, args[1])?
+    }
+    if name == "tryEval" {
+        let res_map = std.BTreeMap.new<str, ThunkId>()
+        let ok = true
+        let forced_val: LazyVal = .Bool { value: false }
+        let caught_abort: Option<str> = .None
+        let attempt: LazyVal = try {
+            force_whnf(mut vm, args[0])?
+        } catch {
+            LazyEvalError.Aborted { message } => {
+                caught_abort = .Some(message)
+                .Bool { value: false }
+            }
+            LazyEvalError.Parse { .. } => { ok = false; .Bool { value: false } }
+            LazyEvalError.InfiniteRecursion { .. } => { ok = false; .Bool { value: false } }
+            LazyEvalError.TypeError { .. } => { ok = false; .Bool { value: false } }
+            LazyEvalError.UndefinedVar { .. } => { ok = false; .Bool { value: false } }
+            LazyEvalError.AttrMissing { .. } => { ok = false; .Bool { value: false } }
+            LazyEvalError.AssertionFailed { .. } => { ok = false; .Bool { value: false } }
+            LazyEvalError.IntOverflow { .. } => { ok = false; .Bool { value: false } }
+            LazyEvalError.DivisionByZero { .. } => { ok = false; .Bool { value: false } }
+            LazyEvalError.Thrown { .. } => { ok = false; .Bool { value: false } }
+            LazyEvalError.MissingArg { .. } => { ok = false; .Bool { value: false } }
+            LazyEvalError.UnexpectedArg { .. } => { ok = false; .Bool { value: false } }
+            LazyEvalError.IndexOutOfBounds { .. } => { ok = false; .Bool { value: false } }
+            LazyEvalError.EmptyList => { ok = false; .Bool { value: false } }
+            LazyEvalError.DepthExceeded => { ok = false; .Bool { value: false } }
+        }
+        if caught_abort is .Some(m) {
+            fail .Aborted { message: m }
+        }
+        forced_val = attempt
+        let _ = res_map.insert("success", alloc_val(mut vm, .Bool { value: ok }))
+        let _ = res_map.insert("value", alloc_val(mut vm, forced_val))
+        return .Attrs { entries: res_map }
+    }
+    if name == "typeOf" {
+        let v = force_whnf(mut vm, args[0])?
+        return .Str { value: v.type_name(), context: nix_expr.string_context.empty() }
+    }
+    if name == "isNull" {
+        let v = force_whnf(mut vm, args[0])?
+        return .Bool { value: v == .Null }
+    }
+    if name == "isInt" {
+        let v = force_whnf(mut vm, args[0])?
+        return .Bool { value: v is .Int { .. } }
+    }
+    if name == "isBool" {
+        let v = force_whnf(mut vm, args[0])?
+        return .Bool { value: v is .Bool { .. } }
+    }
+    if name == "isString" {
+        let v = force_whnf(mut vm, args[0])?
+        return .Bool { value: v is .Str { .. } }
+    }
+    if name == "isList" {
+        let v = force_whnf(mut vm, args[0])?
+        return .Bool { value: v is .List { .. } }
+    }
+    if name == "isAttrs" {
+        let v = force_whnf(mut vm, args[0])?
+        return .Bool { value: v is .Attrs { .. } }
+    }
+    if name == "isFunction" {
+        let v = force_whnf(mut vm, args[0])?
+        return .Bool { value: (v is .Closure { .. }) || (v is .PrimOp { .. }) }
+    }
+    if name == "length" {
+        match force_whnf(mut vm, args[0])? {
+            .List { items } => { return .Int { value: items.len().to_i64() } }
+            other => { fail .TypeError { expected: "list", got: other.type_name(), line: span.line, col: span.col } }
+        }
+    }
+    if name == "head" {
+        match force_whnf(mut vm, args[0])? {
+            .List { items } => {
+                if items.is_empty() {
+                    fail .EmptyList
+                }
+                return force_whnf(mut vm, items[0])?
+            }
+            other => { fail .TypeError { expected: "list", got: other.type_name(), line: span.line, col: span.col } }
+        }
+    }
+    if name == "tail" {
+        match force_whnf(mut vm, args[0])? {
+            .List { items } => {
+                if items.is_empty() {
+                    fail .EmptyList
+                }
+                let out = Vec.with_capacity<ThunkId>(items.len() - 1u64)
+                for i in 1..items.len() {
+                    out.push(items[i])
+                }
+                return .List { items: out }
+            }
+            other => { fail .TypeError { expected: "list", got: other.type_name(), line: span.line, col: span.col } }
+        }
+    }
+    if name == "elemAt" {
+        let lv = force_whnf(mut vm, args[0])?
+        let iv = force_whnf(mut vm, args[1])?
+        let .List { items } = lv else {
+            fail .TypeError { expected: "list", got: lv.type_name(), line: span.line, col: span.col }
+        }
+        let .Int { value: idx } = iv else {
+            fail .TypeError { expected: "int", got: iv.type_name(), line: span.line, col: span.col }
+        }
+        if idx < 0i64 || idx.to_u64() >= items.len() {
+            fail .IndexOutOfBounds { index: idx, len: items.len() }
+        }
+        return force_whnf(mut vm, items[idx.to_u64()])?
+    }
+    if name == "attrNames" {
+        match force_whnf(mut vm, args[0])? {
+            .Attrs { entries } => {
+                let pairs = entries.entries_cloned()
+                let out = Vec.with_capacity<ThunkId>(pairs.len())
+                for i in 0..pairs.len() {
+                    out.push(alloc_val(mut vm, .Str { value: pairs[i].0.clone(), context: nix_expr.string_context.empty() }))
+                }
+                return .List { items: out }
+            }
+            other => { fail .TypeError { expected: "set", got: other.type_name(), line: span.line, col: span.col } }
+        }
+    }
+    if name == "attrValues" {
+        match force_whnf(mut vm, args[0])? {
+            .Attrs { entries } => {
+                let pairs = entries.entries_cloned()
+                let out = Vec.with_capacity<ThunkId>(pairs.len())
+                for i in 0..pairs.len() {
+                    out.push(pairs[i].1)
+                }
+                return .List { items: out }
+            }
+            other => { fail .TypeError { expected: "set", got: other.type_name(), line: span.line, col: span.col } }
+        }
+    }
+    if name == "hasAttr" {
+        let kv = force_whnf(mut vm, args[0])?
+        let sv = force_whnf(mut vm, args[1])?
+        let (k, _) = coerce_str_with_ctx(kv, span)?
+        match sv {
+            .Attrs { entries } => { return .Bool { value: entries.contains(k) } }
+            other => { fail .TypeError { expected: "set", got: other.type_name(), line: span.line, col: span.col } }
+        }
+    }
+    if name == "getAttr" {
+        let kv = force_whnf(mut vm, args[0])?
+        let sv = force_whnf(mut vm, args[1])?
+        let (k, _) = coerce_str_with_ctx(kv, span)?
+        match sv {
+            .Attrs { entries } => {
+                let .Some(tid) = entries.get_cloned(k) else {
+                    fail .AttrMissing { name: k, line: span.line, col: span.col }
+                }
+                return force_whnf(mut vm, tid)?
+            }
+            other => { fail .TypeError { expected: "set", got: other.type_name(), line: span.line, col: span.col } }
+        }
+    }
+    if name == "hasContext" {
+        match force_whnf(mut vm, args[0])? {
+            .Str { value: _, context } => { return .Bool { value: !context.is_empty() } }
+            other => { fail .TypeError { expected: "string", got: other.type_name(), line: span.line, col: span.col } }
+        }
+    }
+    if name == "unsafeDiscardStringContext" {
+        match force_whnf(mut vm, args[0])? {
+            .Str { value, context: _ } => {
+                return .Str { value: value.clone(), context: nix_expr.string_context.empty() }
+            }
+            other => { fail .TypeError { expected: "string", got: other.type_name(), line: span.line, col: span.col } }
+        }
+    }
+    if name == "stringLength" {
+        let v = force_whnf(mut vm, args[0])?
+        let (s, _) = coerce_str_with_ctx(v, span)?
+        return .Int { value: s.len().to_i64() }
+    }
+    if name == "substring" {
+        let sv_start = force_whnf(mut vm, args[0])?
+        let sv_len = force_whnf(mut vm, args[1])?
+        let sv_str = force_whnf(mut vm, args[2])?
+        let .Int { value: start_i } = sv_start else {
+            fail .TypeError { expected: "int", got: sv_start.type_name(), line: span.line, col: span.col }
+        }
+        let .Int { value: len_i } = sv_len else {
+            fail .TypeError { expected: "int", got: sv_len.type_name(), line: span.line, col: span.col }
+        }
+        let (s, ctx) = coerce_str_with_ctx(sv_str, span)?
+        let n = s.len()
+        let start = if start_i < 0i64 { 0u64 } else { start_i.to_u64() }
+        if start >= n || len_i == 0i64 {
+            return .Str { value: "", context: ctx }
+        }
+        let avail = n - start
+        let take = if len_i < 0i64 || len_i.to_u64() > avail { avail } else { len_i.to_u64() }
+        return .Str { value: s[start..start + take].clone(), context: ctx }
+    }
+    if name == "map" {
+        let fval = force_whnf(mut vm, args[0])?
+        let lv = force_whnf(mut vm, args[1])?
+        let .List { items } = lv else {
+            fail .TypeError { expected: "list", got: lv.type_name(), line: span.line, col: span.col }
+        }
+        let out = Vec.with_capacity<ThunkId>(items.len())
+        for i in 0..items.len() {
+            let applied = apply_val(mut vm, fval, items[i], span)?
+            out.push(alloc_val(mut vm, applied))
+        }
+        return .List { items: out }
+    }
+    fail .UndefinedVar { name: name.clone(), line: span.line, col: span.col }
+}
+
+priv fn apply_val(
+    mut vm: Vm,
+    func: LazyVal,
+    arg_thunk: ThunkId,
+    span: nix_expr.lexer.Span,
+) -> LazyVal fails { LazyEvalError } {
+    enter_vm(mut vm)?
+    let out = match func {
+        .Closure { param, body, env } => {
+            let bindings = std.BTreeMap.new<str, ThunkId>()
+            match param {
+                .Ident { name } => {
+                    let _ = bindings.insert(name.clone(), arg_thunk)
+                }
+                .AttrSet { formals, ellipsis, at_name } => {
+                    let av = force_whnf(mut vm, arg_thunk)?
+                    let .Attrs { entries } = av else {
+                        leave_vm(mut vm)
+                        fail .TypeError { expected: "set", got: av.type_name(), line: span.line, col: span.col }
+                    }
+                    if at_name is .Some(an) {
+                        let _ = bindings.insert(an.clone(), arg_thunk)
+                    }
+                    let formal_names = std.BTreeMap.new<str, bool>()
+                    for i in 0..formals.len() {
+                        let (fname, _) = formals[i]
+                        let _ = formal_names.insert(fname.clone(), true)
+                    }
+                    if !ellipsis {
+                        let passed = entries.entries_cloned()
+                        for j in 0..passed.len() {
+                            if !formal_names.contains(passed[j].0) {
+                                leave_vm(mut vm)
+                                fail .UnexpectedArg { name: passed[j].0.clone() }
+                            }
+                        }
+                    }
+                    let call_env = alloc_env(mut vm, .Some(env), move bindings, .None)
+                    for i in 0..formals.len() {
+                        let (fname, def_opt) = formals[i]
+                        let tid = match entries.get_cloned(fname) {
+                            .Some(existing) => existing
+                            .None => match def_opt {
+                                .Some(def_expr) => alloc_thunk(mut vm, def_expr, call_env)
+                                .None => {
+                                    leave_vm(mut vm)
+                                    fail .MissingArg { name: fname.clone() }
+                                }
+                            }
+                        }
+                        let _ = vm.envs[call_env.id.to_u64()].bindings.insert(fname.clone(), tid)
+                    }
+                    let res = eval_expr(mut vm, body, call_env)?
+                    leave_vm(mut vm)
+                    return res
+                }
+            }
+            let call_env = alloc_env(mut vm, .Some(env), move bindings, .None)
+            eval_expr(mut vm, body, call_env)?
+        }
+        .PrimOp { name, arity, args } => {
+            let next_args = args.clone()
+            next_args.push(arg_thunk)
+            if next_args.len() < arity {
+                .PrimOp { name: name.clone(), arity: arity, args: next_args }
+            } else {
+                apply_primop(mut vm, name, next_args.view_of(), span)?
+            }
+        }
+        other => {
+            leave_vm(mut vm)
+            fail .TypeError { expected: "function", got: other.type_name(), line: span.line, col: span.col }
+        }
+    }
+    leave_vm(mut vm)
+    out
+}
+
+/// Forces `tid` to weak head normal form (WHNF) with memoization and blackhole checks.
+pub fn force_whnf(mut vm: Vm, tid: ThunkId) -> LazyVal fails { LazyEvalError } {
+    let idx = tid.id.to_u64()
+    match vm.thunks[idx].clone() {
+        .Evaluated { val } => val
+        .BlackHole { span } => {
+            fail .InfiniteRecursion { line: span.line, col: span.col }
+        }
+        .Unevaluated { expr, env } => {
+            let span = vm.ast.span_of(expr)
+            vm.thunks[idx] = .BlackHole { span: span }
+            vm.force_count += 1u64
+            let val = eval_expr(mut vm, expr, env)?
+            vm.thunks[idx] = .Evaluated { val: val.clone() }
+            val
+        }
+    }
+}
+
+priv fn eval_expr(
+    mut vm: Vm,
+    expr_id: nix_expr.ast.ExprId,
+    env: EnvId,
+) -> LazyVal fails { LazyEvalError } {
+    enter_vm(mut vm)?
+    let span = vm.ast.span_of(expr_id)
+    let out = match vm.ast.get(expr_id) {
+        .Null => .Null
+        .Bool { value } => .Bool { value: value }
+        .Int { value } => .Int { value: value }
+        .Float { raw } => .Float { raw: raw }
+        .Path { value } => .Path { value: value }
+        .SPath { value } => .Str { value: value, context: nix_expr.string_context.empty() }
+        .Str { parts, indented } => {
+            let buf = std.bytes.Bytes.new()
+            let ctx = nix_expr.string_context.empty()
+            for i in 0..parts.len() {
+                match parts[i] {
+                    .Lit { value } => buf.push_str(value)
+                    .Interp { expr } => {
+                        let v = eval_expr(mut vm, expr, env)?
+                        let (s, sctx) = coerce_str_with_ctx(v, span)?
+                        buf.push_str(s)
+                        ctx.merge(sctx)
+                    }
+                }
+            }
+            let rendered = buf.into_str_lossy()
+            let final_s = if indented { dedent_indented(rendered) } else { rendered }
+            .Str { value: final_s, context: ctx }
+        }
+        .Var { name } => {
+            let tid = lookup_var(mut vm, env, name, span)?
+            force_whnf(mut vm, tid)?
+        }
+        .List { items } => {
+            let thunks = Vec.with_capacity<ThunkId>(items.len())
+            for i in 0..items.len() {
+                thunks.push(alloc_thunk(mut vm, items[i], env))
+            }
+            .List { items: thunks }
+        }
+        .Attrs { recursive, bindings } => {
+            if !recursive {
+                let map = eval_bindings_map(mut vm, bindings.view_of(), env)?
+                .Attrs { entries: map }
+            } else {
+                let placeholder = std.BTreeMap.new<str, ThunkId>()
+                let rec_env = alloc_env(mut vm, .Some(env), move placeholder, .None)
+                let map = eval_bindings_map(mut vm, bindings.view_of(), rec_env)?
+                let pairs = map.entries_cloned()
+                for i in 0..pairs.len() {
+                    let _ = vm.envs[rec_env.id.to_u64()].bindings.insert(pairs[i].0.clone(), pairs[i].1)
+                }
+                .Attrs { entries: map }
+            }
+        }
+        .Let { bindings, body } => {
+            let placeholder = std.BTreeMap.new<str, ThunkId>()
+            let let_env = alloc_env(mut vm, .Some(env), move placeholder, .None)
+            let map = eval_bindings_map(mut vm, bindings.view_of(), let_env)?
+            let pairs = map.entries_cloned()
+            for i in 0..pairs.len() {
+                let _ = vm.envs[let_env.id.to_u64()].bindings.insert(pairs[i].0.clone(), pairs[i].1)
+            }
+            eval_expr(mut vm, body, let_env)?
+        }
+        .With { env_expr, body } => {
+            let w_thunk = alloc_thunk(mut vm, env_expr, env)
+            let empty_map = std.BTreeMap.new<str, ThunkId>()
+            let w_env = alloc_env(mut vm, .Some(env), move empty_map, .Some(w_thunk))
+            eval_expr(mut vm, body, w_env)?
+        }
+        .Assert { cond, body } => {
+            let cv = eval_expr(mut vm, cond, env)?
+            match cv {
+                .Bool { value: true } => eval_expr(mut vm, body, env)?
+                .Bool { value: false } => {
+                    leave_vm(mut vm)
+                    fail .AssertionFailed { line: span.line, col: span.col }
+                }
+                other => {
+                    leave_vm(mut vm)
+                    fail .TypeError { expected: "bool", got: other.type_name(), line: span.line, col: span.col }
+                }
+            }
+        }
+        .If { cond, then_branch, else_branch } => {
+            let cv = eval_expr(mut vm, cond, env)?
+            match cv {
+                .Bool { value: true } => eval_expr(mut vm, then_branch, env)?
+                .Bool { value: false } => eval_expr(mut vm, else_branch, env)?
+                other => {
+                    leave_vm(mut vm)
+                    fail .TypeError { expected: "bool", got: other.type_name(), line: span.line, col: span.col }
+                }
+            }
+        }
+        .Lambda { param, body } => .Closure { param: param, body: body, env: env }
+        .App { func, arg } => {
+            let fv = eval_expr(mut vm, func, env)?
+            let arg_thunk = alloc_thunk(mut vm, arg, env)
+            apply_val(mut vm, fv, arg_thunk, span)?
+        }
+        .Select { target, path, default } => {
+            let cur = eval_expr(mut vm, target, env)?
+            let found = for i in 0..path.len() {
+                let seg = eval_attr_name(mut vm, path[i].clone(), env, span)?
+                match cur {
+                    .Attrs { entries } => {
+                        if entries.get_cloned(seg) is .Some(tid) {
+                            cur = force_whnf(mut vm, tid)?
+                        } else {
+                            break false
+                        }
+                    }
+                    other => {
+                        if default.is_some() {
+                            break false
+                        }
+                        leave_vm(mut vm)
+                        fail .TypeError { expected: "set", got: other.type_name(), line: span.line, col: span.col }
+                    }
+                }
+            } else {
+                true
+            }
+            if found {
+                cur
+            } else {
+                match default {
+                    .Some(def_expr) => eval_expr(mut vm, def_expr, env)?
+                    .None => {
+                        let miss = eval_attr_name(mut vm, path[0].clone(), env, span)?
+                        leave_vm(mut vm)
+                        fail .AttrMissing { name: miss, line: span.line, col: span.col }
+                    }
+                }
+            }
+        }
+        .HasAttr { target, path } => {
+            let cur = eval_expr(mut vm, target, env)?
+            let ok = for i in 0..path.len() {
+                let seg = eval_attr_name(mut vm, path[i].clone(), env, span)?
+                match cur {
+                    .Attrs { entries } => {
+                        if entries.get_cloned(seg) is .Some(tid) {
+                            if i + 1u64 < path.len() {
+                                cur = force_whnf(mut vm, tid)?
+                            }
+                        } else {
+                            break false
+                        }
+                    }
+                    _ => {
+                        break false
+                    }
+                }
+            } else {
+                true
+            }
+            .Bool { value: ok }
+        }
+        .Unary { op, operand } => {
+            let v = eval_expr(mut vm, operand, env)?
+            match op {
+                .Neg => match v {
+                    .Int { value } => .Int { value: checked_i64(nix_util.checked_arithmetic.sub_i64(0i64, value), span)? }
+                    other => {
+                        leave_vm(mut vm)
+                        fail .TypeError { expected: "int", got: other.type_name(), line: span.line, col: span.col }
+                    }
+                }
+                .Not => match v {
+                    .Bool { value } => .Bool { value: !value }
+                    other => {
+                        leave_vm(mut vm)
+                        fail .TypeError { expected: "bool", got: other.type_name(), line: span.line, col: span.col }
+                    }
+                }
+            }
+        }
+        .Binary { op, left, right } => {
+            if op == .And {
+                let lv = eval_expr(mut vm, left, env)?
+                match lv {
+                    .Bool { value: false } => .Bool { value: false }
+                    .Bool { value: true } => {
+                        let rv = eval_expr(mut vm, right, env)?
+                        match rv {
+                            .Bool { value } => .Bool { value: value }
+                            other => {
+                                leave_vm(mut vm)
+                                fail .TypeError { expected: "bool", got: other.type_name(), line: span.line, col: span.col }
+                            }
+                        }
+                    }
+                    other => {
+                        leave_vm(mut vm)
+                        fail .TypeError { expected: "bool", got: other.type_name(), line: span.line, col: span.col }
+                    }
+                }
+            } else if op == .Or {
+                let lv = eval_expr(mut vm, left, env)?
+                match lv {
+                    .Bool { value: true } => .Bool { value: true }
+                    .Bool { value: false } => {
+                        let rv = eval_expr(mut vm, right, env)?
+                        match rv {
+                            .Bool { value } => .Bool { value: value }
+                            other => {
+                                leave_vm(mut vm)
+                                fail .TypeError { expected: "bool", got: other.type_name(), line: span.line, col: span.col }
+                            }
+                        }
+                    }
+                    other => {
+                        leave_vm(mut vm)
+                        fail .TypeError { expected: "bool", got: other.type_name(), line: span.line, col: span.col }
+                    }
+                }
+            } else if op == .Impl {
+                let lv = eval_expr(mut vm, left, env)?
+                match lv {
+                    .Bool { value: false } => .Bool { value: true }
+                    .Bool { value: true } => {
+                        let rv = eval_expr(mut vm, right, env)?
+                        match rv {
+                            .Bool { value } => .Bool { value: value }
+                            other => {
+                                leave_vm(mut vm)
+                                fail .TypeError { expected: "bool", got: other.type_name(), line: span.line, col: span.col }
+                            }
+                        }
+                    }
+                    other => {
+                        leave_vm(mut vm)
+                        fail .TypeError { expected: "bool", got: other.type_name(), line: span.line, col: span.col }
+                    }
+                }
+            } else {
+                let lv = eval_expr(mut vm, left, env)?
+                let rv = eval_expr(mut vm, right, env)?
+                match op {
+                    .Add => match (lv, rv) {
+                        (.Int { value: a }, .Int { value: b }) => .Int { value: checked_i64(nix_util.checked_arithmetic.add_i64(a, b), span)? }
+                        (.Str { value: a, context: ca }, .Str { value: b, context: cb }) => {
+                            let merged = ca.clone()
+                            merged.merge(cb)
+                            .Str { value: "${a}${b}", context: merged }
+                        }
+                        (l, r) => {
+                            leave_vm(mut vm)
+                            fail .TypeError { expected: "int or string", got: "${l.type_name()} and ${r.type_name()}", line: span.line, col: span.col }
+                        }
+                    }
+                    .Sub => match (lv, rv) {
+                        (.Int { value: a }, .Int { value: b }) => .Int { value: checked_i64(nix_util.checked_arithmetic.sub_i64(a, b), span)? }
+                        (l, r) => {
+                            leave_vm(mut vm)
+                            fail .TypeError { expected: "int", got: "${l.type_name()} and ${r.type_name()}", line: span.line, col: span.col }
+                        }
+                    }
+                    .Mul => match (lv, rv) {
+                        (.Int { value: a }, .Int { value: b }) => .Int { value: checked_i64(nix_util.checked_arithmetic.mul_i64(a, b), span)? }
+                        (l, r) => {
+                            leave_vm(mut vm)
+                            fail .TypeError { expected: "int", got: "${l.type_name()} and ${r.type_name()}", line: span.line, col: span.col }
+                        }
+                    }
+                    .Div => match (lv, rv) {
+                        (.Int { value: a }, .Int { value: b }) => .Int { value: checked_i64(nix_util.checked_arithmetic.div_i64(a, b), span)? }
+                        (l, r) => {
+                            leave_vm(mut vm)
+                            fail .TypeError { expected: "int", got: "${l.type_name()} and ${r.type_name()}", line: span.line, col: span.col }
+                        }
+                    }
+                    .Eq => .Bool { value: lazy_eq(mut vm, lv, rv)? }
+                    .Neq => .Bool { value: !lazy_eq(mut vm, lv, rv)? }
+                    .Lt => match (lv, rv) {
+                        (.Int { value: a }, .Int { value: b }) => .Bool { value: a < b }
+                        (.Str { value: a, .. }, .Str { value: b, .. }) => .Bool { value: a < b }
+                        (l, r) => {
+                            leave_vm(mut vm)
+                            fail .TypeError { expected: "int or string", got: "${l.type_name()} and ${r.type_name()}", line: span.line, col: span.col }
+                        }
+                    }
+                    .Leq => match (lv, rv) {
+                        (.Int { value: a }, .Int { value: b }) => .Bool { value: a <= b }
+                        (.Str { value: a, .. }, .Str { value: b, .. }) => .Bool { value: a <= b }
+                        (l, r) => {
+                            leave_vm(mut vm)
+                            fail .TypeError { expected: "int or string", got: "${l.type_name()} and ${r.type_name()}", line: span.line, col: span.col }
+                        }
+                    }
+                    .Gt => match (lv, rv) {
+                        (.Int { value: a }, .Int { value: b }) => .Bool { value: a > b }
+                        (.Str { value: a, .. }, .Str { value: b, .. }) => .Bool { value: a > b }
+                        (l, r) => {
+                            leave_vm(mut vm)
+                            fail .TypeError { expected: "int or string", got: "${l.type_name()} and ${r.type_name()}", line: span.line, col: span.col }
+                        }
+                    }
+                    .Geq => match (lv, rv) {
+                        (.Int { value: a }, .Int { value: b }) => .Bool { value: a >= b }
+                        (.Str { value: a, .. }, .Str { value: b, .. }) => .Bool { value: a >= b }
+                        (l, r) => {
+                            leave_vm(mut vm)
+                            fail .TypeError { expected: "int or string", got: "${l.type_name()} and ${r.type_name()}", line: span.line, col: span.col }
+                        }
+                    }
+                    .Concat => match (lv, rv) {
+                        (.List { items: a }, .List { items: b }) => {
+                            let merged = a.clone()
+                            for i in 0..b.len() {
+                                merged.push(b[i])
+                            }
+                            .List { items: merged }
+                        }
+                        (l, r) => {
+                            leave_vm(mut vm)
+                            fail .TypeError { expected: "list", got: "${l.type_name()} and ${r.type_name()}", line: span.line, col: span.col }
+                        }
+                    }
+                    .Update => match (lv, rv) {
+                        (.Attrs { entries: a }, .Attrs { entries: b }) => {
+                            let merged = a.clone()
+                            let rpairs = b.entries_cloned()
+                            for i in 0..rpairs.len() {
+                                let _ = merged.insert(rpairs[i].0.clone(), rpairs[i].1)
+                            }
+                            .Attrs { entries: merged }
+                        }
+                        (l, r) => {
+                            leave_vm(mut vm)
+                            fail .TypeError { expected: "set", got: "${l.type_name()} and ${r.type_name()}", line: span.line, col: span.col }
+                        }
+                    }
+                    _ => .Null
+                }
+            }
+        }
+    }
+    leave_vm(mut vm)
+    out
+}
+
+priv fn lazy_eq(mut vm: Vm, a: LazyVal, b: LazyVal) -> bool fails { LazyEvalError } {
+    match (a, b) {
+        (.Null, .Null) => true
+        (.Bool { value: x }, .Bool { value: y }) => x == y
+        (.Int { value: x }, .Int { value: y }) => x == y
+        (.Float { raw: x }, .Float { raw: y }) => x == y
+        (.Str { value: x, .. }, .Str { value: y, .. }) => x == y
+        (.Path { value: x }, .Path { value: y }) => x == y
+        (.List { items: xs }, .List { items: ys }) => {
+            if xs.len() != ys.len() {
+                return false
+            }
+            for i in 0..xs.len() {
+                let lx = force_whnf(mut vm, xs[i])?
+                let ly = force_whnf(mut vm, ys[i])?
+                if !lazy_eq(mut vm, lx, ly)? {
+                    return false
+                }
+            }
+            true
+        }
+        (.Attrs { entries: xa }, .Attrs { entries: ya }) => {
+            if xa.len() != ya.len() {
+                return false
+            }
+            let xps = xa.entries_cloned()
+            for i in 0..xps.len() {
+                let .Some(ytid) = ya.get_cloned(xps[i].0) else {
+                    return false
+                }
+                let lx = force_whnf(mut vm, xps[i].1)?
+                let ly = force_whnf(mut vm, ytid)?
+                if !lazy_eq(mut vm, lx, ly)? {
+                    return false
+                }
+            }
+            true
+        }
+        _ => false
+    }
+}
+
+priv fn force_deep_thunk(mut vm: Vm, tid: ThunkId) -> nix_expr.value.Value fails { LazyEvalError } {
+    let v = force_whnf(mut vm, tid)?
+    force_deep_val(mut vm, move v)?
+}
+
+priv fn force_deep_val(mut vm: Vm, move v: LazyVal) -> nix_expr.value.Value fails { LazyEvalError } {
+    match v {
+        .Null => .Null
+        .Bool { value } => .Bool { value: value }
+        .Int { value } => .Int { value: value }
+        .Float { raw } => .Float { raw: raw }
+        .Str { value, .. } => .Str { value: value }
+        .Path { value } => .Path { value: value }
+        .List { items } => {
+            let out = Vec.with_capacity<nix_expr.value.Value>(items.len())
+            for i in 0..items.len() {
+                out.push(force_deep_thunk(mut vm, items[i])?)
+            }
+            .List { items: out }
+        }
+        .Attrs { entries } => {
+            let pairs = entries.entries_cloned()
+            let out = Vec.with_capacity<(str, nix_expr.value.Value)>(pairs.len())
+            for i in 0..pairs.len() {
+                out.push((pairs[i].0.clone(), force_deep_thunk(mut vm, pairs[i].1)?))
+            }
+            .Attrs { entries: out }
+        }
+        .Closure { .. } => .Lambda {
+            param: .Ident { name: "_" },
+            body_src: "",
+            captured_env: Vec.new<(str, nix_expr.value.Value)>(),
+            captured_with: Vec.new<(str, nix_expr.value.Value)>(),
+            self_name: .None,
+        }
+        .PrimOp { name, arity, args: _ } => .PrimOp {
+            name: name.clone(),
+            arity: arity,
+            args: Vec.new<nix_expr.value.Value>(),
+        }
+    }
+}
+
+priv fn register_primop(mut vm: Vm, mut map: std.BTreeMap<str, ThunkId>, name: str, arity: u64) {
+    let tid = alloc_val(mut vm, .PrimOp { name: name.clone(), arity: arity, args: Vec.new<ThunkId>() })
+    let _ = map.insert(name.clone(), tid)
+}
+
+/// Creates a fresh `Vm` initialized with `builtins` and top-level aliases.
+pub fn new_vm(move ast: nix_expr.ast.Ast) -> (Vm, EnvId) {
+    let vm = Vm {
+        ast: move ast,
+        thunks: Vec.new<ThunkState>(),
+        envs: Vec.new<EnvFrame>(),
+        depth: 0u64,
+        force_count: 0u64,
+    }
+    let builtins = std.BTreeMap.new<str, ThunkId>()
+    register_primop(mut vm, mut builtins, "throw", 1u64)
+    register_primop(mut vm, mut builtins, "abort", 1u64)
+    register_primop(mut vm, mut builtins, "seq", 2u64)
+    register_primop(mut vm, mut builtins, "deepSeq", 2u64)
+    register_primop(mut vm, mut builtins, "tryEval", 1u64)
+    register_primop(mut vm, mut builtins, "typeOf", 1u64)
+    register_primop(mut vm, mut builtins, "isNull", 1u64)
+    register_primop(mut vm, mut builtins, "isInt", 1u64)
+    register_primop(mut vm, mut builtins, "isBool", 1u64)
+    register_primop(mut vm, mut builtins, "isString", 1u64)
+    register_primop(mut vm, mut builtins, "isList", 1u64)
+    register_primop(mut vm, mut builtins, "isAttrs", 1u64)
+    register_primop(mut vm, mut builtins, "isFunction", 1u64)
+    register_primop(mut vm, mut builtins, "length", 1u64)
+    register_primop(mut vm, mut builtins, "head", 1u64)
+    register_primop(mut vm, mut builtins, "tail", 1u64)
+    register_primop(mut vm, mut builtins, "elemAt", 2u64)
+    register_primop(mut vm, mut builtins, "attrNames", 1u64)
+    register_primop(mut vm, mut builtins, "attrValues", 1u64)
+    register_primop(mut vm, mut builtins, "hasAttr", 2u64)
+    register_primop(mut vm, mut builtins, "getAttr", 2u64)
+    register_primop(mut vm, mut builtins, "hasContext", 1u64)
+    register_primop(mut vm, mut builtins, "unsafeDiscardStringContext", 1u64)
+    register_primop(mut vm, mut builtins, "stringLength", 1u64)
+    register_primop(mut vm, mut builtins, "substring", 3u64)
+    register_primop(mut vm, mut builtins, "map", 2u64)
+
+    let root_map = std.BTreeMap.new<str, ThunkId>()
+    let b_tid = alloc_val(mut vm, .Attrs { entries: builtins })
+    let _ = root_map.insert("builtins", b_tid)
+    register_primop(mut vm, mut root_map, "throw", 1u64)
+    register_primop(mut vm, mut root_map, "abort", 1u64)
+    register_primop(mut vm, mut root_map, "map", 2u64)
+    let root_env = alloc_env(mut vm, .None, move root_map, .None)
+    (vm, root_env)
+}
+
+/// Parses and lazily evaluates `src`, returning the deeply forced `Value`.
+pub fn eval_str_lazy(src: str) -> nix_expr.value.Value fails { LazyEvalError } {
+    let ast = nix_expr.parser.parse_str(src) catch {
+        err => { fail .Parse { err: err } }
+    }
+    let root = ast.root
+    let (vm, root_env) = new_vm(move ast)
+    let root_thunk = alloc_thunk(mut vm, root, root_env)
+    force_deep_thunk(mut vm, root_thunk)?
+}

@@ -54,6 +54,7 @@ bloody-nix/
     │   └── main.blood
     ├── nix-expr/
     │   ├── package.blood
+    │   ├── ast.blood
     │   ├── attr_path.blood
     │   ├── diagnose.blood
     │   ├── eval_cache.blood
@@ -66,11 +67,14 @@ bloody-nix/
     │   ├── get_drvs.blood
     │   ├── json_value.blood
     │   ├── lexer.blood
+    │   ├── parser.blood
     │   ├── paths.blood
     │   ├── print_ambiguous.blood
     │   ├── print_literal.blood
     │   ├── search_path.blood
+    │   ├── string_context.blood
     │   ├── symbol_table.blood
+    │   ├── thunk_eval.blood
     │   ├── value.blood
     │   ├── value_to_xml.blood
     │   ├── fuzz_tests.blood
@@ -340,6 +344,9 @@ bloody-nix/
 | `nix_expr.lexer` | `${...}` antiquotation, URI/path literals | Zero-FFI tokenizer with 1-based `(line, col)` spans, comments, keywords, ints/floats, strings, indented `''...''`, `<spath>`, ops |
 | `nix_expr.value` | Thunks, closures, GC | Strict `Value` enum (`Null`/`Bool`/`Int`/`Float`/`Str`/`Path`/`List`/`Attrs`), `type_name`, `attr_get`, canonical `print` |
 | `nix_expr.eval_core` | Lazy thunks, lambdas, `with`, `inherit`, primops | Recursive-descent parser + strict evaluator (short-circuit `if`/`&&`/`||`/`->`, `let`/`rec`, checked i64 arithmetic, verified vs `nix eval`) |
+| `nix_expr.string_context` | `NixStringContextElem` raw variant + `xpSettings` global | Zero-FFI `Opaque`/`DrvDeep`/`Built` reusing `nix_store.derived_path.SingleDerivedPath` + sorted deduplicated `StringContext` |
+| `nix_expr.ast` + `nix_expr.parser` | Bison `parser.y` + heap `Expr*` tree | Flat arena-indexed `Ast` (`ExprId = u32`) with exact `Span` per node; single-pass parse of `${...}` string interpolations & lambda bodies |
+| `nix_expr.thunk_eval` | Boehm-GC `Value` thunks & `Env*` linked list | Memoized `ThunkId` heap (`Unevaluated -> BlackHole -> Evaluated`), shared `EnvId` parent chain, blackhole `InfiniteRecursion`, `StringContext` propagation, real lazy `builtins.tryEval` |
 | `nix_expr.json_value` | Store path copying context | `from_json`/`to_json` matching Nix `i64` range, NUL-byte rejection, and sorted keys |
 
 ## Toolchain Notes
