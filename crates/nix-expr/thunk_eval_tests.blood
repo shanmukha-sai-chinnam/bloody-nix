@@ -91,3 +91,31 @@ test "thunk_eval memoizes shared thunks and handles closures with defaults" {
     let c2 = eval_str_lazy("let s = { a, b }: a + b; in s { a = 2; b = 3; }")?
     assert c2 == .Int { value: 5i64 }
 }
+
+test "thunk_eval tracks StringContext across toFile, concat, interpolation, and derivation" {
+    assert eval_str_lazy("builtins.hasContext \"plain\"")? == .Bool { value: false }
+    assert eval_str_lazy("builtins.hasContext (builtins.toFile \"a\" \"hello\")")? == .Bool { value: true }
+    assert eval_str_lazy("builtins.hasContext (builtins.unsafeDiscardStringContext (builtins.toFile \"a\" \"hello\"))")? == .Bool { value: false }
+    assert eval_str_lazy("builtins.hasContext (\"pre-\" + (builtins.toFile \"a\" \"hello\"))")? == .Bool { value: true }
+    assert eval_str_lazy("builtins.hasContext \"pre-$${builtins.toFile \"a\" \"hello\"}\"")? == .Bool { value: true }
+
+    let drv_ctx = eval_str_lazy("let d = derivation { name = \"t\"; system = \"x86_64-linux\"; builder = \"/bin/sh\"; }; in [ (builtins.hasContext d.outPath) (builtins.hasContext d.drvPath) (builtins.hasContext (builtins.toString d)) ]")?
+    assert drv_ctx == .List { items: [.Bool { value: true }, .Bool { value: true }, .Bool { value: true }] }
+
+    // Dependent derivation uses dep.outPath (Built context) + src file (Opaque context)
+    let dep_ok = eval_str_lazy("let src = builtins.toFile \"s.txt\" \"hi\"; d1 = derivation { name = \"d1\"; system = \"x86_64-linux\"; builder = \"/bin/sh\"; src = src; }; d2 = derivation { name = \"d2\"; system = \"x86_64-linux\"; builder = \"/bin/sh\"; dep = d1; }; in d1.drvPath != d2.drvPath")?
+    assert dep_ok == .Bool { value: true }
+}
+
+test "thunk_eval supports full 71-builtin parity subset" {
+    assert eval_str_lazy("builtins.foldl' builtins.add 0 (builtins.genList (x: x + 1) 5)")? == .Int { value: 15i64 }
+    assert eval_str_lazy("builtins.div 10 3")? == .Int { value: 3i64 }
+    assert eval_str_lazy("builtins.bitAnd 6 3")? == .Int { value: 2i64 }
+    assert eval_str_lazy("builtins.bitOr 4 2")? == .Int { value: 6i64 }
+    assert eval_str_lazy("builtins.bitXor 5 3")? == .Int { value: 6i64 }
+    assert eval_str_lazy("builtins.zipAttrsWith (n: vs: builtins.length vs) [ { a = 1; b = 2; } { a = 3; } ]")? == .Attrs { entries: [("a", .Int { value: 2i64 }), ("b", .Int { value: 1i64 })] }
+    assert eval_str_lazy("builtins.sort (a: b: a < b) [ 3 1 2 ]")? == .List { items: [.Int { value: 1i64 }, .Int { value: 2i64 }, .Int { value: 3i64 }] }
+    assert eval_str_lazy("builtins.replaceStrings [ \"a\" ] [ \"b\" ] \"abca\"")? == .Str { value: "bbcb" }
+    assert eval_str_lazy("builtins.fromJSON (builtins.toJSON { x = 1; y = [ true null ]; })")? == .Attrs { entries: [("x", .Int { value: 1i64 }), ("y", .List { items: [.Bool { value: true }, .Null] })] }
+    assert eval_str_lazy("builtins.splitVersion \"1.2.3\"")? == .List { items: [.Str { value: "1" }, .Str { value: "2" }, .Str { value: "3" }] }
+}

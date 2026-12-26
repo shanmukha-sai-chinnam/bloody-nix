@@ -603,6 +603,667 @@ priv fn apply_primop(
         }
         return .List { items: out }
     }
+    if name == "isFloat" {
+        let v = force_whnf(mut vm, args[0])?
+        return .Bool { value: v is .Float { .. } }
+    }
+    if name == "isPath" {
+        let v = force_whnf(mut vm, args[0])?
+        return .Bool { value: v is .Path { .. } }
+    }
+    if name == "toString" {
+        let (s, ctx) = lazy_to_string(mut vm, args[0], span)?
+        return .Str { value: s, context: ctx }
+    }
+    if name == "addErrorContext" {
+        let _ = force_whnf(mut vm, args[0])?
+        return force_whnf(mut vm, args[1])?
+    }
+    if name == "add" {
+        let av = force_whnf(mut vm, args[0])?
+        let bv = force_whnf(mut vm, args[1])?
+        let .Int { value: a } = av else { fail .TypeError { expected: "int", got: av.type_name(), line: span.line, col: span.col } }
+        let .Int { value: b } = bv else { fail .TypeError { expected: "int", got: bv.type_name(), line: span.line, col: span.col } }
+        return .Int { value: checked_i64(nix_util.checked_arithmetic.add_i64(a, b), span)? }
+    }
+    if name == "sub" {
+        let av = force_whnf(mut vm, args[0])?
+        let bv = force_whnf(mut vm, args[1])?
+        let .Int { value: a } = av else { fail .TypeError { expected: "int", got: av.type_name(), line: span.line, col: span.col } }
+        let .Int { value: b } = bv else { fail .TypeError { expected: "int", got: bv.type_name(), line: span.line, col: span.col } }
+        return .Int { value: checked_i64(nix_util.checked_arithmetic.sub_i64(a, b), span)? }
+    }
+    if name == "mul" {
+        let av = force_whnf(mut vm, args[0])?
+        let bv = force_whnf(mut vm, args[1])?
+        let .Int { value: a } = av else { fail .TypeError { expected: "int", got: av.type_name(), line: span.line, col: span.col } }
+        let .Int { value: b } = bv else { fail .TypeError { expected: "int", got: bv.type_name(), line: span.line, col: span.col } }
+        return .Int { value: checked_i64(nix_util.checked_arithmetic.mul_i64(a, b), span)? }
+    }
+    if name == "div" {
+        let av = force_whnf(mut vm, args[0])?
+        let bv = force_whnf(mut vm, args[1])?
+        let .Int { value: a } = av else { fail .TypeError { expected: "int", got: av.type_name(), line: span.line, col: span.col } }
+        let .Int { value: b } = bv else { fail .TypeError { expected: "int", got: bv.type_name(), line: span.line, col: span.col } }
+        return .Int { value: checked_i64(nix_util.checked_arithmetic.div_i64(a, b), span)? }
+    }
+    if name == "bitAnd" || name == "bitOr" || name == "bitXor" {
+        let av = force_whnf(mut vm, args[0])?
+        let bv = force_whnf(mut vm, args[1])?
+        let .Int { value: a } = av else { fail .TypeError { expected: "int", got: av.type_name(), line: span.line, col: span.col } }
+        let .Int { value: b } = bv else { fail .TypeError { expected: "int", got: bv.type_name(), line: span.line, col: span.col } }
+        let res = if name == "bitAnd" { a & b } else if name == "bitOr" { a | b } else { a ^ b }
+        return .Int { value: res }
+    }
+    if name == "lessThan" {
+        let av = force_whnf(mut vm, args[0])?
+        let bv = force_whnf(mut vm, args[1])?
+        match (av, bv) {
+            (.Int { value: a }, .Int { value: b }) => { return .Bool { value: a < b } }
+            (.Str { value: a, .. }, .Str { value: b, .. }) => { return .Bool { value: a < b } }
+            (l, r) => { fail .TypeError { expected: "int or string", got: "${l.type_name()} and ${r.type_name()}", line: span.line, col: span.col } }
+        }
+    }
+    if name == "elem" {
+        let needle = force_whnf(mut vm, args[0])?
+        let lv = force_whnf(mut vm, args[1])?
+        let .List { items } = lv else { fail .TypeError { expected: "list", got: lv.type_name(), line: span.line, col: span.col } }
+        for i in 0..items.len() {
+            let item = force_whnf(mut vm, items[i])?
+            if lazy_eq(mut vm, needle, item)? {
+                return .Bool { value: true }
+            }
+        }
+        return .Bool { value: false }
+    }
+    if name == "concatLists" {
+        let lv = force_whnf(mut vm, args[0])?
+        let .List { items } = lv else { fail .TypeError { expected: "list", got: lv.type_name(), line: span.line, col: span.col } }
+        let out = Vec.new<ThunkId>()
+        for i in 0..items.len() {
+            let sub = force_whnf(mut vm, items[i])?
+            let .List { items: inner } = sub else { fail .TypeError { expected: "list", got: sub.type_name(), line: span.line, col: span.col } }
+            for j in 0..inner.len() {
+                out.push(inner[j])
+            }
+        }
+        return .List { items: out }
+    }
+    if name == "concatMap" {
+        let fval = force_whnf(mut vm, args[0])?
+        let lv = force_whnf(mut vm, args[1])?
+        let .List { items } = lv else { fail .TypeError { expected: "list", got: lv.type_name(), line: span.line, col: span.col } }
+        let out = Vec.new<ThunkId>()
+        for i in 0..items.len() {
+            let res = apply_val(mut vm, fval, items[i], span)?
+            let .List { items: inner } = res else { fail .TypeError { expected: "list", got: res.type_name(), line: span.line, col: span.col } }
+            for j in 0..inner.len() {
+                out.push(inner[j])
+            }
+        }
+        return .List { items: out }
+    }
+    if name == "genList" {
+        let fval = force_whnf(mut vm, args[0])?
+        let nv = force_whnf(mut vm, args[1])?
+        let .Int { value: n_i } = nv else { fail .TypeError { expected: "int", got: nv.type_name(), line: span.line, col: span.col } }
+        if n_i < 0i64 {
+            fail .Thrown { message: "cannot create list of negative size ${n_i}" }
+        }
+        let n = n_i.to_u64()
+        let out = Vec.with_capacity<ThunkId>(n)
+        for i in 0..n {
+            let itid = alloc_val(mut vm, .Int { value: i.to_i64() })
+            let applied = apply_val(mut vm, fval, itid, span)?
+            out.push(alloc_val(mut vm, applied))
+        }
+        return .List { items: out }
+    }
+    if name == "filter" {
+        let pred = force_whnf(mut vm, args[0])?
+        let lv = force_whnf(mut vm, args[1])?
+        let .List { items } = lv else { fail .TypeError { expected: "list", got: lv.type_name(), line: span.line, col: span.col } }
+        let out = Vec.new<ThunkId>()
+        for i in 0..items.len() {
+            let keep = apply_val(mut vm, pred, items[i], span)?
+            let .Bool { value: b } = keep else { fail .TypeError { expected: "bool", got: keep.type_name(), line: span.line, col: span.col } }
+            if b {
+                out.push(items[i])
+            }
+        }
+        return .List { items: out }
+    }
+    if name == "all" || name == "any" {
+        let pred = force_whnf(mut vm, args[0])?
+        let lv = force_whnf(mut vm, args[1])?
+        let .List { items } = lv else { fail .TypeError { expected: "list", got: lv.type_name(), line: span.line, col: span.col } }
+        let is_all = name == "all"
+        for i in 0..items.len() {
+            let res = apply_val(mut vm, pred, items[i], span)?
+            let .Bool { value: b } = res else { fail .TypeError { expected: "bool", got: res.type_name(), line: span.line, col: span.col } }
+            if is_all && !b { return .Bool { value: false } }
+            if !is_all && b { return .Bool { value: true } }
+        }
+        return .Bool { value: is_all }
+    }
+    if name == "foldl'" {
+        let op = force_whnf(mut vm, args[0])?
+        let acc = force_whnf(mut vm, args[1])?
+        let lv = force_whnf(mut vm, args[2])?
+        let .List { items } = lv else { fail .TypeError { expected: "list", got: lv.type_name(), line: span.line, col: span.col } }
+        for i in 0..items.len() {
+            let acc_tid = alloc_val(mut vm, acc)
+            let step1 = apply_val(mut vm, op, acc_tid, span)?
+            acc = apply_val(mut vm, step1, items[i], span)?
+        }
+        return acc
+    }
+    if name == "listToAttrs" {
+        let lv = force_whnf(mut vm, args[0])?
+        let .List { items } = lv else { fail .TypeError { expected: "list", got: lv.type_name(), line: span.line, col: span.col } }
+        let out = std.BTreeMap.new<str, ThunkId>()
+        for i in 0..items.len() {
+            let ent = force_whnf(mut vm, items[i])?
+            let .Attrs { entries } = ent else { fail .TypeError { expected: "set", got: ent.type_name(), line: span.line, col: span.col } }
+            let .Some(ntid) = entries.get_cloned("name") else { fail .AttrMissing { name: "name", line: span.line, col: span.col } }
+            let .Some(vtid) = entries.get_cloned("value") else { fail .AttrMissing { name: "value", line: span.line, col: span.col } }
+            let nv = force_whnf(mut vm, ntid)?
+            let (k, _) = coerce_str_with_ctx(nv, span)?
+            if !out.contains(k) {
+                let _ = out.insert(k, vtid)
+            }
+        }
+        return .Attrs { entries: out }
+    }
+    if name == "removeAttrs" {
+        let sv = force_whnf(mut vm, args[0])?
+        let lv = force_whnf(mut vm, args[1])?
+        let .Attrs { entries } = sv else { fail .TypeError { expected: "set", got: sv.type_name(), line: span.line, col: span.col } }
+        let .List { items } = lv else { fail .TypeError { expected: "list", got: lv.type_name(), line: span.line, col: span.col } }
+        let drops = std.BTreeMap.new<str, bool>()
+        for i in 0..items.len() {
+            let dv = force_whnf(mut vm, items[i])?
+            let (dk, _) = coerce_str_with_ctx(dv, span)?
+            let _ = drops.insert(dk, true)
+        }
+        let kept = std.BTreeMap.new<str, ThunkId>()
+        let pairs = entries.entries_cloned()
+        for j in 0..pairs.len() {
+            if !drops.contains(pairs[j].0) {
+                let _ = kept.insert(pairs[j].0.clone(), pairs[j].1)
+            }
+        }
+        return .Attrs { entries: kept }
+    }
+    if name == "intersectAttrs" {
+        let s1 = force_whnf(mut vm, args[0])?
+        let s2 = force_whnf(mut vm, args[1])?
+        let .Attrs { entries: e1 } = s1 else { fail .TypeError { expected: "set", got: s1.type_name(), line: span.line, col: span.col } }
+        let .Attrs { entries: e2 } = s2 else { fail .TypeError { expected: "set", got: s2.type_name(), line: span.line, col: span.col } }
+        let out = std.BTreeMap.new<str, ThunkId>()
+        let p2 = e2.entries_cloned()
+        for i in 0..p2.len() {
+            if e1.contains(p2[i].0) {
+                let _ = out.insert(p2[i].0.clone(), p2[i].1)
+            }
+        }
+        return .Attrs { entries: out }
+    }
+    if name == "catAttrs" {
+        let kv = force_whnf(mut vm, args[0])?
+        let lv = force_whnf(mut vm, args[1])?
+        let (k, _) = coerce_str_with_ctx(kv, span)?
+        let .List { items } = lv else { fail .TypeError { expected: "list", got: lv.type_name(), line: span.line, col: span.col } }
+        let out = Vec.new<ThunkId>()
+        for i in 0..items.len() {
+            let item = force_whnf(mut vm, items[i])?
+            if item is .Attrs { entries } {
+                if entries.get_cloned(k) is .Some(found) {
+                    out.push(found)
+                }
+            }
+        }
+        return .List { items: out }
+    }
+    if name == "mapAttrs" {
+        let fval = force_whnf(mut vm, args[0])?
+        let sv = force_whnf(mut vm, args[1])?
+        let .Attrs { entries } = sv else { fail .TypeError { expected: "set", got: sv.type_name(), line: span.line, col: span.col } }
+        let out = std.BTreeMap.new<str, ThunkId>()
+        let pairs = entries.entries_cloned()
+        for i in 0..pairs.len() {
+            let ktid = alloc_val(mut vm, .Str { value: pairs[i].0.clone(), context: nix_expr.string_context.empty() })
+            let step1 = apply_val(mut vm, fval, ktid, span)?
+            let applied = apply_val(mut vm, step1, pairs[i].1, span)?
+            let _ = out.insert(pairs[i].0.clone(), alloc_val(mut vm, applied))
+        }
+        return .Attrs { entries: out }
+    }
+    if name == "partition" {
+        let pred = force_whnf(mut vm, args[0])?
+        let lv = force_whnf(mut vm, args[1])?
+        let .List { items } = lv else { fail .TypeError { expected: "list", got: lv.type_name(), line: span.line, col: span.col } }
+        let right = Vec.new<ThunkId>()
+        let wrong = Vec.new<ThunkId>()
+        for i in 0..items.len() {
+            let bval = apply_val(mut vm, pred, items[i], span)?
+            let .Bool { value: b } = bval else { fail .TypeError { expected: "bool", got: bval.type_name(), line: span.line, col: span.col } }
+            if b { right.push(items[i]) } else { wrong.push(items[i]) }
+        }
+        let out = std.BTreeMap.new<str, ThunkId>()
+        let _ = out.insert("right", alloc_val(mut vm, .List { items: right }))
+        let _ = out.insert("wrong", alloc_val(mut vm, .List { items: wrong }))
+        return .Attrs { entries: out }
+    }
+    if name == "groupBy" {
+        let fval = force_whnf(mut vm, args[0])?
+        let lv = force_whnf(mut vm, args[1])?
+        let .List { items } = lv else { fail .TypeError { expected: "list", got: lv.type_name(), line: span.line, col: span.col } }
+        let groups = std.BTreeMap.new<str, Vec<ThunkId>>()
+        for i in 0..items.len() {
+            let kval = apply_val(mut vm, fval, items[i], span)?
+            let (k, _) = coerce_str_with_ctx(kval, span)?
+            let bucket = groups.get_cloned(k) ?? Vec.new<ThunkId>()
+            bucket.push(items[i])
+            let _ = groups.insert(k, bucket)
+        }
+        let out = std.BTreeMap.new<str, ThunkId>()
+        let pairs = groups.entries_cloned()
+        for j in 0..pairs.len() {
+            let _ = out.insert(pairs[j].0.clone(), alloc_val(mut vm, .List { items: pairs[j].1.clone() }))
+        }
+        return .Attrs { entries: out }
+    }
+    if name == "zipAttrsWith" {
+        let fval = force_whnf(mut vm, args[0])?
+        let lv = force_whnf(mut vm, args[1])?
+        let .List { items } = lv else { fail .TypeError { expected: "list", got: lv.type_name(), line: span.line, col: span.col } }
+        let collected = std.BTreeMap.new<str, Vec<ThunkId>>()
+        for i in 0..items.len() {
+            let sv = force_whnf(mut vm, items[i])?
+            let .Attrs { entries } = sv else { fail .TypeError { expected: "set", got: sv.type_name(), line: span.line, col: span.col } }
+            let pairs = entries.entries_cloned()
+            for j in 0..pairs.len() {
+                let k = pairs[j].0
+                let bucket = collected.get_cloned(k) ?? Vec.new<ThunkId>()
+                bucket.push(pairs[j].1)
+                let _ = collected.insert(k.clone(), bucket)
+            }
+        }
+        let out = std.BTreeMap.new<str, ThunkId>()
+        let c_pairs = collected.entries_cloned()
+        for m in 0..c_pairs.len() {
+            let ktid = alloc_val(mut vm, .Str { value: c_pairs[m].0.clone(), context: nix_expr.string_context.empty() })
+            let vtid = alloc_val(mut vm, .List { items: c_pairs[m].1.clone() })
+            let step1 = apply_val(mut vm, fval, ktid, span)?
+            let applied = apply_val(mut vm, step1, vtid, span)?
+            let _ = out.insert(c_pairs[m].0.clone(), alloc_val(mut vm, applied))
+        }
+        return .Attrs { entries: out }
+    }
+    if name == "sort" {
+        let cmp = force_whnf(mut vm, args[0])?
+        let lv = force_whnf(mut vm, args[1])?
+        let .List { items } = lv else { fail .TypeError { expected: "list", got: lv.type_name(), line: span.line, col: span.col } }
+        let out = items.clone()
+        let i: u64 = 1u64
+        while i < out.len() {
+            let cur = out[i]
+            let j = i
+            while j > 0u64 {
+                let prev = out[j - 1u64]
+                let s1 = apply_val(mut vm, cmp, cur, span)?
+                let s2 = apply_val(mut vm, s1, prev, span)?
+                let .Bool { value: less } = s2 else { fail .TypeError { expected: "bool", got: s2.type_name(), line: span.line, col: span.col } }
+                if !less {
+                    break
+                }
+                out[j] = prev
+                j -= 1u64
+            }
+            out[j] = cur
+            i += 1u64
+        }
+        return .List { items: out }
+    }
+    if name == "concatStringsSep" {
+        let sepv = force_whnf(mut vm, args[0])?
+        let lv = force_whnf(mut vm, args[1])?
+        let (sep, ctx) = coerce_str_with_ctx(sepv, span)?
+        let .List { items } = lv else { fail .TypeError { expected: "list", got: lv.type_name(), line: span.line, col: span.col } }
+        let out = std.bytes.Bytes.new()
+        for i in 0..items.len() {
+            if i > 0u64 {
+                out.push_str(sep)
+            }
+            let (s, sctx) = lazy_to_string(mut vm, items[i], span)?
+            out.push_str(s)
+            ctx.merge(sctx)
+        }
+        return .Str { value: out.into_str_lossy(), context: ctx }
+    }
+    if name == "replaceStrings" {
+        let fv = force_whnf(mut vm, args[0])?
+        let tv = force_whnf(mut vm, args[1])?
+        let sv = force_whnf(mut vm, args[2])?
+        let .List { items: from_items } = fv else { fail .TypeError { expected: "list", got: fv.type_name(), line: span.line, col: span.col } }
+        let .List { items: to_items } = tv else { fail .TypeError { expected: "list", got: tv.type_name(), line: span.line, col: span.col } }
+        if from_items.len() != to_items.len() {
+            fail .Thrown { message: "'from' and 'to' arguments to 'replaceStrings' have different lengths" }
+        }
+        let (s, ctx) = coerce_str_with_ctx(sv, span)?
+        let from_s = Vec.with_capacity<str>(from_items.len())
+        let to_s = Vec.with_capacity<str>(to_items.len())
+        for k in 0..from_items.len() {
+            let fiv = force_whnf(mut vm, from_items[k])?
+            let tiv = force_whnf(mut vm, to_items[k])?
+            let (fs, _) = coerce_str_with_ctx(fiv, span)?
+            let (ts, tctx) = coerce_str_with_ctx(tiv, span)?
+            ctx.merge(tctx)
+            from_s.push(fs)
+            to_s.push(ts)
+        }
+        let sb = std.bytes.of_str(s)
+        let bytes = sb.view_of()
+        let out = std.bytes.Bytes.new()
+        let pos: u64 = 0u64
+        while pos <= bytes.len() {
+            let matched_idx: Option<u64> = for m in 0..from_s.len() {
+                let pat = from_s[m]
+                let plen = pat.len()
+                if plen == 0u64 || (plen <= bytes.len() - pos && s[pos..pos + plen].clone() == pat) {
+                    break .Some(m)
+                }
+            } else {
+                .None
+            }
+            match matched_idx {
+                .Some(m) => {
+                    out.push_str(to_s[m])
+                    let plen = from_s[m].len()
+                    if plen == 0u64 {
+                        if pos < bytes.len() {
+                            out.push_byte(bytes[pos])
+                        }
+                        pos += 1u64
+                    } else {
+                        pos += plen
+                    }
+                }
+                .None => {
+                    if pos < bytes.len() {
+                        out.push_byte(bytes[pos])
+                    }
+                    pos += 1u64
+                }
+            }
+        }
+        let rendered = std.text.from_utf8_slice(out.view_of()) catch {
+            std.Malformed { .. } => { fail .Thrown { message: "replaceStrings produced invalid UTF-8" } }
+        }
+        return .Str { value: rendered, context: ctx }
+    }
+    if name == "baseNameOf" {
+        let (s, ctx) = lazy_to_string(mut vm, args[0], span)?
+        let bytes = std.bytes.of_str(s)
+        let bv = bytes.view_of()
+        let end = bv.len()
+        while end > 1u64 && bv[end - 1u64] == '/' {
+            end -= 1u64
+        }
+        let start = end
+        while start > 0u64 && bv[start - 1u64] != '/' {
+            start -= 1u64
+        }
+        return .Str { value: s[start..end].clone(), context: ctx }
+    }
+    if name == "dirOf" {
+        let (s, ctx) = lazy_to_string(mut vm, args[0], span)?
+        let bytes = std.bytes.of_str(s)
+        let bv = bytes.view_of()
+        let end = bv.len()
+        while end > 1u64 && bv[end - 1u64] == '/' {
+            end -= 1u64
+        }
+        let slash_opt: Option<u64> = .None
+        let i = end
+        while i > 0u64 {
+            i -= 1u64
+            if bv[i] == '/' {
+                slash_opt = .Some(i)
+                break
+            }
+        }
+        let .Some(pos) = slash_opt else {
+            return .Str { value: ".", context: ctx }
+        }
+        if pos == 0u64 {
+            return .Str { value: "/", context: ctx }
+        }
+        return .Str { value: s[0..pos].clone(), context: ctx }
+    }
+    if name == "compareVersions" {
+        let v1 = force_whnf(mut vm, args[0])?
+        let v2 = force_whnf(mut vm, args[1])?
+        let (s1, _) = coerce_str_with_ctx(v1, span)?
+        let (s2, _) = coerce_str_with_ctx(v2, span)?
+        return .Int { value: nix_store.names.compare_versions(s1, s2).to_i64() }
+    }
+    if name == "parseDrvName" {
+        let v = force_whnf(mut vm, args[0])?
+        let (s, _) = coerce_str_with_ctx(v, span)?
+        let dn = nix_store.names.parse_drv_name(s)
+        let out = std.BTreeMap.new<str, ThunkId>()
+        let _ = out.insert("name", alloc_val(mut vm, .Str { value: dn.name, context: nix_expr.string_context.empty() }))
+        let _ = out.insert("version", alloc_val(mut vm, .Str { value: dn.version, context: nix_expr.string_context.empty() }))
+        return .Attrs { entries: out }
+    }
+    if name == "splitVersion" {
+        let v = force_whnf(mut vm, args[0])?
+        let (s, _) = coerce_str_with_ctx(v, span)?
+        let parts = nix_store.names.split_version(s)
+        let out = Vec.with_capacity<ThunkId>(parts.len())
+        for i in 0..parts.len() {
+            out.push(alloc_val(mut vm, .Str { value: parts[i].clone(), context: nix_expr.string_context.empty() }))
+        }
+        return .List { items: out }
+    }
+    if name == "hashString" {
+        let av = force_whnf(mut vm, args[0])?
+        let sv = force_whnf(mut vm, args[1])?
+        let (algo_s, _) = coerce_str_with_ctx(av, span)?
+        let (data_s, _) = coerce_str_with_ctx(sv, span)?
+        let algo = nix_util.hash.parse_hash_algo(algo_s) catch {
+            err => { fail .Thrown { message: "${err}" } }
+        }
+        let h = nix_util.hash.hash_str(algo, data_s)
+        return .Str { value: h.to_str(.Base16, false), context: nix_expr.string_context.empty() }
+    }
+    if name == "placeholder" {
+        let ov = force_whnf(mut vm, args[0])?
+        let (out_name, _) = coerce_str_with_ctx(ov, span)?
+        let h = nix_util.hash.hash_str(.SHA256, "nix-output:${out_name}").to_str(.Nix32, false)
+        return .Str { value: "/${h}", context: nix_expr.string_context.empty() }
+    }
+    if name == "functionArgs" {
+        let fv = force_whnf(mut vm, args[0])?
+        match fv {
+            .Closure { param, .. } => match param {
+                .Ident { .. } => { return .Attrs { entries: std.BTreeMap.new<str, ThunkId>() } }
+                .AttrSet { formals, .. } => {
+                    let out = std.BTreeMap.new<str, ThunkId>()
+                    for i in 0..formals.len() {
+                        let _ = out.insert(formals[i].0.clone(), alloc_val(mut vm, .Bool { value: formals[i].1.is_some() }))
+                    }
+                    return .Attrs { entries: out }
+                }
+            }
+            .PrimOp { .. } => { return .Attrs { entries: std.BTreeMap.new<str, ThunkId>() } }
+            other => { fail .TypeError { expected: "lambda", got: other.type_name(), line: span.line, col: span.col } }
+        }
+    }
+    if name == "toJSON" {
+        let val = force_deep_thunk(mut vm, args[0])?
+        return .Str { value: nix_expr.json_value.to_json_str(val), context: nix_expr.string_context.empty() }
+    }
+    if name == "fromJSON" {
+        let sv = force_whnf(mut vm, args[0])?
+        let (s, _) = coerce_str_with_ctx(sv, span)?
+        let parsed = nix_expr.json_value.from_json_str(s) catch {
+            err => { fail .Thrown { message: "${err}" } }
+        }
+        return lazy_from_strict(mut vm, parsed)
+    }
+    if name == "toXML" {
+        let val = force_deep_thunk(mut vm, args[0])?
+        let xml = nix_expr.value_to_xml.to_xml(val) catch {
+            err => { fail .Thrown { message: "${err}" } }
+        }
+        return .Str { value: xml, context: nix_expr.string_context.empty() }
+    }
+    if name == "toFile" {
+        let nv = force_whnf(mut vm, args[0])?
+        let cv = force_whnf(mut vm, args[1])?
+        let (fname, _) = coerce_str_with_ctx(nv, span)?
+        let (content, src_ctx) = coerce_str_with_ctx(cv, span)?
+        let store = nix_store.store_dir_config.default_config()
+        let h = nix_util.hash.hash_str(.SHA256, content)
+        let ca = nix_store.content_address.ContentAddressWithReferences.Text {
+            hash: h,
+            references: Vec.new<nix_store.store_path.StorePath>(),
+        }
+        let sp = store.make_fixed_output_path_from_ca(fname, ca) catch {
+            err => { fail .Thrown { message: "${err}" } }
+        }
+        let out_ctx = src_ctx.clone()
+        out_ctx.insert(.Opaque { path: sp.clone() })
+        return .Str { value: store.print_store_path(sp), context: out_ctx }
+    }
+    if name == "derivation" {
+        let av = force_whnf(mut vm, args[0])?
+        let .Attrs { entries } = av else { fail .TypeError { expected: "set", got: av.type_name(), line: span.line, col: span.col } }
+        let .Some(name_tid) = entries.get_cloned("name") else { fail .AttrMissing { name: "name", line: span.line, col: span.col } }
+        let .Some(sys_tid) = entries.get_cloned("system") else { fail .AttrMissing { name: "system", line: span.line, col: span.col } }
+        let .Some(bld_tid) = entries.get_cloned("builder") else { fail .AttrMissing { name: "builder", line: span.line, col: span.col } }
+        let (drv_name, _) = coerce_str_with_ctx(force_whnf(mut vm, name_tid)?, span)?
+        let (platform, _) = coerce_str_with_ctx(force_whnf(mut vm, sys_tid)?, span)?
+        let (builder, bctx) = lazy_to_string(mut vm, bld_tid, span)?
+        let collected_ctx = bctx.clone()
+        let drv_args = Vec.new<str>()
+        if entries.get_cloned("args") is .Some(args_tid) {
+            let arg_list = force_whnf(mut vm, args_tid)?
+            let .List { items: aitems } = arg_list else { fail .TypeError { expected: "list", got: arg_list.type_name(), line: span.line, col: span.col } }
+            for i in 0..aitems.len() {
+                let (as_s, actx) = lazy_to_string(mut vm, aitems[i], span)?
+                drv_args.push(as_s)
+                collected_ctx.merge(actx)
+            }
+        }
+        let store = nix_store.store_dir_config.default_config()
+        let env_map = std.BTreeMap.new<str, str>()
+        let pairs = entries.entries_cloned()
+        for i in 0..pairs.len() {
+            let k = pairs[i].0
+            if k != "args" {
+                let (vs, vctx) = lazy_to_string(mut vm, pairs[i].1, span)?
+                collected_ctx.merge(vctx)
+                let _ = env_map.insert(k.clone(), vs)
+            }
+        }
+        let _ = env_map.insert("builder", builder.clone())
+        let _ = env_map.insert("name", drv_name.clone())
+        let _ = env_map.insert("system", platform.clone())
+        let _ = env_map.insert("out", "")
+
+        // Populate real input_srcs and input_drvs from collected StringContext.
+        let input_srcs = Vec.new<nix_store.store_path.StorePath>()
+        let input_drv_map = std.BTreeMap.new<str, Vec<str>>()
+        let ctx_keys = collected_ctx.keys_sorted()
+        for c in 0..ctx_keys.len() {
+            let elem = nix_expr.string_context.parse_elem(ctx_keys[c], false) catch {
+                err => { fail .Thrown { message: err.message() } }
+            }
+            match elem {
+                .Opaque { path } => {
+                    input_srcs.push(path)
+                }
+                .Built { drv } => {
+                    if drv.chain.len() == 1u64 {
+                        let dk = drv.base.to_str()
+                        let outs = input_drv_map.get_cloned(dk) ?? Vec.new<str>()
+                        outs.push(drv.chain[0].clone())
+                        let _ = input_drv_map.insert(dk, outs)
+                    }
+                }
+                .DrvDeep { .. } => {}
+            }
+        }
+        let input_drvs = Vec.new<nix_store.derivations.InputDrv>()
+        let idrv_pairs = input_drv_map.entries_cloned()
+        for d in 0..idrv_pairs.len() {
+            let parsed_sp = nix_store.store_path.parse(idrv_pairs[d].0) catch {
+                err => { fail .Thrown { message: "${err}" } }
+            }
+            input_drvs.push(nix_store.derivations.InputDrv {
+                path: parsed_sp,
+                outputs: idrv_pairs[d].1.clone(),
+            })
+        }
+
+        let deferred_outs: Vec<nix_store.derivations.NamedOutput> = [
+            nix_store.derivations.NamedOutput { name: "out", output: .Deferred },
+        ]
+        let pre_drv = nix_store.derivations.Derivation {
+            name: drv_name.clone(),
+            outputs: deferred_outs,
+            input_drvs: input_drvs.clone(),
+            input_srcs: input_srcs.clone(),
+            platform: platform.clone(),
+            builder: builder.clone(),
+            args: drv_args.clone(),
+            env: env_map.entries_cloned(),
+        }
+        let pre_aterm = pre_drv.unparse(store) catch { err => { fail .Thrown { message: err.message() } } }
+        let pre_hash = nix_util.hash.hash_str(.SHA256, pre_aterm)
+        let out_sp = store.make_output_path("out", pre_hash, drv_name) catch { err => { fail .Thrown { message: err.message() } } }
+        let out_path_str = store.print_store_path(out_sp)
+        let _ = env_map.insert("out", out_path_str.clone())
+        let final_outs: Vec<nix_store.derivations.NamedOutput> = [
+            nix_store.derivations.NamedOutput { name: "out", output: .InputAddressed { path: out_sp } },
+        ]
+        let final_drv = nix_store.derivations.Derivation {
+            name: drv_name.clone(),
+            outputs: final_outs,
+            input_drvs: input_drvs,
+            input_srcs: input_srcs,
+            platform: platform.clone(),
+            builder: builder.clone(),
+            args: drv_args,
+            env: env_map.entries_cloned(),
+        }
+        let drv_sp = nix_store.derivations.compute_store_path(store, final_drv) catch { err => { fail .Thrown { message: err.message() } } }
+        let drv_path_str = store.print_store_path(drv_sp)
+
+        let out_ctx = nix_expr.string_context.empty()
+        out_ctx.insert(.Built {
+            drv: nix_store.derived_path.SingleDerivedPath {
+                base: drv_sp.clone(),
+                chain: ["out"],
+            },
+        })
+        let drv_ctx = nix_expr.string_context.empty()
+        drv_ctx.insert(.DrvDeep { drv_path: drv_sp })
+
+        let res = entries.clone()
+        let _ = res.insert("type", alloc_val(mut vm, .Str { value: "derivation", context: nix_expr.string_context.empty() }))
+        let _ = res.insert("name", alloc_val(mut vm, .Str { value: drv_name, context: nix_expr.string_context.empty() }))
+        let _ = res.insert("system", alloc_val(mut vm, .Str { value: platform, context: nix_expr.string_context.empty() }))
+        let _ = res.insert("builder", alloc_val(mut vm, .Str { value: builder, context: bctx }))
+        let _ = res.insert("outputName", alloc_val(mut vm, .Str { value: "out", context: nix_expr.string_context.empty() }))
+        let _ = res.insert("outPath", alloc_val(mut vm, .Str { value: out_path_str, context: out_ctx }))
+        let _ = res.insert("drvPath", alloc_val(mut vm, .Str { value: drv_path_str, context: drv_ctx }))
+        return .Attrs { entries: res }
+    }
     fail .UndefinedVar { name: name.clone(), line: span.line, col: span.col }
 }
 
@@ -1136,6 +1797,70 @@ priv fn force_deep_val(mut vm: Vm, move v: LazyVal) -> nix_expr.value.Value fail
     }
 }
 
+priv fn lazy_to_string(
+    mut vm: Vm,
+    tid: ThunkId,
+    span: nix_expr.lexer.Span,
+) -> (str, nix_expr.string_context.StringContext) fails { LazyEvalError } {
+    let v = force_whnf(mut vm, tid)?
+    match v {
+        .Null => ("", nix_expr.string_context.empty())
+        .Bool { value } => (if value { "1" } else { "" }, nix_expr.string_context.empty())
+        .Int { value } => ("${value}", nix_expr.string_context.empty())
+        .Float { raw } => (raw.clone(), nix_expr.string_context.empty())
+        .Str { value, context } => (value.clone(), context.clone())
+        .Path { value } => (value.clone(), nix_expr.string_context.empty())
+        .List { items } => {
+            let out = std.bytes.Bytes.new()
+            let ctx = nix_expr.string_context.empty()
+            for i in 0..items.len() {
+                if i > 0u64 {
+                    out.push_byte(' ')
+                }
+                let (s, sctx) = lazy_to_string(mut vm, items[i], span)?
+                out.push_str(s)
+                ctx.merge(sctx)
+            }
+            (out.into_str_lossy(), ctx)
+        }
+        .Attrs { entries } => {
+            if entries.get_cloned("outPath") is .Some(op_tid) {
+                return lazy_to_string(mut vm, op_tid, span)?
+            }
+            fail .TypeError { expected: "string", got: "set", line: span.line, col: span.col }
+        }
+        other => {
+            fail .TypeError { expected: "string", got: other.type_name(), line: span.line, col: span.col }
+        }
+    }
+}
+
+priv fn lazy_from_strict(mut vm: Vm, v: nix_expr.value.Value) -> LazyVal {
+    match v {
+        .Null => .Null
+        .Bool { value } => .Bool { value: value }
+        .Int { value } => .Int { value: value }
+        .Float { raw } => .Float { raw: raw.clone() }
+        .Str { value } => .Str { value: value.clone(), context: nix_expr.string_context.empty() }
+        .Path { value } => .Path { value: value.clone() }
+        .List { items } => {
+            let out = Vec.with_capacity<ThunkId>(items.len())
+            for i in 0..items.len() {
+                out.push(alloc_val(mut vm, lazy_from_strict(mut vm, items[i])))
+            }
+            .List { items: out }
+        }
+        .Attrs { entries } => {
+            let out = std.BTreeMap.new<str, ThunkId>()
+            for i in 0..entries.len() {
+                let _ = out.insert(entries[i].0.clone(), alloc_val(mut vm, lazy_from_strict(mut vm, entries[i].1)))
+            }
+            .Attrs { entries: out }
+        }
+        _ => .Null
+    }
+}
+
 priv fn register_primop(mut vm: Vm, mut map: std.BTreeMap<str, ThunkId>, name: str, arity: u64) {
     let tid = alloc_val(mut vm, .PrimOp { name: name.clone(), arity: arity, args: Vec.new<ThunkId>() })
     let _ = map.insert(name.clone(), tid)
@@ -1177,6 +1902,51 @@ pub fn new_vm(move ast: nix_expr.ast.Ast) -> (Vm, EnvId) {
     register_primop(mut vm, mut builtins, "stringLength", 1u64)
     register_primop(mut vm, mut builtins, "substring", 3u64)
     register_primop(mut vm, mut builtins, "map", 2u64)
+    register_primop(mut vm, mut builtins, "isFloat", 1u64)
+    register_primop(mut vm, mut builtins, "isPath", 1u64)
+    register_primop(mut vm, mut builtins, "toString", 1u64)
+    register_primop(mut vm, mut builtins, "addErrorContext", 2u64)
+    register_primop(mut vm, mut builtins, "add", 2u64)
+    register_primop(mut vm, mut builtins, "sub", 2u64)
+    register_primop(mut vm, mut builtins, "mul", 2u64)
+    register_primop(mut vm, mut builtins, "div", 2u64)
+    register_primop(mut vm, mut builtins, "bitAnd", 2u64)
+    register_primop(mut vm, mut builtins, "bitOr", 2u64)
+    register_primop(mut vm, mut builtins, "bitXor", 2u64)
+    register_primop(mut vm, mut builtins, "lessThan", 2u64)
+    register_primop(mut vm, mut builtins, "elem", 2u64)
+    register_primop(mut vm, mut builtins, "concatLists", 1u64)
+    register_primop(mut vm, mut builtins, "concatMap", 2u64)
+    register_primop(mut vm, mut builtins, "genList", 2u64)
+    register_primop(mut vm, mut builtins, "filter", 2u64)
+    register_primop(mut vm, mut builtins, "all", 2u64)
+    register_primop(mut vm, mut builtins, "any", 2u64)
+    register_primop(mut vm, mut builtins, "foldl'", 3u64)
+    register_primop(mut vm, mut builtins, "listToAttrs", 1u64)
+    register_primop(mut vm, mut builtins, "removeAttrs", 2u64)
+    register_primop(mut vm, mut builtins, "intersectAttrs", 2u64)
+    register_primop(mut vm, mut builtins, "catAttrs", 2u64)
+    register_primop(mut vm, mut builtins, "mapAttrs", 2u64)
+    register_primop(mut vm, mut builtins, "partition", 2u64)
+    register_primop(mut vm, mut builtins, "groupBy", 2u64)
+    register_primop(mut vm, mut builtins, "zipAttrsWith", 2u64)
+    register_primop(mut vm, mut builtins, "sort", 2u64)
+    register_primop(mut vm, mut builtins, "concatStringsSep", 2u64)
+    register_primop(mut vm, mut builtins, "replaceStrings", 3u64)
+    register_primop(mut vm, mut builtins, "baseNameOf", 1u64)
+    register_primop(mut vm, mut builtins, "dirOf", 1u64)
+    register_primop(mut vm, mut builtins, "compareVersions", 2u64)
+    register_primop(mut vm, mut builtins, "parseDrvName", 1u64)
+    register_primop(mut vm, mut builtins, "splitVersion", 1u64)
+    register_primop(mut vm, mut builtins, "hashString", 2u64)
+    register_primop(mut vm, mut builtins, "placeholder", 1u64)
+    register_primop(mut vm, mut builtins, "functionArgs", 1u64)
+    register_primop(mut vm, mut builtins, "toJSON", 1u64)
+    register_primop(mut vm, mut builtins, "fromJSON", 1u64)
+    register_primop(mut vm, mut builtins, "toXML", 1u64)
+    register_primop(mut vm, mut builtins, "toFile", 2u64)
+    register_primop(mut vm, mut builtins, "derivation", 1u64)
+    let _ = builtins.insert("storeDir", alloc_val(mut vm, .Str { value: "/nix/store", context: nix_expr.string_context.empty() }))
 
     let root_map = std.BTreeMap.new<str, ThunkId>()
     let b_tid = alloc_val(mut vm, .Attrs { entries: builtins })
@@ -1184,6 +1954,11 @@ pub fn new_vm(move ast: nix_expr.ast.Ast) -> (Vm, EnvId) {
     register_primop(mut vm, mut root_map, "throw", 1u64)
     register_primop(mut vm, mut root_map, "abort", 1u64)
     register_primop(mut vm, mut root_map, "map", 2u64)
+    register_primop(mut vm, mut root_map, "removeAttrs", 2u64)
+    register_primop(mut vm, mut root_map, "baseNameOf", 1u64)
+    register_primop(mut vm, mut root_map, "dirOf", 1u64)
+    register_primop(mut vm, mut root_map, "toString", 1u64)
+    register_primop(mut vm, mut root_map, "derivation", 1u64)
     let root_env = alloc_env(mut vm, .None, move root_map, .None)
     (vm, root_env)
 }
