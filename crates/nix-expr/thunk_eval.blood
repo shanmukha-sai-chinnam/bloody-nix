@@ -1190,22 +1190,61 @@ priv fn apply_primop(
         }
         let sorted_out_pairs = sorted_out_names_map.entries_cloned()
 
+        let is_structured = if entries.get_cloned("__structuredAttrs") is .Some(sa_tid) {
+            match force_whnf(mut vm, sa_tid)? {
+                .Bool { value } => value
+                other => { fail .TypeError { expected: "bool", got: other.type_name(), line: span.line, col: span.col } }
+            }
+        } else {
+            false
+        }
+
         let store = nix_store.store_dir_config.default_config()
         let env_map = std.BTreeMap.new<str, str>()
         let pairs = entries.entries_cloned()
-        for i in 0..pairs.len() {
-            let k = pairs[i].0
-            if k != "args" {
-                let (vs, vctx) = lazy_to_string(mut vm, pairs[i].1, span)?
-                collected_ctx.merge(vctx)
-                let _ = env_map.insert(k.clone(), vs)
+        if is_structured {
+            let json_entries = Vec.new<(str, nix_expr.value.Value)>()
+            for i in 0..pairs.len() {
+                let k = pairs[i].0
+                if k != "__structuredAttrs" && k != "args" {
+                    let v = force_deep_thunk_ctx(mut vm, pairs[i].1, mut collected_ctx)?
+                    json_entries.push((k.clone(), v))
+                }
             }
-        }
-        let _ = env_map.insert("builder", builder.clone())
-        let _ = env_map.insert("name", drv_name.clone())
-        let _ = env_map.insert("system", platform.clone())
-        if has_outputs_attr {
-            let _ = env_map.insert("outputs", nix_util.strings.concat_sep(" ", output_names.view_of()))
+            if has_outputs_attr {
+                let outs_vals = Vec.with_capacity<nix_expr.value.Value>(output_names.len())
+                for oi_j in 0..output_names.len() {
+                    outs_vals.push(.Str { value: output_names[oi_j].clone() })
+                }
+                let replaced = for je in 0..json_entries.len() {
+                    if json_entries[je].0 == "outputs" {
+                        json_entries[je] = ("outputs", .List { items: outs_vals.clone() })
+                        break true
+                    }
+                } else {
+                    false
+                }
+                if !replaced {
+                    json_entries.push(("outputs", .List { items: outs_vals }))
+                }
+            }
+            let json_s = nix_expr.json_value.to_json_str(.Attrs { entries: json_entries })
+            let _ = env_map.insert("__json", json_s)
+        } else {
+            for i in 0..pairs.len() {
+                let k = pairs[i].0
+                if k != "args" {
+                    let (vs, vctx) = lazy_to_string(mut vm, pairs[i].1, span)?
+                    collected_ctx.merge(vctx)
+                    let _ = env_map.insert(k.clone(), vs)
+                }
+            }
+            let _ = env_map.insert("builder", builder.clone())
+            let _ = env_map.insert("name", drv_name.clone())
+            let _ = env_map.insert("system", platform.clone())
+            if has_outputs_attr {
+                let _ = env_map.insert("outputs", nix_util.strings.concat_sep(" ", output_names.view_of()))
+            }
         }
         let deferred_outs = Vec.with_capacity<nix_store.derivations.NamedOutput>(sorted_out_pairs.len())
         for di in 0..sorted_out_pairs.len() {
@@ -1845,6 +1884,45 @@ priv fn lazy_eq(mut vm: Vm, a: LazyVal, b: LazyVal) -> bool fails { LazyEvalErro
             true
         }
         _ => false
+    }
+}
+
+priv fn force_deep_thunk_ctx(
+    mut vm: Vm,
+    tid: ThunkId,
+    mut ctx: nix_expr.string_context.StringContext,
+) -> nix_expr.value.Value fails { LazyEvalError } {
+    let v = force_whnf(mut vm, tid)?
+    match v {
+        .Null => .Null
+        .Bool { value } => .Bool { value: value }
+        .Int { value } => .Int { value: value }
+        .Float { raw } => .Float { raw: raw }
+        .Str { value, context } => {
+            ctx.merge(context)
+            .Str { value: value }
+        }
+        .Path { value } => .Path { value: value }
+        .List { items } => {
+            let out = Vec.with_capacity<nix_expr.value.Value>(items.len())
+            for i in 0..items.len() {
+                out.push(force_deep_thunk_ctx(mut vm, items[i], mut ctx)?)
+            }
+            .List { items: out }
+        }
+        .Attrs { entries } => {
+            if entries.get_cloned("outPath") is .Some(op_tid) {
+                return force_deep_thunk_ctx(mut vm, op_tid, mut ctx)?
+            }
+            let pairs = entries.entries_cloned()
+            let out = Vec.with_capacity<(str, nix_expr.value.Value)>(pairs.len())
+            for i in 0..pairs.len() {
+                out.push((pairs[i].0.clone(), force_deep_thunk_ctx(mut vm, pairs[i].1, mut ctx)?))
+            }
+            .Attrs { entries: out }
+        }
+        .Closure { .. } => .Null
+        .PrimOp { .. } => .Null
     }
 }
 
