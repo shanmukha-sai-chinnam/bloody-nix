@@ -1,0 +1,46 @@
+namespace nix_builder.sandbox_plan
+
+test "clone_flags_for isolates network for hermetic builds and preserves it for FODs" {
+    let hermetic = clone_flags_for(.HermeticOffline, true)
+    assert (hermetic & nix_util_os.linux_namespaces.CLONE_NEWNS) != 0u64
+    assert (hermetic & nix_util_os.linux_namespaces.CLONE_NEWUTS) != 0u64
+    assert (hermetic & nix_util_os.linux_namespaces.CLONE_NEWIPC) != 0u64
+    assert (hermetic & nix_util_os.linux_namespaces.CLONE_NEWPID) != 0u64
+    assert (hermetic & nix_util_os.linux_namespaces.CLONE_NEWNET) != 0u64
+    assert (hermetic & nix_util_os.linux_namespaces.CLONE_NEWUSER) != 0u64
+
+    let fod = clone_flags_for(.FixedOutputNetwork, false)
+    assert (fod & nix_util_os.linux_namespaces.CLONE_NEWNET) == 0u64
+    assert (fod & nix_util_os.linux_namespaces.CLONE_NEWUSER) == 0u64
+    assert (fod & nix_util_os.linux_namespaces.CLONE_NEWNS) != 0u64
+
+    assert clone_flags_for(.Builtin, true) == 0u64
+}
+
+test "build_sandbox_spec binds /proc, writable /build, and read-only store inputs" {
+    let store = nix_store.store_dir_config.default_config()
+    let sp = store.parse_store_path("/nix/store/q790zdjk75hm2cn42nh77pqw4gbv1b88-hello.txt")?
+    let inputs: Vec<nix_store.store_path.StorePath> = [sp]
+    let spec = build_sandbox_spec(
+        .HermeticOffline,
+        store,
+        inputs.view_of(),
+        "/tmp/bnix-build",
+        "/tmp/bnix-root",
+        true,
+        1000u32,
+        100u32,
+    )
+    assert spec.network_isolated
+    assert spec.hostname == "localhost"
+    assert spec.uid_map == "1000 1000 1\n"
+    assert spec.gid_map == "100 100 1\n"
+    assert spec.mounts.len() == 3u64
+    assert spec.mounts[0].fs_type == "proc"
+    assert spec.mounts[1].source == "/tmp/bnix-build"
+    assert (spec.mounts[1].mount_flags & nix_util_os.linux_namespaces.MS_RDONLY) == 0u64
+    assert spec.mounts[2].source == "/nix/store/q790zdjk75hm2cn42nh77pqw4gbv1b88-hello.txt"
+    assert (spec.mounts[2].mount_flags & nix_util_os.linux_namespaces.MS_RDONLY) != 0u64
+    assert spec.pivot_old_root == "/tmp/bnix-root/.old-root"
+    assert spec.dev_nodes.len() == 7u64
+}

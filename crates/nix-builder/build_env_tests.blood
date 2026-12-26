@@ -1,0 +1,74 @@
+namespace nix_builder.build_env
+
+test "classify_derivation distinguishes hermetic, fixed-output, and builtin derivations" {
+    let store = nix_store.store_dir_config.default_config()
+    let out_sp = store.parse_store_path("/nix/store/00000000000000000000000000000000-hello")?
+
+    let hermetic = nix_store.derivations.Derivation {
+        name: "hello",
+        outputs: [
+            nix_store.derivations.NamedOutput {
+                name: "out",
+                output: .InputAddressed { path: out_sp.clone() },
+            },
+        ],
+        input_drvs: [],
+        input_srcs: [],
+        platform: "x86_64-linux",
+        builder: "/bin/sh",
+        args: ["-c", "echo hi > $$out"],
+        env: [("name", "hello"), ("out", "/nix/store/00000000000000000000000000000000-hello")],
+    }
+    assert classify_derivation(hermetic) == .HermeticOffline
+
+    let benv = prepare_build_env(hermetic, store, "/build/tmp", 4u64)?
+    assert benv.env.get_cloned("HOME") == .Some(DEFAULT_HOME)
+    assert benv.env.get_cloned("TZ") == .Some(DEFAULT_TZ)
+    assert benv.env.get_cloned("SOURCE_DATE_EPOCH") == .Some(DEFAULT_SOURCE_DATE_EPOCH)
+    assert benv.env.get_cloned("PATH") == .Some(DEFAULT_PATH)
+    assert benv.env.get_cloned("TMPDIR") == .Some("/build/tmp")
+    assert benv.env.get_cloned("NIX_BUILD_CORES") == .Some("4")
+    assert benv.output_paths.get_cloned("out") == .Some("/nix/store/00000000000000000000000000000000-hello")
+    assert benv.structured_attrs_json == .None
+
+    let envp = benv.as_envp()
+    assert envp.len() == benv.env.len()
+
+    let ca_hash = nix_util.hash.hash_str(.SHA256, "fixed")
+    let fod = nix_store.derivations.Derivation {
+        name: "fetch.txt",
+        outputs: [
+            nix_store.derivations.NamedOutput {
+                name: "out",
+                output: .CAFixed {
+                    ca: nix_store.content_address.ContentAddress {
+                        method: .Text,
+                        hash: ca_hash,
+                    },
+                },
+            },
+        ],
+        input_drvs: [],
+        input_srcs: [],
+        platform: "x86_64-linux",
+        builder: "/bin/sh",
+        args: [],
+        env: [("__structuredAttrs", "1"), ("__json", "{\"name\":\"fetch.txt\"}")],
+    }
+    assert classify_derivation(fod) == .FixedOutputNetwork
+    let fbenv = prepare_build_env(fod, store, "/build/fod", 1u64)?
+    assert fbenv.structured_attrs_json == .Some("{\"name\":\"fetch.txt\"}")
+    assert fbenv.env.get_cloned("NIX_ATTRS_JSON_FILE") == .Some("/build/fod/.attrs.json")
+
+    let builtin = nix_store.derivations.Derivation {
+        name: "fetchurl",
+        outputs: [],
+        input_drvs: [],
+        input_srcs: [],
+        platform: "builtin",
+        builder: "builtin:fetchurl",
+        args: [],
+        env: [],
+    }
+    assert classify_derivation(builtin) == .Builtin
+}

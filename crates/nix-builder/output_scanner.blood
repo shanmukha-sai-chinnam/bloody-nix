@@ -1,0 +1,181 @@
+namespace nix_builder.output_scanner
+
+// Output verification, reference scanning, canonicalisation, and atomic store
+// promotion (Phase C.2 — corresponds to `DerivationBuilder::registerOutputs`).
+//
+// Reuses:
+// - `nix_util.fs_nar.{load_nar_node, hash_fs_file}`
+// - `nix_util.nar.dump_node_archive`
+// - `nix_util.hash.hash_bytes`
+// - `nix_store.path_references.scan_bytes`
+// - `nix_store.content_address.ContentAddress`
+// - `nix_store_os.posix_fs_canonicalise.canonicalise_tree`
+
+/// Metadata collected for a single verified build output.
+@derive(Eq, Show)
+pub struct ScannedOutput {
+    pub name: str
+    pub store_path: nix_store.store_path.StorePath
+    pub nar_hash: nix_util.hash.Hash
+    pub nar_size: u64
+    pub references: Vec<nix_store.store_path.StorePath>
+}
+
+/// Errors raised while scanning, verifying, or promoting a build output.
+@derive(Eq, Show)
+pub enum OutputScanError {
+    MissingOutput { name: str, path: str }
+    HashMismatch {
+        name: str
+        expected: str
+        got: str
+    }
+    UnsupportedMethod { name: str, method: str }
+    FsNar { err: nix_util.fs_nar.FsNarError }
+    Archive { err: nix_util.nar.BadArchive }
+    Canonicalise { err: nix_store_os.posix_fs_canonicalise.CanonicaliseError }
+    Io { op: str, err: std.sys.IoError }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn OutputScanError.message(err: OutputScanError) -> str {
+    match err {
+        .MissingOutput { name, path } => "builder failed to produce output '${name}' at '${path}'"
+        .HashMismatch { name, expected, got } => "hash mismatch in fixed-output derivation output '${name}': expected ${expected}, got ${got}"
+        .UnsupportedMethod { name, method } => "unsupported fixed-output method '${method}' for output '${name}'"
+        .FsNar { err: f } => f.message()
+        .Archive { err: a } => "NAR error: ${a}"
+        .Canonicalise { err: c } => c.message()
+        .Io { op, err: io } => "${op} (${nix_util.error.io_kind_label(io.kind)}): ${io.path}"
+    }
+}
+
+/// Computes the content hash of `output_path` for a `CAFixed` verification check.
+pub fn compute_ca_hash(
+    output_name: str,
+    output_path: str,
+    ca: nix_store.content_address.ContentAddress,
+) -> nix_util.hash.Hash needs { std.sys.Fs } fails { OutputScanError } {
+    let algo = ca.hash.algo
+    match ca.method {
+        .Flat => nix_util.fs_nar.hash_fs_file(output_path, algo) catch {
+            err => { fail .FsNar { err: err } }
+        }
+        .Text => nix_util.fs_nar.hash_fs_file(output_path, algo) catch {
+            err => { fail .FsNar { err: err } }
+        }
+        .NixArchive => {
+            let nar_bytes = nix_util.fs_nar.dump_fs_path(output_path) catch {
+                err => { fail .FsNar { err: err } }
+            }
+            nix_util.hash.hash_bytes(algo, nar_bytes.view_of())
+        }
+        .Git => {
+            fail .UnsupportedMethod { name: output_name.clone(), method: ca.method.render() }
+        }
+    }
+}
+
+/// Scans `staged_path` for store path references in `candidate_refs`, computes
+/// canonical NAR hash & size, and verifies `expected_ca` when present (FOD).
+pub fn scan_and_verify_output(
+    output_name: str,
+    store_path: nix_store.store_path.StorePath,
+    staged_path: str,
+    candidate_refs: Vec<nix_store.store_path.StorePath>,
+    expected_ca: Option<nix_store.content_address.ContentAddress>,
+) -> ScannedOutput needs { std.sys.Fs } fails { OutputScanError } {
+    let exists = std.sys.Fs.exists(staged_path) catch {
+        err => { fail .Io { op: "stat output", err: err } }
+    }
+    if !exists {
+        fail .MissingOutput { name: output_name.clone(), path: staged_path.clone() }
+    }
+
+    if expected_ca is .Some(ca) {
+        let got = compute_ca_hash(output_name, staged_path, ca)?
+        if got != ca.hash {
+            fail .HashMismatch {
+                name: output_name.clone(),
+                expected: ca.hash.to_str(.SRI, true),
+                got: got.to_str(.SRI, true),
+            }
+        }
+    }
+
+    let nar_bytes = nix_util.fs_nar.dump_fs_path(staged_path) catch {
+        err => { fail .FsNar { err: err } }
+    }
+    let nar_hash = nix_util.hash.hash_bytes(.SHA256, nar_bytes.view_of())
+    let refs = nix_store.path_references.scan_bytes(nar_bytes.view_of(), candidate_refs)
+
+    ScannedOutput {
+        name: output_name.clone(),
+        store_path: store_path.clone(),
+        nar_hash: nar_hash,
+        nar_size: nar_bytes.len(),
+        references: refs,
+    }
+}
+
+/// Canonicalises `staged_path` (read-only modes `0444`/`0555`, `mtime = 1`) and
+/// atomically renames it into `final_store_path` (making parent dir if needed).
+/// For directories moved across parents, temporarily grants owner write (`0755`)
+/// on the pinned directory FD across `rename(2)` (matching `unix/file-system.cc`
+/// `movePath`), then restores `0555` and `mtime = 1` via `canonicalise_fd`.
+/// If `final_store_path` already exists, leaves it intact (idempotent store).
+pub fn canonicalise_and_promote(
+    staged_path: str,
+    final_store_path: str,
+) needs { std.os.Libc, std.sys.Fs } fails { OutputScanError } {
+    nix_store_os.posix_fs_canonicalise.canonicalise_tree(staged_path) catch {
+        err => { fail .Canonicalise { err: err } }
+    }
+    let already_exists = std.sys.Fs.exists(final_store_path) catch {
+        err => { fail .Io { op: "stat store target", err: err } }
+    }
+    if already_exists {
+        return
+    }
+    if nix_util.file_system.dir_of(final_store_path) is .Some(parent) {
+        std.sys.Fs.make_dir_all(parent) catch {
+            err => { fail .Io { op: "mkdir store root", err: err } }
+        }
+    }
+    let st = std.sys.Fs.lstat(staged_path) catch {
+        err => { fail .Io { op: "lstat staged output", err: err } }
+    }
+    if st.kind == .Dir {
+        // Pin the directory inode so we restore canonical 0555 + mtime=1 after rename
+        // (Linux requires u+w on a directory to rename it into a different parent).
+        let raw = std.os.Libc.open(
+            staged_path,
+            std.os.O_RDONLY | std.os.O_CLOEXEC | std.os.o_directory() | std.os.o_nofollow(),
+            0u32,
+        ) catch {
+            err => { fail .Io { op: "open staged dir", err: std.sys.io_of(err.code, staged_path) } }
+        }
+        let dir_fd = std.os.from_raw(raw)
+        defer std.os.close_quiet(move dir_fd)
+        let orig_mode = st.mode.to_u32()
+        let _ = std.os.fchmod(dir_fd.borrow().raw_fd(), orig_mode | 0o200u32) catch {
+            err => { fail .Io { op: "chmod staged dir writable", err: std.sys.io_of(err.code, staged_path) } }
+        }
+        let rename_res: Result<(), std.sys.IoError> = try {
+            std.sys.Fs.rename(staged_path, final_store_path)?
+            .Ok(())
+        } catch {
+            err => .Err(err)
+        }
+        nix_store_os.posix_fs_canonicalise.canonicalise_fd(dir_fd, true) catch {
+            err => { fail .Canonicalise { err: err } }
+        }
+        if rename_res is .Err(io_err) {
+            fail .Io { op: "promote output", err: io_err }
+        }
+        return
+    }
+    std.sys.Fs.rename(staged_path, final_store_path) catch {
+        err => { fail .Io { op: "promote output", err: err } }
+    }
+}

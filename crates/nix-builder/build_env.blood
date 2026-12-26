@@ -1,0 +1,134 @@
+namespace nix_builder.build_env
+
+// Deterministic build environment and FOD/sandbox classification for Nix
+// derivations (Phase C.1 — corresponds to `src/libstore/unix/build/derivation-builder.cc`).
+//
+// Reuses `nix_store.derivations.{Derivation, DerivationOutput}` and
+// `nix_store.store_dir_config.StoreDirConfig`. Zero raw C `extern` symbols.
+
+pub const DEFAULT_HOME: str = "/homeless-shelter"
+pub const DEFAULT_TZ: str = "UTC"
+pub const DEFAULT_SOURCE_DATE_EPOCH: str = "315532800"
+pub const DEFAULT_PATH: str = "/path-not-set"
+pub const DEFAULT_TERM: str = "xterm-256color"
+pub const DEFAULT_BUILD_TOP: str = "/build"
+
+/// Classification of a derivation's sandboxing and network policy.
+@derive(Copy, Eq, Show)
+pub enum SandboxPolicy {
+    /// Standard derivation: full namespace isolation, network disabled.
+    HermeticOffline
+    /// Fixed-output derivation (`CAFixed` output): hash-verified, network allowed.
+    FixedOutputNetwork
+    /// Builtin derivation (`builtin:*` builder): executed internally.
+    Builtin
+}
+
+/// Deterministic environment produced for running a derivation builder.
+@derive(Eq, Show)
+pub struct BuildEnv {
+    pub policy: SandboxPolicy
+    pub build_dir: str
+    pub store_dir: str
+    pub env: std.BTreeMap<str, str>
+    pub structured_attrs_json: Option<str>
+    pub output_paths: std.BTreeMap<str, str>
+}
+
+/// Classifies `drv` into `Builtin`, `FixedOutputNetwork`, or `HermeticOffline`
+/// matching Nix's `BasicDerivation::isFixedOutput()` / `isBuiltin()`.
+pub fn classify_derivation(drv: nix_store.derivations.Derivation) -> SandboxPolicy {
+    if drv.is_builtin() {
+        return .Builtin
+    }
+    if drv.outputs.is_empty() {
+        return .HermeticOffline
+    }
+    let all_fixed = for i in 0..drv.outputs.len() {
+        if !(drv.outputs[i].output is .CAFixed { .. }) {
+            break false
+        }
+    } else {
+        true
+    }
+    if all_fixed {
+        .FixedOutputNetwork
+    } else {
+        .HermeticOffline
+    }
+}
+
+/// Builds the exact sorted, deterministic environment for `drv`.
+///
+/// Always overrides volatile host variables (`HOME`, `TZ`, `SOURCE_DATE_EPOCH`,
+/// `PATH`, `TMPDIR`, `TEMPDIR`, `TMP`, `TEMP`, `NIX_BUILD_TOP`, `NIX_STORE`,
+/// `TERM`, `NIX_BUILD_CORES`) and preserves derivation `env` entries (extracting
+/// `__json` when `__structuredAttrs` is enabled).
+pub fn prepare_build_env(
+    drv: nix_store.derivations.Derivation,
+    store: nix_store.store_dir_config.StoreDirConfig,
+    build_dir: str,
+    build_cores: u64,
+) -> BuildEnv fails { nix_store.derivations.DerivationError } {
+    let policy = classify_derivation(drv)
+    let env = std.BTreeMap.new<str, str>()
+    let structured_json: Option<str> = .None
+    let is_structured = false
+
+    // Seed derivation-declared env vars first.
+    for i in 0..drv.env.len() {
+        let k = drv.env[i].0
+        let v = drv.env[i].1
+        if k == "__structuredAttrs" && v == "1" {
+            is_structured = true
+        }
+        if k == "__json" {
+            structured_json = .Some(v.clone())
+        }
+        let _ = env.insert(k.clone(), v.clone())
+    }
+
+    // Resolve known output paths (`InputAddressed` or `CAFixed`).
+    let output_paths = std.BTreeMap.new<str, str>()
+    for i in 0..drv.outputs.len() {
+        let named = drv.outputs[i]
+        if named.output.store_path(store, drv.name, named.name)? is .Some(sp) {
+            let rendered = store.print_store_path(sp)
+            let _ = output_paths.insert(named.name.clone(), rendered.clone())
+            let _ = env.insert(named.name.clone(), rendered)
+        }
+    }
+
+    // Override deterministic builder hygiene variables (matching Nix).
+    let _ = env.insert("HOME", DEFAULT_HOME.clone())
+    let _ = env.insert("TZ", DEFAULT_TZ.clone())
+    let _ = env.insert("SOURCE_DATE_EPOCH", DEFAULT_SOURCE_DATE_EPOCH.clone())
+    let _ = env.insert("PATH", DEFAULT_PATH.clone())
+    let _ = env.insert("TERM", DEFAULT_TERM.clone())
+    let _ = env.insert("NIX_STORE", store.store_dir.clone())
+    let _ = env.insert("NIX_BUILD_TOP", build_dir.clone())
+    let _ = env.insert("TMPDIR", build_dir.clone())
+    let _ = env.insert("TEMPDIR", build_dir.clone())
+    let _ = env.insert("TMP", build_dir.clone())
+    let _ = env.insert("TEMP", build_dir.clone())
+    let _ = env.insert("NIX_BUILD_CORES", "${build_cores}")
+    if is_structured {
+        let _ = env.insert("NIX_ATTRS_JSON_FILE", nix_util.fs_nar.join_path(build_dir, ".attrs.json"))
+        let _ = env.insert("NIX_ATTRS_SH_FILE", nix_util.fs_nar.join_path(build_dir, ".attrs.sh"))
+    }
+
+    BuildEnv {
+        policy: policy,
+        build_dir: build_dir.clone(),
+        store_dir: store.store_dir.clone(),
+        env: env,
+        structured_attrs_json: structured_json,
+        output_paths: output_paths,
+    }
+}
+
+/// Renders `benv.env` into sorted `"KEY=VALUE"` lines reusing
+/// `nix_util_os.processes_os.prepare_environment_strings`.
+pub fn BuildEnv.as_envp(benv: BuildEnv) -> Vec<str> {
+    nix_util_os.processes_os.prepare_environment_strings(benv.env)
+}

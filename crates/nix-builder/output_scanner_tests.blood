@@ -1,0 +1,60 @@
+namespace nix_builder.output_scanner
+
+test "scan_and_verify_output finds refs, verifies FOD hash, rejects mismatch, and promotes atomically" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bnix-scan-")?
+        defer tmp.close_quiet()
+
+        let store = nix_store.store_dir_config.default_config()
+        let dep_sp = store.parse_store_path("/nix/store/q790zdjk75hm2cn42nh77pqw4gbv1b88-hello.txt")?
+        let out_sp = store.parse_store_path("/nix/store/00000000000000000000000000000000-consumer")?
+
+        let staged = tmp.join("staged-out")?
+        std.sys.Fs.make_dir_all(staged)?
+        std.sys.Fs.write(
+            tmp.join("staged-out/ref.txt")?,
+            std.bytes.of_str("uses /nix/store/q790zdjk75hm2cn42nh77pqw4gbv1b88-hello.txt\n"),
+        )?
+
+        let candidates: Vec<nix_store.store_path.StorePath> = [dep_sp.clone()]
+        let scanned = scan_and_verify_output("out", out_sp, staged, candidates, .None)?
+        assert scanned.references == [dep_sp]
+        assert scanned.nar_size > 0u64
+
+        // Matching FOD recursive NAR hash passes.
+        let good_ca = nix_store.content_address.ContentAddress {
+            method: .NixArchive,
+            hash: scanned.nar_hash.clone(),
+        }
+        let verified = scan_and_verify_output("out", out_sp, staged, candidates, .Some(good_ca))?
+        assert verified.nar_hash == scanned.nar_hash
+
+        // Mismatched FOD hash fails cleanly.
+        let bad_hash = nix_util.hash.hash_str(.SHA256, "wrong")
+        let bad_ca = nix_store.content_address.ContentAddress {
+            method: .NixArchive,
+            hash: bad_hash,
+        }
+        let mismatch = try {
+            let _ = scan_and_verify_output("out", out_sp, staged, candidates, .Some(bad_ca))?
+            false
+        } catch {
+            OutputScanError.HashMismatch { .. } => true
+            OutputScanError.MissingOutput { .. } => false
+            OutputScanError.UnsupportedMethod { .. } => false
+            OutputScanError.FsNar { .. } => false
+            OutputScanError.Archive { .. } => false
+            OutputScanError.Canonicalise { .. } => false
+            OutputScanError.Io { .. } => false
+        }
+        assert mismatch
+
+        // Canonicalise & promote atomically into temp store directory.
+        let final_path = tmp.join("store/00000000000000000000000000000000-consumer")?
+        canonicalise_and_promote(staged, final_path)?
+        assert !std.sys.Fs.exists(staged)?
+        assert std.sys.Fs.exists(final_path)?
+        // Restore write bit so TempDir cleanup can remove canonicalised 0555 dir.
+        nix_store_os.posix_fs_canonicalise.make_writable_tree(final_path)?
+    }
+}

@@ -1,0 +1,167 @@
+namespace nix_builder.local_builder
+
+// Local hermetic derivation builder engine (Phase C.3).
+//
+// Executes a `nix_store.derivations.Derivation` inside an isolated temporary
+// build directory with deterministic hygiene env (`nix_builder.build_env`),
+// captures combined build log, verifies exit status (`nix_util.processes`),
+// scans outputs for references & FOD hashes (`nix_builder.output_scanner`),
+// canonicalises (`0444`/`0555`, `mtime=1`), and promotes atomically into
+// `store_root`.
+//
+// Notes:
+// - Maps virtual `store.store_dir` output paths onto `store_root` (enabling
+//   unprivileged tests and staged BloodyOS rootfs builds without touching the
+//   host `/nix/store`).
+// - For root/unprivileged-userns Linux sandbox execution, `sandbox_plan` emits
+//   the exact `clone(2)` / bind-mount / `uid_map` / `pivot_root` plan.
+
+/// Outcome of executing a derivation build.
+@derive(Eq, Show)
+pub struct BuildOutcome {
+    pub drv_name: str
+    pub policy: nix_builder.build_env.SandboxPolicy
+    pub status: std.sys.Exit
+    pub build_log: str
+    pub outputs: Vec<nix_builder.output_scanner.ScannedOutput>
+}
+
+/// Errors raised during local derivation execution.
+@derive(Eq, Show)
+pub enum BuildError {
+    Derivation { err: nix_store.derivations.DerivationError }
+    BuilderFailed { drv_name: str, status: std.sys.Exit, log: str }
+    UnsupportedBuiltin { builder: str }
+    OutputScan { err: nix_builder.output_scanner.OutputScanError }
+    Io { op: str, err: std.sys.IoError }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn BuildError.message(err: BuildError) -> str {
+    match err {
+        .Derivation { err: d } => d.message()
+        .BuilderFailed { drv_name, status, log } => "builder for '${drv_name}' failed ${nix_util.processes.status_to_string(status)}: ${log}"
+        .UnsupportedBuiltin { builder } => "unsupported builtin builder '${builder}'"
+        .OutputScan { err: o } => o.message()
+        .Io { op, err: io } => "${op} (${nix_util.error.io_kind_label(io.kind)}): ${io.path}"
+    }
+}
+
+/// Builds `drv` locally into `store_root` using `work_dir` for scratch build
+/// state and staging outputs, returning verified `ScannedOutput` metadata.
+pub fn build_derivation_local(
+    drv: nix_store.derivations.Derivation,
+    store: nix_store.store_dir_config.StoreDirConfig,
+    store_root: str,
+    work_dir: str,
+    available_inputs: Vec<nix_store.store_path.StorePath>,
+) -> BuildOutcome needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails { BuildError } {
+    let policy = nix_builder.build_env.classify_derivation(drv)
+    if policy == .Builtin {
+        fail .UnsupportedBuiltin { builder: drv.builder.clone() }
+    }
+
+    let build_dir = nix_util.fs_nar.join_path(work_dir, "build")
+    let stage_dir = nix_util.fs_nar.join_path(work_dir, "outputs")
+    std.sys.Fs.make_dir_all(build_dir) catch {
+        err => { fail .Io { op: "mkdir build_dir", err: err } }
+    }
+    std.sys.Fs.make_dir_all(stage_dir) catch {
+        err => { fail .Io { op: "mkdir stage_dir", err: err } }
+    }
+    std.sys.Fs.make_dir_all(store_root) catch {
+        err => { fail .Io { op: "mkdir store_root", err: err } }
+    }
+
+    let benv = nix_builder.build_env.prepare_build_env(drv, store, build_dir, 1u64) catch {
+        err => { fail .Derivation { err: err } }
+    }
+
+    // Write `.attrs.json` when `__structuredAttrs` is enabled.
+    if benv.structured_attrs_json is .Some(json_text) {
+        let json_path = nix_util.fs_nar.join_path(build_dir, ".attrs.json")
+        std.sys.Fs.write(json_path, std.bytes.of_str(json_text)) catch {
+            err => { fail .Io { op: "write .attrs.json", err: err } }
+        }
+    }
+
+    // Build staged output mapping & candidate reference list (inputs + own outputs).
+    let staged_paths = Vec.with_capacity<str>(drv.outputs.len())
+    let out_sps = Vec.with_capacity<nix_store.store_path.StorePath>(drv.outputs.len())
+    let out_cas = Vec.with_capacity<Option<nix_store.content_address.ContentAddress>>(drv.outputs.len())
+    let candidate_refs = available_inputs.clone()
+
+    for i in 0..drv.outputs.len() {
+        let named = drv.outputs[i]
+        let .Some(sp) = named.output.store_path(store, drv.name, named.name) catch {
+            err => { fail .Derivation { err: err } }
+        } else {
+            fail .Derivation { err: .Format { message: "floating/deferred output '${named.name}' unsupported in local builder" } }
+        }
+        let staged = nix_util.fs_nar.join_path(stage_dir, named.name)
+        staged_paths.push(staged)
+        out_sps.push(sp.clone())
+        candidate_refs.push(sp.clone())
+        let ca_opt: Option<nix_store.content_address.ContentAddress> = match named.output {
+            .CAFixed { ca } => .Some(ca.clone())
+            _ => .None
+        }
+        out_cas.push(ca_opt)
+    }
+
+    // Spawn builder with scrubbed/deterministic env, remapping output vars to staged dirs.
+    let cmd = std.sys.command(drv.builder)
+    for a in 0..drv.args.len() {
+        std.sys.arg(mut cmd, drv.args[a])
+    }
+    std.sys.in_dir(mut cmd, build_dir)
+    let env_map = benv.env.clone()
+    for o in 0..drv.outputs.len() {
+        let _ = env_map.insert(drv.outputs[o].name.clone(), staged_paths[o].clone())
+    }
+    // Remap declared input paths to `store_root/<base_name>` when present locally.
+    for k in 0..available_inputs.len() {
+        let isp = available_inputs[k]
+        let real_input = nix_util.fs_nar.join_path(store_root, isp.base_name)
+        if k == 0u64 {
+            let _ = env_map.insert("NIX_INPUT_0", real_input)
+        }
+    }
+    cmd.env = .Some(nix_util_os.processes_os.prepare_environment_strings(env_map))
+
+    let output = std.sys.Process.run_status(cmd) catch {
+        err => { fail .Io { op: "spawn builder '${drv.builder}'", err: err } }
+    }
+    let log = "${output.stdout}${output.stderr}"
+    if !nix_util.processes.status_ok(output.status) {
+        fail .BuilderFailed { drv_name: drv.name.clone(), status: output.status, log: log }
+    }
+
+    // Verify, scan references, canonicalise, and atomically promote each output.
+    let results = Vec.with_capacity<nix_builder.output_scanner.ScannedOutput>(drv.outputs.len())
+    for i in 0..drv.outputs.len() {
+        let named = drv.outputs[i]
+        let scanned = nix_builder.output_scanner.scan_and_verify_output(
+            named.name,
+            out_sps[i],
+            staged_paths[i],
+            candidate_refs,
+            out_cas[i],
+        ) catch {
+            err => { fail .OutputScan { err: err } }
+        }
+        let final_path = nix_util.fs_nar.join_path(store_root, out_sps[i].base_name)
+        nix_builder.output_scanner.canonicalise_and_promote(staged_paths[i], final_path) catch {
+            err => { fail .OutputScan { err: err } }
+        }
+        results.push(scanned)
+    }
+
+    BuildOutcome {
+        drv_name: drv.name.clone(),
+        policy: policy,
+        status: output.status,
+        build_log: log,
+        outputs: results,
+    }
+}

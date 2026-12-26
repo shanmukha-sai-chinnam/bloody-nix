@@ -1,0 +1,140 @@
+namespace nix_builder.sandbox_plan
+
+// Declarative Linux sandbox specification (Phase C.1 — reuses
+// `nix_util_os.linux_namespaces` clone/mount flags and `nix_builder.build_env`).
+//
+// Defines the exact namespace bitmask, bind mounts (read-only store inputs,
+// writable build dir, minimal `/proc` & `/dev`), `uid_map`/`gid_map` entries,
+// `pivot_root` target, and network isolation policy enforced by the builder.
+
+pub const SANDBOX_BUILD_UID: u32 = 1000u32
+pub const SANDBOX_BUILD_GID: u32 = 100u32
+
+/// Single mount entry inside the builder's private mount namespace.
+@derive(Eq, Show)
+pub struct BindMount {
+    pub source: str
+    pub target: str
+    pub mount_flags: u64
+    pub fs_type: str
+}
+
+/// Complete Linux namespace + mount + credential sandbox specification.
+@derive(Eq, Show)
+pub struct SandboxSpec {
+    pub clone_flags: u64
+    pub network_isolated: bool
+    pub use_user_ns: bool
+    pub uid_map: str
+    pub gid_map: str
+    pub chroot_root: str
+    pub pivot_old_root: str
+    pub hostname: str
+    pub domainname: str
+    pub mounts: Vec<BindMount>
+    pub dev_nodes: Vec<str>
+}
+
+/// Formats a Linux `/proc/<pid>/uid_map` or `gid_map` single-entry mapping line.
+pub fn format_id_map(inside_id: u32, outside_id: u32, count: u32) -> str {
+    "${inside_id} ${outside_id} ${count}\n"
+}
+
+/// Computes the `clone(2)` / `unshare(2)` namespace flags for `policy`.
+///
+/// - `HermeticOffline`: `NEWNS | NEWUTS | NEWIPC | NEWNET | NEWPID` (+ `NEWUSER` if requested)
+/// - `FixedOutputNetwork`: omits `CLONE_NEWNET` so hash-verified fetches can reach the network
+/// - `Builtin`: `0` (in-process builtin executor)
+pub fn clone_flags_for(policy: nix_builder.build_env.SandboxPolicy, use_user_ns: bool) -> u64 {
+    if policy == .Builtin {
+        return 0u64
+    }
+    let flags = nix_util_os.linux_namespaces.CLONE_NEWNS
+        | nix_util_os.linux_namespaces.CLONE_NEWUTS
+        | nix_util_os.linux_namespaces.CLONE_NEWIPC
+        | nix_util_os.linux_namespaces.CLONE_NEWPID
+    if policy == .HermeticOffline {
+        flags = flags | nix_util_os.linux_namespaces.CLONE_NEWNET
+    }
+    if use_user_ns {
+        flags = flags | nix_util_os.linux_namespaces.CLONE_NEWUSER
+    }
+    flags
+}
+
+/// Builds the full `SandboxSpec` for a derivation build with read-only binds
+/// for every store input in `input_paths`, writable `build_dir`, minimal `/proc`
+/// & `/dev` nodes, and deterministic hostname `"localhost"`.
+pub fn build_sandbox_spec(
+    policy: nix_builder.build_env.SandboxPolicy,
+    store: nix_store.store_dir_config.StoreDirConfig,
+    input_paths: [nix_store.store_path.StorePath],
+    host_build_dir: str,
+    chroot_root: str,
+    use_user_ns: bool,
+    host_uid: u32,
+    host_gid: u32,
+) -> SandboxSpec {
+    let ro_bind = nix_util_os.linux_namespaces.MS_BIND
+        | nix_util_os.linux_namespaces.MS_REC
+        | nix_util_os.linux_namespaces.MS_RDONLY
+        | nix_util_os.linux_namespaces.MS_NOSUID
+    let rw_bind = nix_util_os.linux_namespaces.MS_BIND
+        | nix_util_os.linux_namespaces.MS_NOSUID
+
+    let mounts = Vec.with_capacity<BindMount>(input_paths.len() + 3u64)
+
+    // Minimal `/proc` (no host PIDs thanks to CLONE_NEWPID).
+    mounts.push(BindMount {
+        source: "proc",
+        target: nix_util.fs_nar.join_path(chroot_root, "proc"),
+        mount_flags: nix_util_os.linux_namespaces.MS_NOSUID
+            | nix_util_os.linux_namespaces.MS_NODEV
+            | nix_util_os.linux_namespaces.MS_NOEXEC,
+        fs_type: "proc",
+    })
+
+    // Writable build directory bound at `/build`.
+    mounts.push(BindMount {
+        source: host_build_dir.clone(),
+        target: nix_util.fs_nar.join_path(chroot_root, "build"),
+        mount_flags: rw_bind,
+        fs_type: "none",
+    })
+
+    // Read-only binds for every declared input store object.
+    for i in 0..input_paths.len() {
+        let p = store.print_store_path(input_paths[i])
+        let rel = nix_util.split.split_prefix(p, "/") ?? p
+        mounts.push(BindMount {
+            source: p.clone(),
+            target: nix_util.fs_nar.join_path(chroot_root, rel),
+            mount_flags: ro_bind,
+            fs_type: "none",
+        })
+    }
+
+    let dev_nodes: Vec<str> = [
+        "/dev/null",
+        "/dev/zero",
+        "/dev/full",
+        "/dev/urandom",
+        "/dev/random",
+        "/dev/tty",
+        "/dev/kvm",
+    ]
+
+    SandboxSpec {
+        clone_flags: clone_flags_for(policy, use_user_ns),
+        network_isolated: policy == .HermeticOffline,
+        use_user_ns: use_user_ns,
+        uid_map: if use_user_ns { format_id_map(SANDBOX_BUILD_UID, host_uid, 1u32) } else { "" },
+        gid_map: if use_user_ns { format_id_map(SANDBOX_BUILD_GID, host_gid, 1u32) } else { "" },
+        chroot_root: chroot_root.clone(),
+        pivot_old_root: nix_util.fs_nar.join_path(chroot_root, ".old-root"),
+        hostname: "localhost",
+        domainname: "(none)",
+        mounts: mounts,
+        dev_nodes: dev_nodes,
+    }
+}

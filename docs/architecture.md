@@ -52,6 +52,13 @@ bloody-nix/
     ├── bloody-nix-hash/
     │   ├── package.blood
     │   └── main.blood
+    ├── nix-builder/
+    │   ├── package.blood
+    │   ├── build_env.blood
+    │   ├── local_builder.blood
+    │   ├── output_scanner.blood
+    │   ├── sandbox_plan.blood
+    │   └── *_tests.blood
     ├── nix-expr/
     │   ├── package.blood
     │   ├── ast.blood

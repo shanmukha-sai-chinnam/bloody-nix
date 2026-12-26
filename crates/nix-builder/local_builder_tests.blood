@@ -1,0 +1,100 @@
+namespace nix_builder.local_builder
+
+test "hermetic multi-step derivation (d1 -> d2) builds reproducibly with reference retention" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.with_prefix("bnix-build-")?
+        defer tmp.close_quiet()
+
+        let store = nix_store.store_dir_config.default_config()
+        let d1_sp = store.parse_store_path("/nix/store/11111111111111111111111111111111-step1")?
+        let d2_sp = store.parse_store_path("/nix/store/22222222222222222222222222222222-step2")?
+
+        let d1 = nix_store.derivations.Derivation {
+            name: "step1",
+            outputs: [
+                nix_store.derivations.NamedOutput {
+                    name: "out",
+                    output: .InputAddressed { path: d1_sp.clone() },
+                },
+            ],
+            input_drvs: [],
+            input_srcs: [],
+            platform: "x86_64-linux",
+            builder: "/bin/sh",
+            args: ["-c", "echo 'bloody-nix-repro' > \"$$out\""],
+            env: [("name", "step1")],
+        }
+
+        let d2 = nix_store.derivations.Derivation {
+            name: "step2",
+            outputs: [
+                nix_store.derivations.NamedOutput {
+                    name: "out",
+                    output: .InputAddressed { path: d2_sp.clone() },
+                },
+            ],
+            input_drvs: [
+                nix_store.derivations.InputDrv { path: d1_sp.clone(), outputs: ["out"] },
+            ],
+            input_srcs: [],
+            platform: "x86_64-linux",
+            builder: "/bin/sh",
+            args: ["-c", "mkdir \"$$out\"; cat \"$$NIX_INPUT_0\" > \"$$out/msg\"; echo \"$$DEP\" > \"$$out/ref\""],
+            env: [
+                ("name", "step2"),
+                ("DEP", store.print_store_path(d1_sp)),
+            ],
+        }
+
+        let store_a = tmp.join("store-a")?
+        let store_b = tmp.join("store-b")?
+
+        let r1_a = build_derivation_local(d1, store, store_a, tmp.join("work-1a")?, [])?
+        let r2_a = build_derivation_local(d2, store, store_a, tmp.join("work-2a")?, [d1_sp.clone()])?
+        let r1_b = build_derivation_local(d1, store, store_b, tmp.join("work-1b")?, [])?
+        let r2_b = build_derivation_local(d2, store, store_b, tmp.join("work-2b")?, [d1_sp.clone()])?
+
+        // Bit-for-bit reproducible NAR hashes & sizes across independent builds.
+        assert r1_a.outputs[0].nar_hash == r1_b.outputs[0].nar_hash
+        assert r1_a.outputs[0].nar_size == r1_b.outputs[0].nar_size
+        assert r2_a.outputs[0].nar_hash == r2_b.outputs[0].nar_hash
+        assert r2_a.outputs[0].nar_size == r2_b.outputs[0].nar_size
+        // Runtime reference to d1 retained in d2.
+        assert r2_a.outputs[0].references == [d1_sp.clone()]
+
+        // Failing builder returns typed BuildError.BuilderFailed with captured log.
+        let bad = nix_store.derivations.Derivation {
+            name: "fail-step",
+            outputs: [
+                nix_store.derivations.NamedOutput {
+                    name: "out",
+                    output: .InputAddressed { path: d1_sp.clone() },
+                },
+            ],
+            input_drvs: [],
+            input_srcs: [],
+            platform: "x86_64-linux",
+            builder: "/bin/sh",
+            args: ["-c", "echo boom >&2; exit 42"],
+            env: [("name", "fail-step")],
+        }
+        let work_bad = tmp.join("work-bad")?
+        let failed = try {
+            let _ = build_derivation_local(bad, store, store_a, work_bad, [])?
+            false
+        } catch {
+            BuildError.BuilderFailed { drv_name, status, log } => {
+                drv_name == "fail-step" && status == .Code { code: 42u8 } && log.contains("boom")
+            }
+            BuildError.Derivation { .. } => false
+            BuildError.UnsupportedBuiltin { .. } => false
+            BuildError.OutputScan { .. } => false
+            BuildError.Io { .. } => false
+        }
+        assert failed
+
+        // Restore write bits so TempDir cleanup removes canonicalised store dirs.
+        nix_store_os.posix_fs_canonicalise.make_writable_tree(store_a)?
+        nix_store_os.posix_fs_canonicalise.make_writable_tree(store_b)?
+    }
+}

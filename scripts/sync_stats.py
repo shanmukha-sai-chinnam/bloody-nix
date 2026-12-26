@@ -18,6 +18,7 @@ CRATES = [
     ("nix_store", "crates/nix-store"),
     ("nix_store_os", "crates/nix-store-os"),
     ("nix_expr", "crates/nix-expr"),
+    ("nix_builder", "crates/nix-builder"),
 ]
 
 
@@ -186,7 +187,8 @@ def main():
         f"`nix_util_os` (`{mods['nix_util_os']}`) · "
         f"`nix_store` (`{mods['nix_store']}`) · "
         f"`nix_store_os` (`{mods['nix_store_os']}`) · "
-        f"`nix_expr` (`{mods['nix_expr']}`) · `bloody-nix-eval`"
+        f"`nix_expr` (`{mods['nix_expr']}`) · "
+        f"`nix_builder` (`{mods['nix_builder']}`) · `bloody-nix-eval`"
     )
 
     errors = []
@@ -274,8 +276,8 @@ def main():
         [
             (
                 "og:description",
-                r'\d+ modules across \d+ crates \(nix_util, nix_util_os, nix_store, nix_store_os, nix_expr\), \d+/\d+ tests passing\.',
-                f"{total_m} modules across {crate_n} crates (nix_util, nix_util_os, nix_store, nix_store_os, nix_expr), {total_t}/{total_t} tests passing.",
+                r'\d+ modules across \d+ crates \(nix_util, nix_util_os, nix_store, nix_store_os, nix_expr(?:, nix_builder)?\), \d+/\d+ tests passing\.',
+                f"{total_m} modules across {crate_n} crates (nix_util, nix_util_os, nix_store, nix_store_os, nix_expr, nix_builder), {total_t}/{total_t} tests passing.",
             ),
             (
                 "drawer modules",

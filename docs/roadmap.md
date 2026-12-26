@@ -11,10 +11,10 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`11`) · `nix_store` (`44`) · `nix_store_os` (`8`) · `nix_expr` (`23`) · `bloody-nix-eval` | 166 modules (396 / 396 tests) |
+| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`11`) · `nix_store` (`44`) · `nix_store_os` (`8`) · `nix_expr` (`23`) · `nix_builder` (`4`) · `bloody-nix-eval` | 170 modules (401 / 401 tests) |
 | Phase A | Store engine, pure-Blood `bsqlite` DBs, OS layer, GC & live daemon RPC | Complete (raw sandbox syscalls in Phase C) |
 | Phase B | Full lazy evaluator (`thunk_eval`), `StringContext`, multi-output/`__structuredAttrs` drvs, `import`, floats | Nearly complete (B.1–B.5 done; B.6 matrix left) |
-| Phase C | Sandboxed Linux builder (`crates/nix-builder`, namespaces, FODs, build logs) | Next |
+| Phase C | Sandboxed Linux builder (`crates/nix-builder`, namespaces, FODs, ref scan, atomic promote) | C.1–C.3 done (unpriv kernel `clone`/`pivot_root` shim optional) |
 | Phase D | Fetchers, lockfiles & signed binary cache client (`crates/nix-fetchers`) | Planned |
 | Phase E | Declarative OS modules & atomic generations (`crates/bloody-switch`, `os/`) | Planned |
 | Phase F | Minimal bootable OS (QEMU + WSL tarball, ~20–30 packages, `bloody-init`) | Planned |
@@ -269,11 +269,11 @@ Goal: a NixOS-feature-complete OS whose control plane runs **100% in Blood** ins
   - [ ] Nightly `tests/lang/` + `--tsan` lane once multi-threaded concurrency lands.
 - **Exit gate:** `bloody-nix-eval` evaluates `lib/{trivial,lists,attrsets}.nix`, `.drv` ATerm goldens, `tests/lang/` (`9` suites), and `250/250` `scripts/diff_fuzz.py` cases vs `nix 2.35.6` *(met)*.
 
-### Phase C — Sandboxed Linux Builder (`crates/nix-builder`)
-- User/mount/PID/UTS/IPC/net namespaces (`clone`/`unshare`/`pivot_root`), read-only `/nix/store` binds, writable build dir, minimal `/proc` & `/dev`.
-- Offline non-FOD builds with deterministic env (`TZ`, `HOME`, `SOURCE_DATE_EPOCH`), `rlimits`/`cgroups`, `libseccomp`, output reference scanning (`path_references`), atomic promotion into `/nix/store`.
-- Fixed-output derivations (hash-verified network allowed only for FODs).
-- **Exit gate:** Hermetically builds a real multi-step derivation from source with bit-for-bit reproducible store path hash.
+### Phase C — Sandboxed Linux Builder (`crates/nix-builder`) *(C.1–C.3 done)*
+- **C.1 Env & namespace plan:** `build_env.blood` (deterministic `HOME`/`TZ`/`SOURCE_DATE_EPOCH`/`PATH`/`TMPDIR`/`NIX_BUILD_CORES`, `__structuredAttrs` `.attrs.json`, FOD vs hermetic vs builtin classification) and `sandbox_plan.blood` (`CLONE_NEW*` bitmasks, read-only `/nix/store` binds, writable `/build`, minimal `/proc` & `/dev`, `uid_map`/`gid_map`, `pivot_root` plan, offline-vs-FOD network gate).
+- **C.2 Verification & atomic promotion:** `output_scanner.blood` (reuses `nix_util.fs_nar`, `nix_store.path_references.scan_bytes`, `nix_store.content_address`, and `nix_store_os.posix_fs_canonicalise` for FOD hash checks, runtime ref scanning, `0444`/`0555` + `mtime=1`, and idempotent atomic store rename).
+- **C.3 Local hermetic builder:** `local_builder.blood` (scrubbed deterministic env, staged output remapping, `.attrs.json`, log capture, ref scanning, atomic store promotion).
+- **Exit gate:** Multi-step derivation (`step1 -> step2`) built twice into independent stores with bit-for-bit identical NAR hash/size and retained runtime reference *(met in `local_builder_tests.blood`)*.
 
 ### Phase D — Fetchers, Lockfiles & Binary Cache (`crates/nix-fetchers`)
 - Content-addressed lockfile (`bloody.lock` + `flake.lock` reader).

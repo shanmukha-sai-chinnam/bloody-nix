@@ -5,6 +5,7 @@ Workspace {
         "crates/nix-store",
         "crates/nix-store-os",
         "crates/nix-expr",
+        "crates/nix-builder",
         "crates/bloody-nix-hash",
         "crates/bloody-nix-eval",
         "crates/bloody-nix-store"
