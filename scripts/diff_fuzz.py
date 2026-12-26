@@ -35,7 +35,35 @@ def gen_bool(rng, depth):
 
 
 def gen_expr(rng, depth=2):
-    choice = rng.choice(["int", "bool", "list", "attr", "let", "if", "rec", "update", "has", "lambda", "with_inh"])
+    choice = rng.choice([
+        "int", "bool", "list", "attr", "let", "if", "rec", "update", "has",
+        "lambda", "with_inh", "builtins_list", "builtins_attrs", "builtins_str",
+    ])
+    if choice == "builtins_list":
+        xs = " ".join(str(rng.randint(0, 9)) for _ in range(rng.randint(0, 5)))
+        t = rng.randint(1, 7)
+        op = rng.choice(["sort", "partition", "groupBy"])
+        if op == "sort":
+            return f"builtins.sort (a: b: a < b) [ {xs} ]"
+        if op == "partition":
+            return f"builtins.partition (x: x >= {t}) [ {xs} ]"
+        return f'builtins.groupBy (x: if x >= {t} then "hi" else "lo") [ {xs} ]'
+    if choice == "builtins_attrs":
+        a, b, c = rng.randint(0, 9), rng.randint(0, 9), rng.randint(0, 9)
+        return (
+            f"let s = {{ a = {a}; b = {b}; }}; t = {{ b = {c}; c = {a}; }}; "
+            f"in {{ av = builtins.attrValues s; ia = builtins.intersectAttrs s t; "
+            f"ma = builtins.mapAttrs (k: v: v + 1) s; "
+            f"fa = builtins.functionArgs ({{ x, y ? 1, ... }}: x + y); }}"
+        )
+    if choice == "builtins_str":
+        s = rng.choice(["ab", "aab", "foo-bar", "", "x"])
+        return (
+            f'{{ rs = builtins.replaceStrings [ "" "a" "foo" ] [ "-" "b" "baz" ] "{s}"; '
+            f'ph = builtins.placeholder "{rng.choice(["out", "dev", "lib"])}"; '
+            f'ar = builtins.add {rng.randint(0, 20)} (builtins.mul {rng.randint(0, 5)} (builtins.sub {rng.randint(0, 10)} 3)); '
+            f'lt = builtins.lessThan {rng.randint(0, 9)} {rng.randint(0, 9)}; }}'
+        )
     if choice == "int":
         return gen_int(rng, depth)
     if choice == "bool":
