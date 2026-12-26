@@ -36,8 +36,10 @@ Keep doc counts synced automatically with `python3 ./scripts/sync_stats.py --wri
   - `.agents/skills/bloody-nix-audit/SKILL.md` — x10 correctness, sanitizer, and CLI parity audit
   - `.agents/skills/release-and-pages/SKILL.md` — doc sync, SVG/JS checks, push, and CI/Pages verification
 - Hooks (`.agents/hooks.json`):
-  - `safety_gate.py` (`PreToolUse`) — blocks broken `--engine native --dev` test runs and asks before destructive git/`upstream` commands
-  - `session_context.py` (`SessionStart`) — injects live `HEAD`, crate/module/test counts, Blood version, and cached 24h update check
+  - `safety_gate.py` (`PreToolUse`) — blocks broken `--engine native --dev` test runs, enforces `sync_stats.py --check` + `coverage_audit.sh` on `git commit`/`git push`, and asks before destructive git/`upstream` commands
+  - `session_context.py` (`SessionStart`) — injects live `HEAD`, `sync_stats.py --check` truth/drift flag, top 3 unchecked `[ ]` roadmap items, Blood version, and cached 24h update check
+  - `pre_invocation_drift.py` (`PreInvocation`) — silent when clean; injects `DRIFT_DETECTED` on `invocationNum == 0` if docs/tree/CLIs drifted
+  - `stop_gate.py` (`Stop`) — blocks finishing a dirty turn when `sync_stats.py --check` or `coverage_audit.sh` fails (guarded by `continuationActive`)
 
 ## Scripts (`scripts/`)
 

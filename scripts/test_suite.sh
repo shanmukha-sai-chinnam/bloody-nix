@@ -144,6 +144,21 @@ if [[ "$HAS_NIX" -eq 1 ]]; then
     nix eval --impure --expr "let x = import $ROOT/$lf; in builtins.length (builtins.attrNames x)" >/dev/null
     pass_count=$((pass_count + 1))
   done
+
+  if [[ -d tests/lang ]]; then
+    echo "==> tests/lang/ differential matrix & nix-instantiate --parse checks"
+    for lf in tests/lang/*.nix; do
+      nix-instantiate --parse "$lf" >/dev/null
+      ours="$("$EVAL_BIN" --file "$lf")"
+      theirs="$(nix eval --file "$lf")"
+      if [[ "$ours" != "$theirs" ]]; then
+        echo "FAIL (tests/lang differential): $lf" >&2
+        diff -u <(printf '%s\n' "$theirs") <(printf '%s\n' "$ours") || true
+        exit 1
+      fi
+      pass_count=$((pass_count + 1))
+    done
+  fi
 else
   echo "note: nix not found on PATH; skipping differential nix comparisons"
 fi

@@ -51,8 +51,27 @@ test "thunk_eval catches blackhole infinite recursion and supports lazy tryEval"
     let te_ok = eval_str_lazy("builtins.tryEval (1 + 2)")?
     assert te_ok == .Attrs { entries: [("success", .Bool { value: true }), ("value", .Int { value: 3i64 })] }
 
-    let te_rec = eval_str_lazy("builtins.tryEval (let x = x; in x)")?
-    assert te_rec == .Attrs { entries: [("success", .Bool { value: false }), ("value", .Bool { value: false })] }
+    let te_rec_propagated = try {
+        let _ = eval_str_lazy("builtins.tryEval (let x = x; in x)")?
+        false
+    } catch {
+        LazyEvalError.InfiniteRecursion { .. } => true
+        LazyEvalError.Parse { .. } => false
+        LazyEvalError.TypeError { .. } => false
+        LazyEvalError.UndefinedVar { .. } => false
+        LazyEvalError.AttrMissing { .. } => false
+        LazyEvalError.AssertionFailed { .. } => false
+        LazyEvalError.IntOverflow { .. } => false
+        LazyEvalError.DivisionByZero { .. } => false
+        LazyEvalError.Thrown { .. } => false
+        LazyEvalError.Aborted { .. } => false
+        LazyEvalError.MissingArg { .. } => false
+        LazyEvalError.UnexpectedArg { .. } => false
+        LazyEvalError.IndexOutOfBounds { .. } => false
+        LazyEvalError.EmptyList => false
+        LazyEvalError.DepthExceeded => false
+    }
+    assert te_rec_propagated
 
     // abort must NOT be caught by tryEval.
     let abort_propagated = try {

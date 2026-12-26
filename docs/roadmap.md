@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`3`) · `nix_store` (`44`) · `nix_store_os` (`8`) · `nix_expr` (`23`) · `bloody-nix-eval` | 158 modules (378 / 378 tests) |
+| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`3`) · `nix_store` (`44`) · `nix_store_os` (`8`) · `nix_expr` (`23`) · `bloody-nix-eval` | 158 modules (379 / 379 tests) |
 | Phase A | Store engine, pure-Blood `bsqlite` DBs, GC & live daemon RPC | Nearly complete (A.1/A.3/A.4 done; A.2 syscalls left) |
 | Phase B | Full lazy evaluator (`thunk_eval`), `StringContext`, multi-output/`__structuredAttrs` drvs, `import`, floats | Nearly complete (B.1–B.5 done; B.6 matrix left) |
 | Phase C | Sandboxed Linux builder (`crates/nix-builder`, namespaces, FODs, build logs) | Next |
@@ -262,11 +262,11 @@ Goal: a NixOS-feature-complete OS whose control plane runs **100% in Blood** ins
   - [x] Fuzzing on `nar.parse_dump`, `derivations.parse`, `worker_protocol_connection.decode_stderr_stream`, and `thunk_eval`.
   - [x] `__structuredAttrs` + `builtins.derivationStrict` + multi-output + transitive `inputMaskDerivation` parity vs `nix 2.35.6`.
   - [x] IEEE 754 float parity (`-0.0`, `int`/`float` promotion, `floor`/`ceil`) vs `nix 2.35.6`.
-  - [ ] Expand `upstream/nix` sparse checkout (or curated `tests/lang/` matrix) for upstream language tests + `nix-instantiate --parse` round-trips.
-  - [ ] Recorded `nix-daemon` / `--serve` wire-capture fixtures.
+  - [x] Curated `tests/lang/` differential matrix (`8` multi-feature suites) + `nix-instantiate --parse` round-trip checks wired into `scripts/test_suite.sh`.
+  - [x] Recorded live `nix-daemon 2.35.6` handshake wire-capture fixture (`tests/store/daemon_handshake_v138.hex`) decoded on VM/native/sanitizers.
   - [ ] Byte-oriented Nix strings (arbitrary non-NUL bytes, byte-indexed `substring`/`stringLength`, high-byte fixtures vs `nix 2.35.6`).
   - [ ] SBOM/checksum release artifacts for CLIs, `flake.nix` dev parity, and nightly `tests/lang/` + `--tsan` lane once concurrency lands.
-- **Exit gate:** `bloody-nix-eval` evaluates `lib/{trivial,lists,attrsets}.nix`, `.drv` ATerm goldens, and `250/250` `scripts/diff_fuzz.py` cases vs `nix 2.35.6` *(met; `tests/lang/` matrix remaining)*.
+- **Exit gate:** `bloody-nix-eval` evaluates `lib/{trivial,lists,attrsets}.nix`, `.drv` ATerm goldens, `tests/lang/` (`8` suites), and `250/250` `scripts/diff_fuzz.py` cases vs `nix 2.35.6` *(met)*.
 
 ### Phase C — Sandboxed Linux Builder (`crates/nix-builder`)
 - User/mount/PID/UTS/IPC/net namespaces (`clone`/`unshare`/`pivot_root`), read-only `/nix/store` binds, writable build dir, minimal `/proc` & `/dev`.

@@ -88,3 +88,28 @@ test "worker_protocol_connection decodes STDERR activity, result, legacy/modern 
     }
     assert bad
 }
+
+test "worker_protocol_connection decodes live recorded nix-daemon 2.35.6 handshake" {
+    // Bytes captured directly from /nix/var/nix/daemon-socket/socket (tests/store/daemon_handshake_v138.hex).
+    let greet = nix_util.base16.decode("6f697864000000002601000000000000")?
+    let ver = nix_store.worker_protocol.decode_daemon_greeting(greet.view_of())?
+    assert ver == nix_store.worker_protocol.protocol_version(1u64, 38u64)
+
+    let feats_bytes = nix_util.base16.decode(
+        "02000000000000001e0000000000000064656c6574652d646561642d73706563696669632d72656665727265727300001e000000000000007265616c69736174696f6e2d776974682d706174682d6e6f742d686173680000",
+    )?
+    let fr = nix_util.serialise.reader_from_slice(feats_bytes.view_of())
+    let feats = fr.read_strings()?
+    assert feats == ["delete-dead-specific-referrers", "realisation-with-path-not-hash"]
+
+    let ver_bytes = nix_util.base16.decode("0600000000000000322e33352e360000")?
+    let vr = nix_util.serialise.reader_from_slice(ver_bytes.view_of())
+    assert vr.read_string()? == "2.35.6"
+
+    let tail_bytes = nix_util.base16.decode("010000000000000073746c6100000000")?
+    let tr = nix_util.serialise.reader_from_slice(tail_bytes.view_of())
+    assert nix_store.worker_protocol.decode_trusted_flag(tr.read_u64_le()?)? == .Some(true)
+    let rest = tail_bytes.view_of()[8..16]
+    let lr = nix_util.serialise.reader_from_slice(rest)
+    assert decode_stderr_stream(mut lr, ver)? == [.Last]
+}

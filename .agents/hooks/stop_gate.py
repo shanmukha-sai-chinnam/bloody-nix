@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""Stop hook for bloody-nix: prevents ending a turn with drifted docs/stats/tree/CLIs
+or coverage/smell/duplication failures. Respects continuationActive to avoid loops.
+"""
+import json
+import os
+import subprocess
+import sys
+
+
+def main():
+    try:
+        payload = json.load(sys.stdin)
+    except Exception:
+        sys.stdout.write("{}")
+        return
+
+    if payload.get("continuationActive"):
+        sys.stdout.write("{}")
+        return
+    if payload.get("terminationReason") != "NO_TOOL_CALL":
+        sys.stdout.write("{}")
+        return
+
+    paths = payload.get("workspacePaths") or []
+    root = paths[0] if paths else os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+
+    # Only gate when working tree has uncommitted changes to code/docs/tests.
+    try:
+        st = subprocess.check_output(
+            ["git", "status", "--porcelain"],
+            cwd=root,
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+        ).strip()
+    except Exception:
+        sys.stdout.write("{}")
+        return
+    if not st:
+        sys.stdout.write("{}")
+        return
+
+    checks = [
+        (["python3", "-B", os.path.join(root, "scripts", "sync_stats.py"), "--check"], "sync_stats drift"),
+        (["bash", os.path.join(root, "scripts", "coverage_audit.sh")], "coverage/duplication audit"),
+    ]
+    for argv, label in checks:
+        try:
+            res = subprocess.run(argv, cwd=root, capture_output=True, text=True, timeout=4)
+        except Exception:
+            continue
+        if res.returncode != 0:
+            detail = (res.stderr or res.stdout).strip().replace("\n", " | ")[:400]
+            sys.stdout.write(json.dumps({
+                "decision": "continue",
+                "reason": f"bloody-nix stop gate failed ({label}): {detail}. Fix before finishing.",
+            }))
+            return
+
+    sys.stdout.write("{}")
+
+
+if __name__ == "__main__":
+    main()

@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ./hooks/safety_gate.py",
+            "command": "python3 -B ./hooks/safety_gate.py",
             "timeout": 5
           }
         ]
@@ -17,7 +17,25 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "python3 ./hooks/session_context.py",
+        "command": "python3 -B ./hooks/session_context.py",
+        "timeout": 5
+      }
+    ]
+  },
+  "bloody-nix-pre-invocation-drift": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python3 -B ./hooks/pre_invocation_drift.py",
+        "timeout": 5
+      }
+    ]
+  },
+  "bloody-nix-stop-gate": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 -B ./hooks/stop_gate.py",
         "timeout": 5
       }
     ]

@@ -414,38 +414,26 @@ priv fn apply_primop(
         return force_whnf(mut vm, args[1])?
     }
     if name == "tryEval" {
+        // Matches upstream Nix: `tryEval` catches ONLY `throw` and `assert`.
+        // `abort`, `InfiniteRecursion`, type/undefined/overflow errors propagate.
         let res_map = std.BTreeMap.new<str, ThunkId>()
         let ok = true
-        let forced_val: LazyVal = .Bool { value: false }
-        let caught_abort: Option<str> = .None
+        let rethrow: Option<LazyEvalError> = .None
         let attempt: LazyVal = try {
             force_whnf(mut vm, args[0])?
         } catch {
-            LazyEvalError.Aborted { message } => {
-                caught_abort = .Some(message)
+            LazyEvalError.Thrown { .. } => { ok = false; .Bool { value: false } }
+            LazyEvalError.AssertionFailed { .. } => { ok = false; .Bool { value: false } }
+            err => {
+                rethrow = .Some(err)
                 .Bool { value: false }
             }
-            LazyEvalError.Parse { .. } => { ok = false; .Bool { value: false } }
-            LazyEvalError.InfiniteRecursion { .. } => { ok = false; .Bool { value: false } }
-            LazyEvalError.TypeError { .. } => { ok = false; .Bool { value: false } }
-            LazyEvalError.UndefinedVar { .. } => { ok = false; .Bool { value: false } }
-            LazyEvalError.AttrMissing { .. } => { ok = false; .Bool { value: false } }
-            LazyEvalError.AssertionFailed { .. } => { ok = false; .Bool { value: false } }
-            LazyEvalError.IntOverflow { .. } => { ok = false; .Bool { value: false } }
-            LazyEvalError.DivisionByZero { .. } => { ok = false; .Bool { value: false } }
-            LazyEvalError.Thrown { .. } => { ok = false; .Bool { value: false } }
-            LazyEvalError.MissingArg { .. } => { ok = false; .Bool { value: false } }
-            LazyEvalError.UnexpectedArg { .. } => { ok = false; .Bool { value: false } }
-            LazyEvalError.IndexOutOfBounds { .. } => { ok = false; .Bool { value: false } }
-            LazyEvalError.EmptyList => { ok = false; .Bool { value: false } }
-            LazyEvalError.DepthExceeded => { ok = false; .Bool { value: false } }
         }
-        if caught_abort is .Some(m) {
-            fail .Aborted { message: m }
+        if rethrow is .Some(err) {
+            fail err
         }
-        forced_val = attempt
         let _ = res_map.insert("success", alloc_val(mut vm, .Bool { value: ok }))
-        let _ = res_map.insert("value", alloc_val(mut vm, forced_val))
+        let _ = res_map.insert("value", alloc_val(mut vm, attempt))
         return .Attrs { entries: res_map }
     }
     if name == "typeOf" {
