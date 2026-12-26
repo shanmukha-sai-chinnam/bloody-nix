@@ -1,0 +1,380 @@
+namespace nix_store_os.sqlite_store
+
+// Pure-Blood on-disk Nix store database powered by `bsqlite` (zero C FFI, zero libsqlite3).
+//
+// Ports the SQL schema (`schema.sql` + `ca-specific-schema.sql`) and core CRUD
+// queries from `src/libstore/sqlite.cc` (`304` lines) and `local-store.cc`:
+// - Exact upstream tables: `ValidPaths`, `Refs` (`ON DELETE CASCADE`/`RESTRICT`),
+//   `IndexReference`, `DeleteSelfRefs` trigger, `DerivationOutputs`,
+//   `IndexDerivationOutputs`, and `BuildTraceV3` (`IndexBuildTraceV3`).
+// - Parameterized SQL everywhere (`bsqlite.OwnedVal`) — immune to SQL injection.
+// - Linear `SqliteStore` wrapping `bsqlite.Database` (guaranteed `close()`).
+//
+// Deferred: ZFS `fdatasync` `-shm` workaround and `NIX_DEBUG_SQLITE_TRACES`.
+
+/// Exact copy of `upstream/nix/src/libstore/schema.sql`.
+pub const SCHEMA_SQL: str = "create table if not exists ValidPaths (id integer primary key autoincrement not null, path text unique not null, hash text not null, registrationTime integer not null, deriver text, narSize integer, ultimate integer, sigs text, ca text); create table if not exists Refs (referrer integer not null, reference integer not null, primary key (referrer, reference), foreign key (referrer) references ValidPaths(id) on delete cascade, foreign key (reference) references ValidPaths(id) on delete restrict); create index if not exists IndexReference on Refs(reference); create trigger if not exists DeleteSelfRefs before delete on ValidPaths begin delete from Refs where referrer = old.id and reference = old.id; end; create table if not exists DerivationOutputs (drv integer not null, id text not null, path text not null, primary key (drv, id), foreign key (drv) references ValidPaths(id) on delete cascade); create index if not exists IndexDerivationOutputs on DerivationOutputs(path);"
+
+/// Exact copy of `upstream/nix/src/libstore/ca-specific-schema.sql`.
+pub const CA_SCHEMA_SQL: str = "create table if not exists BuildTraceV3 (id integer primary key autoincrement not null, drvPath text not null, outputName text not null, outputPath text not null, signatures text); create index if not exists IndexBuildTraceV3 on BuildTraceV3(drvPath, outputName);"
+
+/// Errors raised by `SqliteStore` operations.
+@derive(Eq, Show)
+pub enum SqliteStoreError {
+    Sql { op: str, err: bsqlite.Error }
+    StoreDir { err: nix_store.store_dir_config.StoreDirError }
+    BadHash { err: nix_util.hash.BadHash }
+    PathInfo { err: nix_store.path_info.PathInfoError }
+    ContentAddress { err: nix_store.content_address.ContentAddressError }
+    MissingRow { path: str }
+    CorruptColumn { col: str }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn SqliteStoreError.message(err: SqliteStoreError) -> str {
+    match err {
+        .Sql { op, err: e } => "SQLite error during ${op}: ${e}"
+        .StoreDir { err: e } => e.message()
+        .BadHash { err: e } => "invalid hash in SQLite store: ${e}"
+        .PathInfo { err: e } => e.message()
+        .ContentAddress { err: e } => e.message()
+        .MissingRow { path } => "store path '${path}' is not registered in SQLite database"
+        .CorruptColumn { col } => "corrupt or unexpected type in SQLite column '${col}'"
+    }
+}
+
+/// Linear wrapper around a pure-Blood `bsqlite.Database` handle.
+pub linear struct SqliteStore {
+    priv db: bsqlite.Database
+}
+
+/// Opens an existing Nix SQLite database read-only (e.g. `db.sqlite`).
+pub fn open_ro(path: str) -> SqliteStore needs { std.sys.Fs } fails { SqliteStoreError } {
+    let db = bsqlite.Database.open(path) catch {
+        err => { fail .Sql { op: "open_ro", err: err } }
+    }
+    SqliteStore { db: move db }
+}
+
+/// Opens or creates a Nix SQLite database read-write.
+pub fn open_rw(path: str) -> SqliteStore needs { std.sys.Fs } fails { SqliteStoreError } {
+    let db = bsqlite.Database.open_rw(path) catch {
+        err => { fail .Sql { op: "open_rw", err: err } }
+    }
+    SqliteStore { db: move db }
+}
+
+/// Opens a fresh in-memory read-write Nix SQLite database.
+pub fn open_memory_rw() -> SqliteStore needs { std.sys.Fs } fails { SqliteStoreError } {
+    let db = bsqlite.Database.open_memory_rw() catch {
+        err => { fail .Sql { op: "open_memory_rw", err: err } }
+    }
+    SqliteStore { db: move db }
+}
+
+/// Closes the underlying `bsqlite.Database` cleanly.
+pub fn SqliteStore.close(move s: SqliteStore) needs { std.sys.Fs } {
+    match move s {
+        SqliteStore { db } => {
+            db.close()
+        }
+    }
+}
+
+/// Initializes Nix's `schema.sql` (and optionally `ca-specific-schema.sql`).
+pub fn SqliteStore.init_schema(
+    mut s: SqliteStore,
+    enable_ca: bool,
+) needs { std.sys.Fs } fails { SqliteStoreError } {
+    let _ = s.db.exec(SCHEMA_SQL) catch {
+        err => { fail .Sql { op: "init_schema", err: err } }
+    }
+    if enable_ca {
+        let _ = s.db.exec(CA_SCHEMA_SQL) catch {
+            err => { fail .Sql { op: "init_ca_schema", err: err } }
+        }
+    }
+}
+
+priv fn cell_str(rs: bsqlite.RowSet, row: u64, col: u64, col_name: str) -> str fails { SqliteStoreError } {
+    let .Some(v) = rs.cell(row, col) else {
+        fail .CorruptColumn { col: col_name.clone() }
+    }
+    match v.as_str() {
+        .Some(t) => t.clone()
+        .None => { fail .CorruptColumn { col: col_name.clone() } }
+    }
+}
+
+priv fn cell_opt_str(rs: bsqlite.RowSet, row: u64, col: u64) -> Option<str> {
+    match rs.cell(row, col) {
+        .Some(v) => v.as_str()
+        .None => .None
+    }
+}
+
+priv fn cell_i64(rs: bsqlite.RowSet, row: u64, col: u64, col_name: str) -> i64 fails { SqliteStoreError } {
+    let .Some(v) = rs.cell(row, col) else {
+        fail .CorruptColumn { col: col_name.clone() }
+    }
+    match v.as_i64() {
+        .Some(n) => n
+        .None => { fail .CorruptColumn { col: col_name.clone() } }
+    }
+}
+
+priv fn cell_opt_i64(rs: bsqlite.RowSet, row: u64, col: u64) -> Option<i64> {
+    match rs.cell(row, col) {
+        .Some(v) => v.as_i64()
+        .None => .None
+    }
+}
+
+priv fn lookup_id(
+    mut s: SqliteStore,
+    printed_path: str,
+) -> Option<i64> needs { std.sys.Fs } fails { SqliteStoreError } {
+    let params = [bsqlite.OwnedVal.text(printed_path)]
+    let rs = s.db.query_params("select id from ValidPaths where path = ?1;", params) catch {
+        err => { fail .Sql { op: "lookup_id", err: err } }
+    }
+    if rs.is_empty() {
+        return .None
+    }
+    .Some(cell_i64(rs, 0u64, 0u64, "id")?)
+}
+
+/// Returns `true` if `sp` exists in `ValidPaths`.
+pub fn SqliteStore.is_valid(
+    mut s: SqliteStore,
+    cfg: nix_store.store_dir_config.StoreDirConfig,
+    sp: nix_store.store_path.StorePath,
+) -> bool needs { std.sys.Fs } fails { SqliteStoreError } {
+    lookup_id(mut s, cfg.print_store_path(sp))?.is_some()
+}
+
+/// Registers (or updates) a `ValidPathInfo` row and its `Refs` edges.
+pub fn SqliteStore.register_path(
+    mut s: SqliteStore,
+    cfg: nix_store.store_dir_config.StoreDirConfig,
+    info: nix_store.path_info.ValidPathInfo,
+) -> i64 needs { std.sys.Fs } fails { SqliteStoreError } {
+    let p_str = cfg.print_store_path(info.path)
+    let h_str = info.nar_hash.to_str(.Base16, true)
+    let deriver_val = match info.deriver {
+        .Some(d) => bsqlite.OwnedVal.text(cfg.print_store_path(d))
+        .None => bsqlite.OwnedVal.Null
+    }
+    let sig_strs = Vec.with_capacity<str>(info.sigs.len())
+    for i in 0..info.sigs.len() {
+        sig_strs.push(info.sigs[i].format())
+    }
+    let sigs_val = if sig_strs.is_empty() {
+        bsqlite.OwnedVal.Null
+    } else {
+        bsqlite.OwnedVal.text(nix_util.strings.concat_sep(" ", sig_strs.view_of()))
+    }
+    let ca_val = match info.ca {
+        .Some(c) => bsqlite.OwnedVal.text(c.render())
+        .None => bsqlite.OwnedVal.Null
+    }
+    let params = [
+        bsqlite.OwnedVal.text(p_str),
+        bsqlite.OwnedVal.text(h_str),
+        bsqlite.OwnedVal.Int(info.registration_time.to_i64()),
+        deriver_val,
+        bsqlite.OwnedVal.Int(info.nar_size.to_i64()),
+        if info.ultimate { bsqlite.OwnedVal.Int(1i64) } else { bsqlite.OwnedVal.Null },
+        sigs_val,
+        ca_val,
+    ]
+    let _ = s.db.exec_params(
+        "insert or replace into ValidPaths(path, hash, registrationTime, deriver, narSize, ultimate, sigs, ca) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8);",
+        params,
+    ) catch {
+        err => { fail .Sql { op: "register_path", err: err } }
+    }
+    let row_id = lookup_id(mut s, p_str)? ?? { fail .MissingRow { path: p_str } }
+    for j in 0..info.references.len() {
+        let ref_str = cfg.print_store_path(info.references[j])
+        let .Some(ref_id) = lookup_id(mut s, ref_str)? else {
+            fail .MissingRow { path: ref_str }
+        }
+        let rparams = [bsqlite.OwnedVal.Int(row_id), bsqlite.OwnedVal.Int(ref_id)]
+        let _ = s.db.exec_params(
+            "insert or ignore into Refs(referrer, reference) values (?1, ?2);",
+            rparams,
+        ) catch {
+            err => { fail .Sql { op: "register_ref", err: err } }
+        }
+    }
+    row_id
+}
+
+/// Queries full `ValidPathInfo` (including `Refs`) for `sp`, or `.None` if absent.
+pub fn SqliteStore.query_path_info(
+    mut s: SqliteStore,
+    cfg: nix_store.store_dir_config.StoreDirConfig,
+    sp: nix_store.store_path.StorePath,
+) -> Option<nix_store.path_info.ValidPathInfo> needs { std.sys.Fs } fails { SqliteStoreError } {
+    let p_str = cfg.print_store_path(sp)
+    let params = [bsqlite.OwnedVal.text(p_str)]
+    let rs = s.db.query_params(
+        "select id, hash, registrationTime, deriver, narSize, ultimate, sigs, ca from ValidPaths where path = ?1;",
+        params,
+    ) catch {
+        err => { fail .Sql { op: "query_path_info", err: err } }
+    }
+    if rs.is_empty() {
+        return .None
+    }
+    let row_id = cell_i64(rs, 0u64, 0u64, "id")?
+    let hash_s = cell_str(rs, 0u64, 1u64, "hash")?
+    let nar_hash = nix_util.hash.parse_any(hash_s, .Some(.SHA256)) catch {
+        err => { fail .BadHash { err: err } }
+    }
+    let reg_time = cell_i64(rs, 0u64, 2u64, "registrationTime")?
+    let deriver: Option<nix_store.store_path.StorePath> = match cell_opt_str(rs, 0u64, 3u64) {
+        .Some(ds) => {
+            if ds.is_empty() {
+                .None
+            } else {
+                .Some(cfg.parse_store_path(ds) catch { err => { fail .StoreDir { err: err } } })
+            }
+        }
+        .None => .None
+    }
+    let nar_size_i = cell_opt_i64(rs, 0u64, 4u64) ?? 0i64
+    let ult_i = cell_opt_i64(rs, 0u64, 5u64) ?? 0i64
+    let sigs = Vec.new<nix_store.path_info.NamedSignature>()
+    if cell_opt_str(rs, 0u64, 6u64) is .Some(raw_sigs) {
+        if !raw_sigs.is_empty() {
+            let parts = nix_util.strings.tokenize_ws(raw_sigs)
+            for i in 0..parts.len() {
+                sigs.push(nix_store.path_info.parse_named_signature(parts[i]) catch {
+                    err => { fail .PathInfo { err: err } }
+                })
+            }
+        }
+    }
+    let ca: Option<nix_store.content_address.ContentAddress> = match cell_opt_str(rs, 0u64, 7u64) {
+        .Some(cs) => {
+            if cs.is_empty() {
+                .None
+            } else {
+                .Some(nix_store.content_address.parse(cs) catch {
+                    err => { fail .ContentAddress { err: err } }
+                })
+            }
+        }
+        .None => .None
+    }
+    let ref_params = [bsqlite.OwnedVal.Int(row_id)]
+    let ref_rs = s.db.query_params(
+        "select p.path from Refs r join ValidPaths p on r.reference = p.id where r.referrer = ?1 order by p.path;",
+        ref_params,
+    ) catch {
+        err => { fail .Sql { op: "query_refs", err: err } }
+    }
+    let refs = Vec.with_capacity<nix_store.store_path.StorePath>(ref_rs.len())
+    for j in 0..ref_rs.len() {
+        let rpath = cell_str(ref_rs, j, 0u64, "path")?
+        refs.push(cfg.parse_store_path(rpath) catch { err => { fail .StoreDir { err: err } } })
+    }
+    .Some(nix_store.path_info.ValidPathInfo {
+        path: sp.clone(),
+        deriver: deriver,
+        nar_hash: nar_hash,
+        references: refs,
+        registration_time: if reg_time >= 0i64 { reg_time.to_u64() } else { 0u64 },
+        nar_size: if nar_size_i >= 0i64 { nar_size_i.to_u64() } else { 0u64 },
+        ultimate: ult_i != 0i64,
+        sigs: sigs,
+        ca: ca,
+    })
+}
+
+/// Queries all valid store paths referencing `sp`.
+pub fn SqliteStore.query_referrers(
+    mut s: SqliteStore,
+    cfg: nix_store.store_dir_config.StoreDirConfig,
+    sp: nix_store.store_path.StorePath,
+) -> Vec<str> needs { std.sys.Fs } fails { SqliteStoreError } {
+    let .Some(ref_id) = lookup_id(mut s, cfg.print_store_path(sp))? else {
+        return Vec.new<str>()
+    }
+    let params = [bsqlite.OwnedVal.Int(ref_id)]
+    let rs = s.db.query_params(
+        "select p.path from Refs r join ValidPaths p on r.referrer = p.id where r.reference = ?1 order by p.path;",
+        params,
+    ) catch {
+        err => { fail .Sql { op: "query_referrers", err: err } }
+    }
+    let out = Vec.with_capacity<str>(rs.len())
+    for i in 0..rs.len() {
+        out.push(cell_str(rs, i, 0u64, "path")?)
+    }
+    out
+}
+
+/// Records a `(drv_path, output_name) -> out_path` mapping in `DerivationOutputs`.
+pub fn SqliteStore.register_drv_output(
+    mut s: SqliteStore,
+    cfg: nix_store.store_dir_config.StoreDirConfig,
+    drv_path: nix_store.store_path.StorePath,
+    output_name: str,
+    out_path: nix_store.store_path.StorePath,
+) needs { std.sys.Fs } fails { SqliteStoreError } {
+    let drv_str = cfg.print_store_path(drv_path)
+    let .Some(drv_id) = lookup_id(mut s, drv_str)? else {
+        fail .MissingRow { path: drv_str }
+    }
+    let params = [
+        bsqlite.OwnedVal.Int(drv_id),
+        bsqlite.OwnedVal.text(output_name),
+        bsqlite.OwnedVal.text(cfg.print_store_path(out_path)),
+    ]
+    let _ = s.db.exec_params(
+        "insert or replace into DerivationOutputs(drv, id, path) values (?1, ?2, ?3);",
+        params,
+    ) catch {
+        err => { fail .Sql { op: "register_drv_output", err: err } }
+    }
+}
+
+/// Returns all `DerivationOutputs` recorded for `drv_path`.
+pub fn SqliteStore.query_drv_outputs(
+    mut s: SqliteStore,
+    cfg: nix_store.store_dir_config.StoreDirConfig,
+    drv_path: nix_store.store_path.StorePath,
+) -> std.BTreeMap<str, str> needs { std.sys.Fs } fails { SqliteStoreError } {
+    let out = std.BTreeMap.new<str, str>()
+    let .Some(drv_id) = lookup_id(mut s, cfg.print_store_path(drv_path))? else {
+        return out
+    }
+    let params = [bsqlite.OwnedVal.Int(drv_id)]
+    let rs = s.db.query_params(
+        "select id, path from DerivationOutputs where drv = ?1 order by id;",
+        params,
+    ) catch {
+        err => { fail .Sql { op: "query_drv_outputs", err: err } }
+    }
+    for i in 0..rs.len() {
+        let oid = cell_str(rs, i, 0u64, "id")?
+        let opath = cell_str(rs, i, 1u64, "path")?
+        let _ = out.insert(oid, opath)
+    }
+    out
+}
+
+/// Deletes a store path row from `ValidPaths` (exercising `DeleteSelfRefs` trigger).
+pub fn SqliteStore.delete_path(
+    mut s: SqliteStore,
+    cfg: nix_store.store_dir_config.StoreDirConfig,
+    sp: nix_store.store_path.StorePath,
+) needs { std.sys.Fs } fails { SqliteStoreError } {
+    let params = [bsqlite.OwnedVal.text(cfg.print_store_path(sp))]
+    let _ = s.db.exec_params("delete from ValidPaths where path = ?1;", params) catch {
+        err => { fail .Sql { op: "delete_path", err: err } }
+    }
+}

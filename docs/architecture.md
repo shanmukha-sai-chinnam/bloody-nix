@@ -128,6 +128,7 @@ bloody-nix/
     │   ├── optimise_store.blood
     │   ├── path_locks.blood
     │   ├── posix_fs_canonicalise.blood
+    │   ├── sqlite_store.blood
     │   ├── uds_remote_store.blood
     │   └── *_tests.blood
     ├── nix-util-os/

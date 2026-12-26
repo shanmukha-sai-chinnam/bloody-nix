@@ -35,8 +35,10 @@ jobs:
         id: cache-blood
         uses: actions/cache@v4
         with:
-          path: ~/.blood
-          key: blood-${{ runner.os }}-${{ env.BLOOD_VERSION }}-${{ env.BLOOD_SHA256 }}
+          path: |
+            ~/.blood
+            ~/.cache/blood/v1/pkgs
+          key: blood-${{ runner.os }}-${{ env.BLOOD_VERSION }}-${{ env.BLOOD_SHA256 }}-${{ hashFiles('package.lock') }}
 
       - name: Install Blood ${{ env.BLOOD_VERSION }}
         if: steps.cache-blood.outputs.cache-hit != 'true'
@@ -71,8 +73,10 @@ jobs:
         id: cache-blood
         uses: actions/cache@v4
         with:
-          path: ~/.blood
-          key: blood-${{ runner.os }}-${{ env.BLOOD_VERSION }}-${{ env.BLOOD_SHA256 }}
+          path: |
+            ~/.blood
+            ~/.cache/blood/v1/pkgs
+          key: blood-${{ runner.os }}-${{ env.BLOOD_VERSION }}-${{ env.BLOOD_SHA256 }}-${{ hashFiles('package.lock') }}
 
       - name: Install Blood ${{ env.BLOOD_VERSION }}
         if: steps.cache-blood.outputs.cache-hit != 'true'

@@ -1,0 +1,86 @@
+namespace nix_store_os.sqlite_store
+
+// Tests for `nix_store_os.sqlite_store` (real pure-Blood `bsqlite` engine).
+
+priv fn make_info(
+    sp: nix_store.store_path.StorePath,
+    refs: Vec<nix_store.store_path.StorePath>,
+) -> nix_store.path_info.ValidPathInfo {
+    nix_store.path_info.ValidPathInfo {
+        path: sp.clone(),
+        deriver: .None,
+        nar_hash: nix_util.hash.hash_str(.SHA256, sp.to_str()),
+        references: refs.clone(),
+        registration_time: 1700000000u64,
+        nar_size: 4096u64,
+        ultimate: true,
+        sigs: [],
+        ca: .None,
+    }
+}
+
+priv fn populate_db(
+    db_path: str,
+    cfg: nix_store.store_dir_config.StoreDirConfig,
+    drv: nix_store.store_path.StorePath,
+    lib: nix_store.store_path.StorePath,
+    app: nix_store.store_path.StorePath,
+) needs { std.sys.Fs } fails { SqliteStoreError } {
+    let s = open_rw(db_path)?
+    defer s.close()
+    s.init_schema(true)?
+    let _ = s.register_path(cfg, make_info(drv, []))?
+    let _ = s.register_path(cfg, make_info(lib, []))?
+    let _ = s.register_path(cfg, make_info(app, [lib.clone(), app.clone()]))?
+    s.register_drv_output(cfg, drv, "out", app)?
+}
+
+priv fn verify_ro_and_delete(
+    db_path: str,
+    cfg: nix_store.store_dir_config.StoreDirConfig,
+    drv: nix_store.store_path.StorePath,
+    lib: nix_store.store_path.StorePath,
+    app: nix_store.store_path.StorePath,
+) needs { std.sys.Fs } fails { SqliteStoreError } {
+    let ro = open_ro(db_path)?
+    defer ro.close()
+    assert ro.is_valid(cfg, app)?
+    assert ro.query_referrers(cfg, lib)? == [cfg.print_store_path(app)]
+    assert ro.query_drv_outputs(cfg, drv)?.get_cloned("out") == .Some(cfg.print_store_path(app))
+    let .Some(got) = ro.query_path_info(cfg, app)? else {
+        assert false
+        return
+    }
+    assert got.nar_size == 4096u64
+    assert got.ultimate
+    assert got.registration_time == 1700000000u64
+    assert got.references == [lib.clone(), app.clone()]
+}
+
+priv fn verify_self_ref_delete(
+    db_path: str,
+    cfg: nix_store.store_dir_config.StoreDirConfig,
+    app: nix_store.store_path.StorePath,
+) needs { std.sys.Fs } fails { SqliteStoreError } {
+    let s2 = open_rw(db_path)?
+    defer s2.close()
+    s2.delete_path(cfg, app)?
+    assert !s2.is_valid(cfg, app)?
+}
+
+test "sqlite_store executes Nix schema.sql, handles refs/self-refs, and persists to disk" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let cfg = nix_store.store_dir_config.default_config()
+        let drv = nix_store.store_path.parse("00000000000000000000000000000000-app.drv")?
+        let lib = nix_store.store_path.parse("11111111111111111111111111111111-lib")?
+        let app = nix_store.store_path.parse("22222222222222222222222222222222-app")?
+
+        let tmp = std.r#test.TempDir.with_prefix("bnix-sqlite-")?
+        defer tmp.close_quiet()
+        let db_path = tmp.join("db.sqlite")?
+
+        populate_db(db_path, cfg, drv, lib, app)?
+        verify_ro_and_delete(db_path, cfg, drv, lib, app)?
+        verify_self_ref_delete(db_path, cfg, app)?
+    }
+}
