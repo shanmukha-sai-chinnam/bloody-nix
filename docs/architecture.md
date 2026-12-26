@@ -140,9 +140,11 @@ bloody-nix/
     │   └── *_tests.blood
     ├── nix-util-os/
     │   ├── package.blood
+    │   ├── cgroup_os.blood
     │   ├── file_system_at.blood
     │   ├── linux_namespaces.blood
-    │   └── stream_descriptor.blood
+    │   ├── stream_descriptor.blood
+    │   ├── users.blood
     │   └── *_tests.blood
     └── nix-util/
     ├── AGENTS.md

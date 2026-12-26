@@ -1,0 +1,221 @@
+namespace nix_util_os.cgroup_os
+
+// OS-level port of `destroyCgroup` and `getCurrentCgroup` from
+// `src/libutil/linux/cgroup.cc` (`189` lines).
+//
+// Reuses `nix_util.cgroup.{parse_cgroup2_mount, parse_cgroups, parse_cgroup_stats}`,
+// `nix_util.canon_path.CanonPath`, `std.sys.Fs`, `std.sys.Process.kill`,
+// `std.sys.Clock.sleep`, and `std.sys.FsSys.rmdir` (zero raw C `extern` symbols).
+
+pub const SIGKILL: i32 = 9i32
+pub const MAX_KILL_ROUNDS: u64 = 20u64
+
+/// Errors raised by live Linux cgroup2 operations.
+@derive(Eq, Show)
+pub enum CgroupOsError {
+    NotACgroup { path: str }
+    CannotKill { path: str }
+    InvalidPid { raw: str }
+    MissingMount
+    MissingCurrentCgroup
+    Io { op: str, err: std.sys.IoError }
+    Errno { op: str, code: i32, path: str }
+    Parse { err: nix_util.cgroup.CgroupError }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn CgroupOsError.message(err: CgroupOsError) -> str {
+    match err {
+        .NotACgroup { path } => "${path} is not a cgroup"
+        .CannotKill { path } => "cannot kill cgroup ${path}"
+        .InvalidPid { raw } => "invalid pid '${raw}'"
+        .MissingMount => "cannot determine the cgroups file system"
+        .MissingCurrentCgroup => "cannot determine cgroup name from /proc/self/cgroup"
+        .Io { op, err: io } => "${op} (${nix_util.error.io_kind_label(io.kind)}): ${io.path}"
+        .Errno { op, code, path } => "${op} '${path}' failed (errno ${code})"
+        .Parse { err: _ } => "failed to parse cgroup metadata"
+    }
+}
+
+/// Computes the exponential backoff delay in milliseconds for kill round `round`
+/// (`min(2^min(round, 10), 1024)` ms, matching `cgroup.cc`).
+pub fn backoff_delay_ms(round: u64) -> u64 {
+    let shift = if round > 10u64 { 10u64 } else { round }
+    1u64 << shift.to_u8()
+}
+
+/// Parses whitespace-separated numeric PIDs from `cgroup.procs` contents.
+pub fn parse_cgroup_pids(content: str) -> Vec<u64> fails { CgroupOsError } {
+    let out = Vec.new<u64>()
+    let tokens = nix_util.strings.tokenize_ws(content)
+    for i in 0..tokens.len() {
+        let .Some(pid) = nix_util.util.string_to_u64(tokens[i]) else {
+            fail .InvalidPid { raw: tokens[i].clone() }
+        }
+        out.push(pid)
+    }
+    out
+}
+
+/// Reads `/proc/mounts` and returns the mounted `cgroup2` root, if present
+/// (ports `nix::linux::getCgroupFS`).
+pub fn get_cgroup_fs() -> Option<str> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("/proc/mounts") catch {
+        std.sys.IoError { .. } => { return .None }
+        std.Malformed { .. } => { return .None }
+    }
+    nix_util.cgroup.parse_cgroup2_mount(text)
+}
+
+/// Returns the current process's unified cgroup2 path from `/proc/self/cgroup`
+/// (ports `nix::linux::getCurrentCgroup`).
+pub fn get_current_cgroup() -> nix_util.canon_path.CanonPath needs { std.sys.Fs } fails { CgroupOsError } {
+    let .Some(_) = get_cgroup_fs() else {
+        fail .MissingMount
+    }
+    let text = std.sys.Fs.read_text("/proc/self/cgroup") catch {
+        std.sys.IoError { kind, path } => {
+            fail .Io { op: "read /proc/self/cgroup", err: std.sys.IoError { kind: kind, path: path } }
+        }
+        std.Malformed { .. } => { fail .MissingCurrentCgroup }
+    }
+    let map = nix_util.cgroup.parse_cgroups(text, "/proc/self/cgroup") catch {
+        err => { fail .Parse { err: err } }
+    }
+    let cg_path = map.get_cloned("") ?? ""
+    if cg_path.is_empty() {
+        fail .MissingCurrentCgroup
+    }
+    nix_util.canon_path.parse(cg_path) catch {
+        _ => { fail .MissingCurrentCgroup }
+    }
+}
+
+priv fn read_optional_text(path: str) -> Option<str> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => { return .None }
+        std.Malformed { .. } => { return .None }
+    }
+    .Some(text)
+}
+
+/// Stops all members of a cgroup2 tree (via `cgroup.kill`, recursive children,
+/// and `cgroup.procs` `SIGKILL` loop with exponential backoff) and optionally
+/// returns `cpu.stat` accounting before `rmdir`.
+pub fn quiesce_and_read_stats(
+    cgroup: str,
+    return_stats: bool,
+) -> nix_util.cgroup.CgroupStats needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { CgroupOsError } {
+    let empty_stats = nix_util.cgroup.CgroupStats { cpu_user_usec: .None, cpu_system_usec: .None }
+    let exists = std.sys.Fs.exists(cgroup) catch {
+        std.sys.IoError { kind, path } => {
+            fail .Io { op: "stat cgroup", err: std.sys.IoError { kind: kind, path: path } }
+        }
+    }
+    if !exists {
+        return empty_stats
+    }
+
+    let procs_file = nix_util.fs_nar.join_path(cgroup, "cgroup.procs")
+    let procs_exists = std.sys.Fs.exists(procs_file) catch {
+        std.sys.IoError { kind, path } => {
+            fail .Io { op: "stat cgroup.procs", err: std.sys.IoError { kind: kind, path: path } }
+        }
+    }
+    if !procs_exists {
+        fail .NotACgroup { path: cgroup.clone() }
+    }
+
+    // Fast path: ask kernel cgroup2 `cgroup.kill` to terminate all members.
+    let kill_file = nix_util.fs_nar.join_path(cgroup, "cgroup.kill")
+    let kill_exists = std.sys.Fs.exists(kill_file) catch {
+        std.sys.IoError { .. } => false
+    }
+    if kill_exists {
+        std.sys.Fs.write(kill_file, std.bytes.of_str("1")) catch {
+            std.sys.IoError { kind, path } => {
+                fail .Io { op: "write cgroup.kill", err: std.sys.IoError { kind: kind, path: path } }
+            }
+        }
+    }
+
+    // Recursively destroy child sub-cgroups first.
+    let entries = std.sys.Fs.list(cgroup) catch {
+        std.sys.IoError { kind, path } => {
+            fail .Io { op: "list cgroup", err: std.sys.IoError { kind: kind, path: path } }
+        }
+    }
+    for i in 0..entries.len() {
+        if entries[i].kind == .Dir {
+            let child = nix_util.fs_nar.join_path(cgroup, entries[i].name)
+            let _ = quiesce_and_read_stats(child, false)?
+        }
+    }
+
+    // Fallback kill loop over `cgroup.procs` with exponential backoff.
+    let round: u64 = 1u64
+    while true {
+        let procs_text = std.sys.Fs.read_text(procs_file) catch {
+            std.sys.IoError { kind, path } => {
+                fail .Io { op: "read cgroup.procs", err: std.sys.IoError { kind: kind, path: path } }
+            }
+            std.Malformed { .. } => { fail .InvalidPid { raw: "<non-utf8>" } }
+        }
+        let pids = parse_cgroup_pids(procs_text)?
+        if pids.is_empty() {
+            break
+        }
+        if round > MAX_KILL_ROUNDS {
+            fail .CannotKill { path: cgroup.clone() }
+        }
+        for p in 0..pids.len() {
+            let pid = pids[p]
+            try {
+                std.sys.Process.kill(pid, SIGKILL)?
+            } catch {
+                errno => {
+                    if errno.code != std.os.ESRCH {
+                        fail .Errno { op: "kill cgroup member", code: errno.code, path: cgroup.clone() }
+                    }
+                }
+            }
+        }
+        let delay_ms = backoff_delay_ms(round)
+        std.sys.Clock.sleep(std.time.Duration { ns: delay_ms.to_i64() * 1_000_000i64 })
+        round += 1u64
+    }
+
+    let stats = if return_stats {
+        let cpustat = nix_util.fs_nar.join_path(cgroup, "cpu.stat")
+        let stat_opt = read_optional_text(cpustat)
+        match stat_opt {
+            .Some(stat_text) => nix_util.cgroup.parse_cgroup_stats(stat_text)
+            .None => empty_stats
+        }
+    } else {
+        empty_stats
+    }
+
+    stats
+}
+
+/// Destroys a cgroup2 directory tree, returning its final `cpu.stat` accounting
+/// (ports `nix::linux::destroyCgroup`).
+pub fn destroy_cgroup(
+    cgroup: str,
+) -> nix_util.cgroup.CgroupStats needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.FsSys } fails { CgroupOsError } {
+    let empty_stats = nix_util.cgroup.CgroupStats { cpu_user_usec: .None, cpu_system_usec: .None }
+    let exists = std.sys.Fs.exists(cgroup) catch {
+        std.sys.IoError { kind, path } => {
+            fail .Io { op: "stat cgroup", err: std.sys.IoError { kind: kind, path: path } }
+        }
+    }
+    if !exists {
+        return empty_stats
+    }
+    let stats = quiesce_and_read_stats(cgroup, true)?
+    let _ = std.sys.FsSys.rmdir(cgroup) catch {
+        errno => { fail .Errno { op: "rmdir cgroup", code: errno.code, path: cgroup.clone() } }
+    }
+    stats
+}

@@ -1,0 +1,182 @@
+namespace nix_util_os.users
+
+// OS-level port of `src/libutil/unix/users.cc` (`70` lines).
+//
+// Reuses `nix_util.environment_variables.get_env_non_empty`, `nix_util.util`,
+// `std.os.current_euid()`, `std.sys.Fs`, and `std.sys.FsSys.lstat` (zero raw
+// C `extern` symbols).
+//
+// Notes:
+// - `get_home()` validates `$HOME` ownership against `current_euid()` using
+//   `std.sys.FsSys.lstat` + `std.sys.stat_uid`, falling back to `/etc/passwd`
+//   when `$HOME` is unset, un-stattable, or owned by a different user.
+// - `is_root_user()` checks effective UID `0` via `std.os.current_euid()`.
+
+/// Parsed record from `/etc/passwd` (`name:pw:uid:gid:gecos:home:shell`).
+@derive(Eq, Show)
+pub struct PasswdEntry {
+    pub name: str
+    pub uid: u32
+    pub gid: u32
+    pub home: str
+    pub shell: str
+}
+
+/// Errors raised by OS-level user and home-directory lookups.
+@derive(Eq, Show)
+pub enum UsersOsError {
+    CannotDetermineUserName
+    CannotDetermineHome
+    NoEuid
+    Io { op: str, err: std.sys.IoError }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn UsersOsError.message(err: UsersOsError) -> str {
+    match err {
+        .CannotDetermineUserName => "cannot figure out user name"
+        .CannotDetermineHome => "cannot determine user's home directory"
+        .NoEuid => "cannot determine current effective user id"
+        .Io { op, err: io } => "${op} (${nix_util.error.io_kind_label(io.kind)}): ${io.path}"
+    }
+}
+
+priv fn split_colon(line: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let bytes = std.bytes.of_str(line)
+    let bv = bytes.view_of()
+    let start: u64 = 0u64
+    for i in 0..=bv.len() {
+        if i == bv.len() || bv[i] == ':' {
+            out.push(line[start..i].clone())
+            start = i + 1u64
+        }
+    }
+    out
+}
+
+/// Parses a single `/etc/passwd` line; returns `None` for comments, blanks,
+/// or malformed records.
+pub fn parse_passwd_line(line: str) -> Option<PasswdEntry> {
+    let trimmed = nix_util.util.trim(line, " \t\r")
+    if trimmed.is_empty() || trimmed.starts_with("#") {
+        return .None
+    }
+    let fields = split_colon(trimmed)
+    if fields.len() < 7u64 || fields[0].is_empty() {
+        return .None
+    }
+    let .Some(uid_u64) = nix_util.util.string_to_u64(fields[2]) else {
+        return .None
+    }
+    let .Some(gid_u64) = nix_util.util.string_to_u64(fields[3]) else {
+        return .None
+    }
+    if uid_u64 > u32.MAX.to_u64() || gid_u64 > u32.MAX.to_u64() {
+        return .None
+    }
+    .Some(PasswdEntry {
+        name: fields[0].clone(),
+        uid: uid_u64.to_u32(),
+        gid: gid_u64.to_u32(),
+        home: fields[5].clone(),
+        shell: fields[6].clone(),
+    })
+}
+
+/// Searches `/etc/passwd`-formatted `content` for the first entry matching `uid`.
+pub fn lookup_passwd_uid(content: str, uid: u32) -> Option<PasswdEntry> {
+    let rest = content.clone()
+    while !rest.is_empty() {
+        let (line, next) = nix_util.util.get_line(rest)
+        rest = next
+        if parse_passwd_line(line) is .Some(entry) {
+            if entry.uid == uid {
+                return .Some(entry)
+            }
+        }
+    }
+    .None
+}
+
+/// Returns the current effective UID, if available from the runtime.
+pub fn current_euid() -> Option<u32> {
+    std.os.current_euid()
+}
+
+/// Returns `true` when running as effective UID `0` (ports `nix::isRootUser`).
+pub fn is_root_user() -> bool {
+    std.os.current_euid() == .Some(0u32)
+}
+
+priv fn read_passwd_file() -> str needs { std.sys.Fs } fails { UsersOsError } {
+    std.sys.Fs.read_text("/etc/passwd") catch {
+        std.sys.IoError { kind, path } => {
+            fail .Io { op: "read /etc/passwd", err: std.sys.IoError { kind: kind, path: path } }
+        }
+        std.Malformed { .. } => {
+            fail .CannotDetermineUserName
+        }
+    }
+}
+
+priv fn try_read_passwd_file() -> Option<str> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("/etc/passwd") catch {
+        std.sys.IoError { .. } => { return .None }
+        std.Malformed { .. } => { return .None }
+    }
+    .Some(text)
+}
+
+/// Returns the current user's name from `/etc/passwd`, falling back to `$USER`
+/// (ports `nix::getUserName`).
+pub fn get_user_name() -> str needs { std.sys.Fs, std.sys.Env } fails { UsersOsError } {
+    if std.os.current_euid() is .Some(euid) {
+        if try_read_passwd_file() is .Some(passwd) {
+            if lookup_passwd_uid(passwd, euid) is .Some(entry) {
+                if !entry.name.is_empty() {
+                    return entry.name
+                }
+            }
+        }
+    }
+    let env_name = nix_util.environment_variables.get_env_non_empty("USER") ?? ""
+    if env_name.is_empty() {
+        fail .CannotDetermineUserName
+    }
+    env_name
+}
+
+/// Returns the home directory for `user_id` from `/etc/passwd`
+/// (ports `nix::getHomeOf`).
+pub fn get_home_of(user_id: u32) -> str needs { std.sys.Fs } fails { UsersOsError } {
+    let passwd = read_passwd_file()?
+    let .Some(entry) = lookup_passwd_uid(passwd, user_id) else {
+        fail .CannotDetermineHome
+    }
+    if entry.home.is_empty() {
+        fail .CannotDetermineHome
+    }
+    entry.home
+}
+
+/// Resolves the current user's home directory, preferring `$HOME` only when it
+/// does not exist or is owned by the current effective UID (ports `nix::getHome`).
+pub fn get_home() -> str needs { std.sys.Fs, std.sys.Env, std.sys.FsSys } fails { UsersOsError } {
+    let .Some(euid) = std.os.current_euid() else {
+        fail .NoEuid
+    }
+    if nix_util.environment_variables.get_env_non_empty("HOME") is .Some(env_home) {
+        let st = std.sys.CStat { words: [0i64; 18] }
+        let use_env = try {
+            let _ = std.sys.FsSys.lstat(env_home, mut st)?
+            std.sys.stat_uid(st) == euid
+        } catch {
+            errno => errno.code == std.os.ENOENT
+        }
+        if use_env {
+            return env_home
+        }
+    }
+    get_home_of(euid)?
+}

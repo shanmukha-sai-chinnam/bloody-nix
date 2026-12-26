@@ -1,0 +1,84 @@
+namespace nix_util_os.cgroup_os
+
+test "backoff_delay_ms caps at 1024ms and parse_cgroup_pids validates tokens" {
+    assert backoff_delay_ms(1u64) == 2u64
+    assert backoff_delay_ms(5u64) == 32u64
+    assert backoff_delay_ms(10u64) == 1024u64
+    assert backoff_delay_ms(20u64) == 1024u64
+
+    assert parse_cgroup_pids("")? == Vec.new<u64>()
+    assert parse_cgroup_pids("12\n345\t6\n")? == [12u64, 345u64, 6u64]
+
+    let bad = try {
+        let _ = parse_cgroup_pids("12 nope")?
+        false
+    } catch {
+        CgroupOsError.InvalidPid { raw } => raw == "nope"
+        CgroupOsError.NotACgroup { .. } => false
+        CgroupOsError.CannotKill { .. } => false
+        CgroupOsError.MissingMount => false
+        CgroupOsError.MissingCurrentCgroup => false
+        CgroupOsError.Io { .. } => false
+        CgroupOsError.Errno { .. } => false
+        CgroupOsError.Parse { .. } => false
+    }
+    assert bad
+}
+
+test "destroy_cgroup handles missing path, rejects non-cgroup, and tears down empty fake cgroup tree" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Test, std.sys.FsSys } {
+        let tmp = std.r#test.TempDir.with_prefix("bnix-cg-")?
+        defer tmp.close_quiet()
+
+        // Missing path returns empty stats.
+        let missing = tmp.join("does-not-exist")?
+        let empty = destroy_cgroup(missing)?
+        assert empty.cpu_user_usec == .None
+        assert empty.cpu_system_usec == .None
+
+        // Directory without `cgroup.procs` is rejected.
+        let plain = tmp.join("not-a-cg")?
+        std.sys.Fs.make_dir_all(plain)?
+        let rejected = try {
+            let _ = destroy_cgroup(plain)?
+            false
+        } catch {
+            CgroupOsError.NotACgroup { .. } => true
+            CgroupOsError.CannotKill { .. } => false
+            CgroupOsError.InvalidPid { .. } => false
+            CgroupOsError.MissingMount => false
+            CgroupOsError.MissingCurrentCgroup => false
+            CgroupOsError.Io { .. } => false
+            CgroupOsError.Errno { .. } => false
+            CgroupOsError.Parse { .. } => false
+        }
+        assert rejected
+
+        // Fake cgroup with `cpu.stat` and `cgroup.kill`: quiesce writes "1" and parses stats.
+        let cg = tmp.join("fake-cg")?
+        std.sys.Fs.make_dir_all(cg)?
+        std.sys.Fs.write(tmp.join("fake-cg/cgroup.procs")?, std.bytes.of_str(""))?
+        std.sys.Fs.write(tmp.join("fake-cg/cgroup.kill")?, std.bytes.of_str("0"))?
+        std.sys.Fs.write(tmp.join("fake-cg/cpu.stat")?, std.bytes.of_str("user_usec 4200\nsystem_usec 900\n"))?
+        let stats = quiesce_and_read_stats(cg, true)?
+        assert stats.cpu_user_usec == .Some(4200u64)
+        assert stats.cpu_system_usec == .Some(900u64)
+        assert std.sys.Fs.read_text(tmp.join("fake-cg/cgroup.kill")?)? == "1"
+
+        // On regular FS (unlike virtual cgroupfs), `destroy_cgroup` fails `rmdir` with ENOTEMPTY.
+        let rmdir_err = try {
+            let _ = destroy_cgroup(cg)?
+            false
+        } catch {
+            CgroupOsError.Errno { op, code, path: _ } => op == "rmdir cgroup" && code > 0i32
+            CgroupOsError.NotACgroup { .. } => false
+            CgroupOsError.CannotKill { .. } => false
+            CgroupOsError.InvalidPid { .. } => false
+            CgroupOsError.MissingMount => false
+            CgroupOsError.MissingCurrentCgroup => false
+            CgroupOsError.Io { .. } => false
+            CgroupOsError.Parse { .. } => false
+        }
+        assert rmdir_err
+    }
+}
