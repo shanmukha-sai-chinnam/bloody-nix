@@ -1,0 +1,115 @@
+namespace nix_store.binary_cache_store
+
+// Tests for `nix_store.binary_cache_store`.
+
+test "binary_cache_store parses nix-cache-info, rejects mismatched StoreDir, and formats paths" {
+    let raw = "StoreDir: /nix/store\nWantMassQuery: 1\nPriority: 40\nignored-line\n"
+    let info = parse_cache_info(raw, "/nix/store")?
+    assert info.store_dir == .Some("/nix/store")
+    assert info.want_mass_query == .Some(true)
+    assert info.priority == .Some(40i64)
+    assert format_cache_info("/nix/store", .Some(true), .Some(40i64))
+        == "StoreDir: /nix/store\nWantMassQuery: 1\nPriority: 40\n"
+
+    let mismatch = try {
+        let _ = parse_cache_info("StoreDir: /custom/store\n", "/nix/store")?
+        false
+    } catch {
+        BinaryCacheError.StoreDirMismatch { got, expected } => got == "/custom/store" && expected == "/nix/store"
+        BinaryCacheError.InvalidPriority { .. } => false
+        BinaryCacheError.NotADerivation { .. } => false
+        BinaryCacheError.InvalidBuildIdDir { .. } => false
+        BinaryCacheError.InvalidDebugFile { .. } => false
+        BinaryCacheError.PathInfo { .. } => false
+    }
+    assert mismatch
+
+    let bad_prio = try {
+        let _ = parse_cache_info("Priority: abc\n", "/nix/store")?
+        false
+    } catch {
+        BinaryCacheError.InvalidPriority { raw: r } => r == "abc"
+        BinaryCacheError.StoreDirMismatch { .. } => false
+        BinaryCacheError.NotADerivation { .. } => false
+        BinaryCacheError.InvalidBuildIdDir { .. } => false
+        BinaryCacheError.InvalidDebugFile { .. } => false
+        BinaryCacheError.PathInfo { .. } => false
+    }
+    assert bad_prio
+
+    let sp = nix_store.store_path.parse("00000000000000000000000000000000-hello")?
+    let drv = nix_store.store_path.parse("11111111111111111111111111111111-hello.drv")?
+    assert nar_info_file_for(sp) == "00000000000000000000000000000000.narinfo"
+    assert nar_listing_file_for(sp) == "00000000000000000000000000000000.ls"
+    let fh = nix_util.hash.hash_str(.SHA256, "nar")
+    assert nar_url_for(fh, .Zstd) == "nar/${fh.to_str(.Nix32, false)}.nar.zst"
+    assert nar_url_for(fh, .None) == "nar/${fh.to_str(.Nix32, false)}.nar"
+
+    let doi = realisation_path_for(nix_store.realisation.DrvOutput { drv_path: drv.clone(), output_name: "out" })
+    assert doi == "realisations/11111111111111111111111111111111-hello.drv/out.doi"
+    assert require_build_log_path_for(drv)? == "log/11111111111111111111111111111111-hello.drv"
+
+    let not_drv = try {
+        let _ = require_build_log_path_for(sp)?
+        false
+    } catch {
+        BinaryCacheError.NotADerivation { .. } => true
+        BinaryCacheError.StoreDirMismatch { .. } => false
+        BinaryCacheError.InvalidPriority { .. } => false
+        BinaryCacheError.InvalidBuildIdDir { .. } => false
+        BinaryCacheError.InvalidDebugFile { .. } => false
+        BinaryCacheError.PathInfo { .. } => false
+    }
+    assert not_drv
+}
+
+test "binary_cache_store validates debuginfo build-ids and signs narinfo with Ed25519" {
+    let dir = "ab"
+    let dbg_file = "0123456789abcdef0123456789abcdef012345.debug"
+    assert debuginfo_key_for(dir, dbg_file)? == "debuginfo/ab0123456789abcdef0123456789abcdef012345.debug"
+    assert !is_valid_build_id_dir("AB")
+    assert !is_valid_build_id_dir("a")
+    assert !is_valid_debug_file("short.debug")
+
+    let cfg = nix_store.store_dir_config.default_config()
+    let sp = nix_store.store_path.parse("22222222222222222222222222222222-signed")?
+    let ni = nix_store.nar_info.NarInfo {
+        info: nix_store.path_info.ValidPathInfo {
+            path: sp.clone(),
+            deriver: .None,
+            nar_hash: nix_util.hash.hash_str(.SHA256, "signed"),
+            references: [],
+            registration_time: 0u64,
+            nar_size: 7u64,
+            ultimate: false,
+            sigs: [],
+            ca: .None,
+        },
+        url: "nar/signed.nar.xz",
+        compression: .Xz,
+        file_hash: .None,
+        file_size: 5u64,
+    }
+    // Deterministic Ed25519 seed (RFC 8032 test vector #1 seed).
+    let seed: [u8; 32] = [
+        0x9du8, 0x61u8, 0xb1u8, 0x9du8, 0xefu8, 0xfdu8, 0x5au8, 0x60u8,
+        0xbau8, 0x84u8, 0x4au8, 0xf4u8, 0x92u8, 0xecu8, 0x2cu8, 0xc4u8,
+        0x44u8, 0x49u8, 0xc5u8, 0x69u8, 0x7bu8, 0x32u8, 0x69u8, 0x19u8,
+        0x70u8, 0x3bu8, 0xacu8, 0x03u8, 0x1cu8, 0xaeu8, 0x7fu8, 0x60u8,
+    ]
+    let pk_bytes = std.crypto.ed25519_public(seed)
+    let raw_sk_bytes = std.bytes.Bytes.with_capacity(64u64)
+    raw_sk_bytes.push_bytes(seed)
+    raw_sk_bytes.push_bytes(pk_bytes)
+    let sk_b64 = nix_util.base64.encode(raw_sk_bytes.view_of())
+    let sk = nix_store.named_key.parse_secret_key("test-key-1:${sk_b64}")?
+    let pk = sk.public_key()
+
+    sign_nar_info(cfg, mut ni, [sk])?
+    assert ni.info.sigs.len() == 1u64
+    let fp = ni.info.fingerprint(cfg)?
+    let fp_b = std.bytes.of_str(fp)
+    let keys = std.BTreeMap.new<str, nix_store.named_key.NamedPublicKey>()
+    let _ = keys.insert(pk.name.clone(), pk)
+    assert nix_store.named_key.verify_named_signature(fp_b.view_of(), ni.info.sigs[0], keys)
+}

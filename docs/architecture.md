@@ -74,6 +74,7 @@ bloody-nix/
     │   └── *_tests.blood
     ├── nix-store/
     │   ├── package.blood
+    │   ├── binary_cache_store.blood
     │   ├── build_result.blood
     │   ├── common_protocol.blood
     │   ├── content_address.blood

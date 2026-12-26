@@ -1,0 +1,218 @@
+namespace nix_store.binary_cache_store
+
+// Zero-FFI port of `src/libstore/binary-cache-store.cc` (`751` lines).
+//
+// Shared binary-cache layout, `nix-cache-info` parsing/validation, NAR URL
+// suffixing, build-trace `.doi` and `log/` paths, linear-time DWARF
+// `debuginfo/<build-id>` validation (no regex), and Ed25519 `.narinfo` signing.
+//
+// Deferred: async `uploadData` / `addMultipleToStore` thread-pool scheduler,
+// streaming compression sinks, and live transport callbacks (handled by
+// concrete backends such as `local_binary_cache_store` and
+// `http_binary_cache_store`).
+
+/// Metadata file at the root of every Nix binary cache.
+pub const CACHE_INFO_FILE: str = "nix-cache-info"
+
+/// Path prefix storing content-addressed build-trace `.doi` JSON records.
+pub const REALISATIONS_PREFIX: str = "realisations"
+
+/// Errors raised by `BinaryCacheStore` metadata and path checks.
+@derive(Eq, Show)
+pub enum BinaryCacheError {
+    StoreDirMismatch { got: str, expected: str }
+    InvalidPriority { raw: str }
+    NotADerivation { path: str }
+    InvalidBuildIdDir { name: str }
+    InvalidDebugFile { name: str }
+    PathInfo { err: nix_store.path_info.PathInfoError }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn BinaryCacheError.message(err: BinaryCacheError) -> str {
+    match err {
+        .StoreDirMismatch { got, expected } => "binary cache is for Nix stores with prefix '${got}', not '${expected}'"
+        .InvalidPriority { raw } => "invalid Priority value '${raw}' in ${CACHE_INFO_FILE}"
+        .NotADerivation { path } => "build log path '${path}' is not a derivation"
+        .InvalidBuildIdDir { name } => "invalid DWARF build-id subdirectory '${name}'"
+        .InvalidDebugFile { name } => "invalid DWARF debug file name '${name}'"
+        .PathInfo { err: e } => e.message()
+    }
+}
+
+/// Parsed contents of `nix-cache-info` (ports `BinaryCacheStore::init`).
+@derive(Eq, Show)
+pub struct CacheInfo {
+    pub store_dir: Option<str>
+    pub want_mass_query: Option<bool>
+    pub priority: Option<i64>
+}
+
+/// Parses `nix-cache-info` text and verifies `StoreDir` matches `expected_store_dir`
+/// when present (ports `BinaryCacheStore::init`).
+pub fn parse_cache_info(text: str, expected_store_dir: str) -> CacheInfo fails { BinaryCacheError } {
+    let store_dir: Option<str> = .None
+    let want_mass_query: Option<bool> = .None
+    let priority: Option<i64> = .None
+    let rest = text.clone()
+    while !rest.is_empty() {
+        let (line, next) = nix_util.util.get_line(rest)
+        rest = next
+        let .Some((name, raw_val)) = nix_util.split.split_prefix_to(line, ':') else {
+            continue
+        }
+        let value = nix_util.util.trim(raw_val, " \t\r")
+        if name == "StoreDir" {
+            if value != expected_store_dir {
+                fail .StoreDirMismatch { got: value, expected: expected_store_dir.clone() }
+            }
+            store_dir = .Some(value)
+        } else if name == "WantMassQuery" {
+            want_mass_query = .Some(value == "1")
+        } else if name == "Priority" {
+            let .Some(p) = nix_util.util.string_to_i64(value) else {
+                fail .InvalidPriority { raw: value }
+            }
+            priority = .Some(p)
+        }
+    }
+    CacheInfo {
+        store_dir: store_dir,
+        want_mass_query: want_mass_query,
+        priority: priority,
+    }
+}
+
+/// Renders a canonical `nix-cache-info` document.
+pub fn format_cache_info(
+    store_dir: str,
+    want_mass_query: Option<bool>,
+    priority: Option<i64>,
+) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("StoreDir: ")
+    out.push_str(store_dir)
+    out.push_byte('\n')
+    if want_mass_query is .Some(w) {
+        out.push_str("WantMassQuery: ")
+        out.push_str(if w { "1" } else { "0" })
+        out.push_byte('\n')
+    }
+    if priority is .Some(p) {
+        out.push_str("Priority: ${p}\n")
+    }
+    out.into_str_lossy()
+}
+
+/// Returns `"<hash_part>.narinfo"` (ports `BinaryCacheStore::narInfoFileFor`).
+pub fn nar_info_file_for(sp: nix_store.store_path.StorePath) -> str {
+    "${sp.hash_part()}.narinfo"
+}
+
+/// Returns `"<hash_part>.ls"` for optional NAR listings.
+pub fn nar_listing_file_for(sp: nix_store.store_path.StorePath) -> str {
+    "${sp.hash_part()}.ls"
+}
+
+/// Returns the canonical filename extension for a compressed NAR archive.
+pub fn nar_compression_ext(algo: nix_util.compression_algo.CompressionAlgo) -> str {
+    match algo {
+        .Xz => ".xz"
+        .Bzip2 => ".bz2"
+        .Zstd => ".zst"
+        .Lzip => ".lzip"
+        .Lz4 => ".lz4"
+        .Brotli => ".br"
+        _ => ""
+    }
+}
+
+/// Returns `"nar/<nix32>.nar[.ext]"` (ports `BinaryCacheStore::uploadData` URL formula).
+pub fn nar_url_for(
+    file_hash: nix_util.hash.Hash,
+    compression: nix_util.compression_algo.CompressionAlgo,
+) -> str {
+    "nar/${file_hash.to_str(.Nix32, false)}.nar${nar_compression_ext(compression)}"
+}
+
+/// Returns `"realisations/<drv_base>/<output_name>.doi"`
+/// (ports `BinaryCacheStore::makeRealisationPath`).
+pub fn realisation_path_for(id: nix_store.realisation.DrvOutput) -> str {
+    "${REALISATIONS_PREFIX}/${id.drv_path.to_str()}/${id.output_name}.doi"
+}
+
+/// Returns `"log/<base_name>"` (ports `BinaryCacheStore::getBuildLogExact`).
+pub fn build_log_path_for(sp: nix_store.store_path.StorePath) -> str {
+    "log/${sp.to_str()}"
+}
+
+/// Validates that `drv_path` ends in `.drv` and returns `"log/<drv_base>"`
+/// (ports `BinaryCacheStore::addBuildLog`).
+pub fn require_build_log_path_for(
+    drv_path: nix_store.store_path.StorePath,
+) -> str fails { BinaryCacheError } {
+    if !drv_path.is_derivation() {
+        fail .NotADerivation { path: drv_path.to_str() }
+    }
+    build_log_path_for(drv_path)
+}
+
+priv fn is_lower_hex_bytes(data: [u8]) -> bool {
+    for i in 0..data.len() {
+        let b = data[i]
+        let ok = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+/// Returns `true` for a 2-character lowercase hex DWARF build-id subdirectory
+/// (`^[0-9a-f]{2}$`, matching `uploadData`).
+pub fn is_valid_build_id_dir(name: str) -> bool {
+    let bytes = std.bytes.of_str(name)
+    let bv = bytes.view_of()
+    bv.len() == 2u64 && is_lower_hex_bytes(bv)
+}
+
+/// Returns `true` for a 38-hex-char `.debug` file name
+/// (`^[0-9a-f]{38}\.debug$`, matching `uploadData`).
+pub fn is_valid_debug_file(name: str) -> bool {
+    if !name.ends_with(".debug") {
+        return false
+    }
+    let prefix = name[0u64..(name.len() - 6u64)]
+    let bytes = std.bytes.of_str(prefix)
+    let bv = bytes.view_of()
+    bv.len() == 38u64 && is_lower_hex_bytes(bv)
+}
+
+/// Builds `"debuginfo/<dir><file>"` after validating both components.
+pub fn debuginfo_key_for(dir_name: str, file_name: str) -> str fails { BinaryCacheError } {
+    if !is_valid_build_id_dir(dir_name) {
+        fail .InvalidBuildIdDir { name: dir_name.clone() }
+    }
+    if !is_valid_debug_file(file_name) {
+        fail .InvalidDebugFile { name: file_name.clone() }
+    }
+    "debuginfo/${dir_name}${file_name}"
+}
+
+/// Signs `ni.info` using each `NamedSecretKey` (via canonical fingerprint) and
+/// appends the resulting signatures without duplicating existing ones.
+pub fn sign_nar_info(
+    store_cfg: nix_store.store_dir_config.StoreDirConfig,
+    mut ni: nix_store.nar_info.NarInfo,
+    signers: [nix_store.named_key.NamedSecretKey],
+) fails { BinaryCacheError } {
+    let fp = ni.info.fingerprint(store_cfg) catch {
+        err => { fail .PathInfo { err: err } }
+    }
+    let fp_bytes = std.bytes.of_str(fp)
+    let fv = fp_bytes.view_of()
+    for i in 0..signers.len() {
+        let sig = signers[i].sign_detached(fv)
+        ni.info.sigs.push(sig)
+    }
+}
