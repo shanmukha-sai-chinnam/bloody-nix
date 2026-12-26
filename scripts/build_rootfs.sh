@@ -44,7 +44,7 @@ SBIN_DIR="$ROOTFS/sbin"
 mkdir -p \
   "$BIN_DIR" "$SBIN_DIR" "$ROOTFS/etc/bloody" \
   "$ROOTFS/nix/store" "$ROOTFS/nix/var/nix/profiles" \
-  "$ROOTFS/run" "$ROOTFS/proc" "$ROOTFS/sys" "$ROOTFS/dev" \
+  "$ROOTFS/mnt" "$ROOTFS/run" "$ROOTFS/proc" "$ROOTFS/sys" "$ROOTFS/dev" \
   "$ROOTFS/tmp" "$ROOTFS/root" "$ROOTFS/home/bloody" \
   "$ROOTFS/share/bloody/os"
 
@@ -121,6 +121,49 @@ if CHOSEN_SHELL="$(pick_shell)"; then
   fi
 else
   echo "warn: no /bin/sh provider found; pass --shell PATH to bundle one" >&2
+fi
+
+# Bundle mount (needed by WSL2 /init for /mnt/c and fstab) when readable.
+pick_mount() {
+  local cand
+  if command -v mount >/dev/null 2>&1; then
+    cand="$(readlink -f "$(command -v mount)" || true)"
+    if [[ -n "$cand" && -r "$cand" && -x "$cand" ]]; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  fi
+  for cand in $(compgen -G '/nix/store/*-util-linux-*-mount/bin/mount' | LC_ALL=C sort || true); do
+    if [[ -r "$cand" && -x "$cand" ]]; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done
+  return 1
+}
+
+if CHOSEN_MOUNT="$(pick_mount)"; then
+  cp -L "$CHOSEN_MOUNT" "$BIN_DIR/mount"
+  chmod 0755 "$BIN_DIR/mount"
+fi
+
+# Bundle multi-call GNU coreutils (ls, cat, id, uname, env, mkdir, ...) when present.
+COREUTILS_BIN=""
+for cand in $(compgen -G '/nix/store/*-coreutils-[0-9]*/bin/coreutils' | LC_ALL=C sort || true); do
+  if [[ -r "$cand" && -x "$cand" ]]; then
+    COREUTILS_BIN="$cand"
+    break
+  fi
+done
+if [[ -n "$COREUTILS_BIN" ]]; then
+  COREUTILS_DIR="$(dirname "$COREUTILS_BIN")"
+  cp -L "$COREUTILS_BIN" "$BIN_DIR/coreutils"
+  chmod 0755 "$BIN_DIR/coreutils"
+  for applet in $(ls -1 "$COREUTILS_DIR" | LC_ALL=C sort); do
+    [[ "$applet" == "coreutils" ]] && continue
+    [[ -e "$BIN_DIR/$applet" || -L "$BIN_DIR/$applet" ]] && continue
+    ln -sfn coreutils "$BIN_DIR/$applet"
+  done
 fi
 
 # Bundle ELF dynamic linker (PT_INTERP) and shared libraries for every binary in /bin and /sbin.

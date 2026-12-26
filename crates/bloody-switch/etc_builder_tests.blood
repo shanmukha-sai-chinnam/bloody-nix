@@ -18,6 +18,7 @@ test "render_etc_files produces deterministic config and rejects traversal" {
     }
     let files = render_etc_files(cfg)?
     assert files.get_cloned("hostname") == .Some("bloodyos-wsl\n")
+    assert files.get_cloned("fstab") == .Some("# BloodyOS fstab (managed declaratively)\n")
     assert files.get_cloned("bloody/services.conf") == .Some("sshd=enabled\n")
     assert files.get_cloned("bloody/firewall.conf") == .Some("allow tcp 22\nallow tcp 443\n")
     assert files.get_cloned("bloody/banner") == .Some("BloodyOS 0.1\n")
