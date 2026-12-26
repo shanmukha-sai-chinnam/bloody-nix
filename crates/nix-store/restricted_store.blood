@@ -1,0 +1,339 @@
+namespace nix_store.restricted_store
+
+// Zero-FFI port of `src/libstore/restricted-store.cc` (`412` lines) and
+// `src/libstore/include/nix/store/restricted-store.hh` (`140` lines).
+//
+// Enforces recursive-Nix / sandboxed build allowlists: callers may only query,
+// dump, ensure, or build store paths present in `original_paths` (input closure)
+// or added via `add_dependency` / `record_build_closure`. Also censors impure
+// `ValidPathInfo` metadata (`deriver`, `registration_time`, `ultimate`, `sigs`)
+// exactly matching upstream `RestrictedStore::queryPathInfoUncached`.
+//
+// Deferred: async `std::shared_future` waiter coordination across daemon
+// worker threads and `Worker` / `LocalDerivationGoal` build execution callbacks.
+
+/// Build mode checked by `RestrictedBuilder::buildPathsWithResults`.
+@derive(Copy, Eq, Show)
+pub enum BuildMode {
+    Normal
+    Repair
+    Check
+}
+
+/// Errors raised by `RestrictedStore` and `RestrictedBuilder` policy checks.
+@derive(Eq, Show)
+pub enum RestrictedStoreError {
+    InvalidPath { msg: str }
+    Unsupported { op: str }
+    UnsupportedBuildMode { mode: BuildMode }
+    StoreDb { err: nix_store.store_db.StoreDbError }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn RestrictedStoreError.message(err: RestrictedStoreError) -> str {
+    match err {
+        .InvalidPath { msg } => msg.clone()
+        .Unsupported { op } => "operation '${op}' is not supported by restricted store"
+        .UnsupportedBuildMode { .. } => "unsupported build mode"
+        .StoreDb { err: e } => e.message()
+    }
+}
+
+/// Result of `partition_missing` (mirrors `MissingPaths` split in `queryMissing`).
+@derive(Eq, Show)
+pub struct MissingPartition {
+    pub allowed: Vec<nix_store.derived_path.DerivedPath>
+    pub unknown: Vec<nix_store.store_path.StorePath>
+}
+
+/// Allowlist context shared between `RestrictedStore` and `RestrictedBuilder`
+/// (ports `nix::RestrictionContext`).
+pub struct RestrictionContext {
+    pub original_paths: std.BTreeMap<str, nix_store.store_path.StorePath>
+    pub added_paths: std.BTreeMap<str, nix_store.store_path.StorePath>
+    pub added_drv_outputs: std.BTreeMap<str, nix_store.realisation.DrvOutput>
+    pub submitted_outputs: Vec<(nix_store.derived_path.SingleDerivedPath, str)>
+    pub modify_sandbox: bool
+}
+
+priv fn drv_output_key(
+    cfg: nix_store.store_dir_config.StoreDirConfig,
+    id: nix_store.realisation.DrvOutput,
+) -> str {
+    "${cfg.print_store_path(id.drv_path)}!${id.output_name}"
+}
+
+/// Creates a `RestrictionContext` initialized with the input closure `initial_paths`.
+pub fn new_context(
+    initial_paths: [nix_store.store_path.StorePath],
+    modify_sandbox: bool,
+) -> RestrictionContext {
+    let orig = std.BTreeMap.new<str, nix_store.store_path.StorePath>()
+    for i in 0..initial_paths.len() {
+        let sp = initial_paths[i]
+        let _ = orig.insert(sp.to_str(), sp.clone())
+    }
+    RestrictionContext {
+        original_paths: orig,
+        added_paths: std.BTreeMap.new<str, nix_store.store_path.StorePath>(),
+        added_drv_outputs: std.BTreeMap.new<str, nix_store.realisation.DrvOutput>(),
+        submitted_outputs: Vec.new<(nix_store.derived_path.SingleDerivedPath, str)>(),
+        modify_sandbox: modify_sandbox,
+    }
+}
+
+/// Returns `true` if `sp` is in `original_paths` or was added via recursive Nix
+/// (ports `RestrictionContext::isAllowed(const StorePath &)`).
+pub fn RestrictionContext.is_allowed_path(
+    ctx: RestrictionContext,
+    sp: nix_store.store_path.StorePath,
+) -> bool {
+    let k = sp.to_str()
+    ctx.original_paths.contains(k) || ctx.added_paths.contains(k)
+}
+
+/// Returns `true` if `id` is in `added_drv_outputs` or its derivation path is allowed
+/// (ports `RestrictionContext::isAllowed(const DrvOutput &)`).
+pub fn RestrictionContext.is_allowed_drv_output(
+    ctx: RestrictionContext,
+    cfg: nix_store.store_dir_config.StoreDirConfig,
+    id: nix_store.realisation.DrvOutput,
+) -> bool {
+    ctx.added_drv_outputs.contains(drv_output_key(cfg, id)) || ctx.is_allowed_path(id.drv_path)
+}
+
+/// Returns `true` if the base store path of `sdp` is allowed
+/// (ports `pathPartOfReq(const SingleDerivedPath &)`).
+pub fn RestrictionContext.is_allowed_single(
+    ctx: RestrictionContext,
+    sdp: nix_store.derived_path.SingleDerivedPath,
+) -> bool {
+    ctx.is_allowed_path(sdp.base_store_path())
+}
+
+/// Returns `true` if the base store path of `dp` is allowed
+/// (ports `RestrictionContext::isAllowed(const DerivedPath &)`).
+pub fn RestrictionContext.is_allowed_derived(
+    ctx: RestrictionContext,
+    dp: nix_store.derived_path.DerivedPath,
+) -> bool {
+    ctx.is_allowed_path(dp.base_store_path())
+}
+
+/// Adds `sp` to `added_paths` if not already allowed; returns `true` if newly added
+/// (ports `RestrictionContext::addDependency`).
+pub fn RestrictionContext.add_dependency(
+    mut ctx: RestrictionContext,
+    sp: nix_store.store_path.StorePath,
+) -> bool {
+    if ctx.is_allowed_path(sp) {
+        return false
+    }
+    let _ = ctx.added_paths.insert(sp.to_str(), sp.clone())
+    true
+}
+
+/// Records a realised `DrvOutput` added via recursive Nix.
+pub fn RestrictionContext.add_drv_output(
+    mut ctx: RestrictionContext,
+    cfg: nix_store.store_dir_config.StoreDirConfig,
+    id: nix_store.realisation.DrvOutput,
+) {
+    let _ = ctx.added_drv_outputs.insert(drv_output_key(cfg, id), id.clone())
+}
+
+/// Records a builder-RPC submitted output (ports `RestrictionContext::submitOutput`).
+pub fn RestrictionContext.submit_output(
+    mut ctx: RestrictionContext,
+    path: nix_store.derived_path.SingleDerivedPath,
+    output: str,
+) {
+    ctx.submitted_outputs.push((path.clone(), output.clone()))
+}
+
+/// Returns the sorted union of `original_paths` and `added_paths`
+/// (ports `RestrictedStore::queryAllValidPaths`).
+pub fn RestrictionContext.query_all_valid_paths(
+    ctx: RestrictionContext,
+) -> Vec<nix_store.store_path.StorePath> {
+    let merged = std.BTreeMap.new<str, nix_store.store_path.StorePath>()
+    let orig_ents = ctx.original_paths.entries_cloned()
+    for i in 0..orig_ents.len() {
+        let _ = merged.insert(orig_ents[i].0.clone(), orig_ents[i].1.clone())
+    }
+    let add_ents = ctx.added_paths.entries_cloned()
+    for i in 0..add_ents.len() {
+        let _ = merged.insert(add_ents[i].0.clone(), add_ents[i].1.clone())
+    }
+    let ents = merged.entries_cloned()
+    let out = Vec.with_capacity<nix_store.store_path.StorePath>(ents.len())
+    for i in 0..ents.len() {
+        out.push(ents[i].1.clone())
+    }
+    out
+}
+
+/// Censors impure fields of `ValidPathInfo` (ports `RestrictedStore::queryPathInfoUncached`).
+pub fn censor_path_info(
+    info: nix_store.path_info.ValidPathInfo,
+) -> nix_store.path_info.ValidPathInfo {
+    nix_store.path_info.ValidPathInfo {
+        path: info.path.clone(),
+        deriver: .None,
+        nar_hash: info.nar_hash.clone(),
+        references: info.references.clone(),
+        registration_time: 0u64,
+        nar_size: info.nar_size,
+        ultimate: false,
+        sigs: Vec.new<nix_store.path_info.NamedSignature>(),
+        ca: info.ca.clone(),
+    }
+}
+
+/// Returns censored path info if `sp` is allowed and valid in `db`, else `.None`
+/// (ports `RestrictedStore::queryPathInfoUncached`).
+pub fn query_path_info(
+    db: nix_store.store_db.StoreDb,
+    ctx: RestrictionContext,
+    sp: nix_store.store_path.StorePath,
+) -> Option<nix_store.path_info.ValidPathInfo> {
+    if !ctx.is_allowed_path(sp) {
+        return .None
+    }
+    match db.query_path_info(sp) {
+        .Some(info) => .Some(censor_path_info(info))
+        .None => .None
+    }
+}
+
+/// Queries `DerivationOutputs` only if `sp` is allowed
+/// (ports `RestrictedStore::queryPartialDerivationOutputMap`).
+pub fn query_partial_drv_output_map(
+    db: nix_store.store_db.StoreDb,
+    ctx: RestrictionContext,
+    sp: nix_store.store_path.StorePath,
+) -> std.BTreeMap<str, str> fails { RestrictedStoreError } {
+    if !ctx.is_allowed_path(sp) {
+        fail .InvalidPath {
+            msg: "cannot query output map for unknown path '${db.store_cfg.print_store_path(sp)}' in recursive Nix",
+        }
+    }
+    db.query_drv_outputs(sp)
+}
+
+/// Ensures `sp` is allowed before dumping a NAR (ports `RestrictedStore::narFromPath`).
+pub fn require_allowed_for_nar(
+    cfg: nix_store.store_dir_config.StoreDirConfig,
+    ctx: RestrictionContext,
+    sp: nix_store.store_path.StorePath,
+) fails { RestrictedStoreError } {
+    if !ctx.is_allowed_path(sp) {
+        fail .InvalidPath {
+            msg: "cannot dump unknown path '${cfg.print_store_path(sp)}' in recursive Nix",
+        }
+    }
+}
+
+/// Ensures `sp` is allowed before substituting/ensuring (ports `RestrictedBuilder::ensurePath`).
+pub fn require_allowed_for_ensure(
+    cfg: nix_store.store_dir_config.StoreDirConfig,
+    ctx: RestrictionContext,
+    sp: nix_store.store_path.StorePath,
+) fails { RestrictedStoreError } {
+    if !ctx.is_allowed_path(sp) {
+        fail .InvalidPath {
+            msg: "cannot substitute unknown path '${cfg.print_store_path(sp)}' in recursive Nix",
+        }
+    }
+}
+
+/// Queries a realisation only if `id` is allowed (ports `RestrictedStore::queryRealisationUncached`).
+pub fn query_realisation(
+    db: nix_store.store_db.StoreDb,
+    ctx: RestrictionContext,
+    id: nix_store.realisation.DrvOutput,
+) -> Option<nix_store.realisation.Realisation> {
+    if !ctx.is_allowed_drv_output(db.store_cfg, id) {
+        return .None
+    }
+    db.query_realisation(id)
+}
+
+/// Splits `targets` into allowed derived paths and unknown base store paths
+/// (ports `RestrictedStore::queryMissing`).
+pub fn partition_missing(
+    ctx: RestrictionContext,
+    targets: [nix_store.derived_path.DerivedPath],
+) -> MissingPartition {
+    let allowed = Vec.new<nix_store.derived_path.DerivedPath>()
+    let unknown_map = std.BTreeMap.new<str, nix_store.store_path.StorePath>()
+    for i in 0..targets.len() {
+        let dp = targets[i]
+        if ctx.is_allowed_derived(dp) {
+            allowed.push(dp.clone())
+        } else {
+            let base = dp.base_store_path()
+            let _ = unknown_map.insert(base.to_str(), base)
+        }
+    }
+    let unknown_ents = unknown_map.entries_cloned()
+    let unknown = Vec.with_capacity<nix_store.store_path.StorePath>(unknown_ents.len())
+    for i in 0..unknown_ents.len() {
+        unknown.push(unknown_ents[i].1.clone())
+    }
+    MissingPartition { allowed: allowed, unknown: unknown }
+}
+
+/// Validates that `build_mode` is `.Normal` and every requested `DerivedPath`
+/// is allowed (ports the pre-flight guard of `RestrictedBuilder::buildPathsWithResults`).
+pub fn require_build_allowed(
+    cfg: nix_store.store_dir_config.StoreDirConfig,
+    ctx: RestrictionContext,
+    paths: [nix_store.derived_path.DerivedPath],
+    build_mode: BuildMode,
+) fails { RestrictedStoreError } {
+    if build_mode != .Normal {
+        fail .UnsupportedBuildMode { mode: build_mode }
+    }
+    for i in 0..paths.len() {
+        if !ctx.is_allowed_derived(paths[i]) {
+            let rendered = paths[i].to_str(cfg)
+            fail .InvalidPath {
+                msg: "cannot build '${rendered}' in recursive Nix because path is unknown",
+            }
+        }
+    }
+}
+
+/// Registers a path in `db` and adds it to `ctx.added_paths` (ports `RestrictedStore::addToStore`).
+pub fn register_added_path(
+    mut db: nix_store.store_db.StoreDb,
+    mut ctx: RestrictionContext,
+    info: nix_store.path_info.ValidPathInfo,
+) fails { RestrictedStoreError } {
+    let sp = info.path.clone()
+    db.register_path(info) catch {
+        err => { fail .StoreDb { err: err } }
+    }
+    let _ = ctx.add_dependency(sp)
+}
+
+/// Expands the forward FS closure of `new_paths` inside `db`, adds every reachable
+/// path to `ctx.added_paths`, and records `new_realisations` in `ctx.added_drv_outputs`
+/// (ports the post-build closure step of `RestrictedBuilder::buildPathsWithResults`).
+pub fn record_build_closure(
+    db: nix_store.store_db.StoreDb,
+    mut ctx: RestrictionContext,
+    new_paths: [nix_store.store_path.StorePath],
+    new_realisations: [nix_store.realisation.DrvOutput],
+) {
+    let closure = db.query_closure(new_paths)
+    for i in 0..closure.len() {
+        if db.paths.get_cloned(closure[i]) is .Some(info) {
+            let _ = ctx.add_dependency(info.path)
+        }
+    }
+    for i in 0..new_realisations.len() {
+        ctx.add_drv_output(db.store_cfg, new_realisations[i])
+    }
+}

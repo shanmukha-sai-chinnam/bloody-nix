@@ -100,6 +100,7 @@ bloody-nix/
     │   ├── realisation.blood
     │   ├── references.blood
     │   ├── remote_fs_accessor.blood
+    │   ├── restricted_store.blood
     │   ├── s3_url.blood
     │   ├── serve_protocol.blood
     │   ├── store_db.blood

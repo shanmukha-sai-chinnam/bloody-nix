@@ -1,0 +1,156 @@
+namespace nix_store.restricted_store
+
+// Tests for `nix_store.restricted_store`.
+
+priv fn make_info(
+    sp: nix_store.store_path.StorePath,
+    deriver: Option<nix_store.store_path.StorePath>,
+    refs: Vec<nix_store.store_path.StorePath>,
+) -> nix_store.path_info.ValidPathInfo {
+    let dummy_sig = nix_store.path_info.NamedSignature {
+        key_name: "cache.nixos.org-1",
+        sig: nix_util.crypto.signature_from_ed25519([0u8; 64]),
+    }
+    nix_store.path_info.ValidPathInfo {
+        path: sp.clone(),
+        deriver: deriver.clone(),
+        nar_hash: nix_util.hash.hash_str(.SHA256, sp.to_str()),
+        references: refs.clone(),
+        registration_time: 1700000000u64,
+        nar_size: 42u64,
+        ultimate: true,
+        sigs: [dummy_sig],
+        ca: .None,
+    }
+}
+
+test "restricted_store enforces allowlist, censors impure metadata, and partitions missing targets" {
+    let cfg = nix_store.store_dir_config.default_config()
+    let db = nix_store.store_db.new_db(cfg)
+
+    let allowed_drv = nix_store.store_path.parse("00000000000000000000000000000000-allowed.drv")?
+    let allowed_out = nix_store.store_path.parse("11111111111111111111111111111111-allowed")?
+    let forbidden = nix_store.store_path.parse("22222222222222222222222222222222-secret")?
+
+    db.register_path(make_info(allowed_drv, .None, []))?
+    db.register_path(make_info(allowed_out, .Some(allowed_drv.clone()), []))?
+    db.register_path(make_info(forbidden, .None, []))?
+    db.register_drv_output(allowed_drv, "out", allowed_out)?
+
+    let ctx = new_context([allowed_drv.clone(), allowed_out.clone()], false)
+
+    // Allowed path info is censored (deriver/registration_time/ultimate/sigs stripped).
+    let .Some(censored) = query_path_info(db, ctx, allowed_out) else {
+        assert false
+        return
+    }
+    assert censored.deriver.is_none()
+    assert censored.registration_time == 0u64
+    assert !censored.ultimate
+    assert censored.sigs.is_empty()
+    assert censored.nar_size == 42u64
+
+    // Forbidden path is hidden and rejected for NAR/ensure/output-map queries.
+    assert query_path_info(db, ctx, forbidden).is_none()
+    let nar_blocked = try {
+        require_allowed_for_nar(cfg, ctx, forbidden)?
+        false
+    } catch {
+        RestrictedStoreError.InvalidPath { .. } => true
+        RestrictedStoreError.Unsupported { .. } => false
+        RestrictedStoreError.UnsupportedBuildMode { .. } => false
+        RestrictedStoreError.StoreDb { .. } => false
+    }
+    assert nar_blocked
+
+    let ensure_blocked = try {
+        require_allowed_for_ensure(cfg, ctx, forbidden)?
+        false
+    } catch {
+        RestrictedStoreError.InvalidPath { .. } => true
+        RestrictedStoreError.Unsupported { .. } => false
+        RestrictedStoreError.UnsupportedBuildMode { .. } => false
+        RestrictedStoreError.StoreDb { .. } => false
+    }
+    assert ensure_blocked
+
+    let map_blocked = try {
+        let _ = query_partial_drv_output_map(db, ctx, forbidden)?
+        false
+    } catch {
+        RestrictedStoreError.InvalidPath { .. } => true
+        RestrictedStoreError.Unsupported { .. } => false
+        RestrictedStoreError.UnsupportedBuildMode { .. } => false
+        RestrictedStoreError.StoreDb { .. } => false
+    }
+    assert map_blocked
+
+    // Allowed drv output map succeeds.
+    let outs = query_partial_drv_output_map(db, ctx, allowed_drv)?
+    assert outs.get_cloned("out") == .Some(cfg.print_store_path(allowed_out))
+
+    // queryMissing partition separates allowed and unknown base paths.
+    let dp_ok = nix_store.derived_path.parse(cfg, "${cfg.print_store_path(allowed_drv)}^out", false)?
+    let dp_bad = nix_store.derived_path.parse(cfg, cfg.print_store_path(forbidden), false)?
+    let part = partition_missing(ctx, [dp_ok.clone(), dp_bad.clone()])
+    assert part.allowed.len() == 1u64
+    assert part.unknown.len() == 1u64
+    assert part.unknown[0] == forbidden
+
+    // Build mode check rejects non-Normal and disallowed paths.
+    let mode_bad = try {
+        require_build_allowed(cfg, ctx, [dp_ok.clone()], .Repair)?
+        false
+    } catch {
+        RestrictedStoreError.UnsupportedBuildMode { mode } => mode == .Repair
+        RestrictedStoreError.InvalidPath { .. } => false
+        RestrictedStoreError.Unsupported { .. } => false
+        RestrictedStoreError.StoreDb { .. } => false
+    }
+    assert mode_bad
+
+    let build_bad = try {
+        require_build_allowed(cfg, ctx, [dp_bad], .Normal)?
+        false
+    } catch {
+        RestrictedStoreError.InvalidPath { .. } => true
+        RestrictedStoreError.Unsupported { .. } => false
+        RestrictedStoreError.UnsupportedBuildMode { .. } => false
+        RestrictedStoreError.StoreDb { .. } => false
+    }
+    assert build_bad
+    require_build_allowed(cfg, ctx, [dp_ok], .Normal)?
+}
+
+test "restricted_store record_build_closure expands dependencies and realisations" {
+    let cfg = nix_store.store_dir_config.default_config()
+    let db = nix_store.store_db.new_db(cfg)
+
+    let dep = nix_store.store_path.parse("33333333333333333333333333333333-dep")?
+    let built = nix_store.store_path.parse("44444444444444444444444444444444-built")?
+    let drv = nix_store.store_path.parse("55555555555555555555555555555555-drv.drv")?
+
+    db.register_path(make_info(dep, .None, []))?
+    db.register_path(make_info(built, .None, [dep.clone()]))?
+    db.register_path(make_info(drv, .None, []))?
+
+    let id = nix_store.realisation.DrvOutput { drv_path: drv.clone(), output_name: "out" }
+    db.register_realisation(nix_store.realisation.Realisation {
+        id: id.clone(),
+        out_path: built.clone(),
+        signatures: [],
+        dependent_realisations: [],
+    })
+
+    let ctx = new_context([], false)
+    assert !ctx.is_allowed_path(dep)
+    assert !ctx.is_allowed_path(built)
+    assert query_realisation(db, ctx, id).is_none()
+
+    record_build_closure(db, mut ctx, [built.clone()], [id.clone()])
+    assert ctx.is_allowed_path(built)
+    assert ctx.is_allowed_path(dep)
+    assert ctx.is_allowed_drv_output(cfg, id)
+    assert query_realisation(db, ctx, id).is_some()
+    assert ctx.query_all_valid_paths().len() == 2u64
+}
