@@ -99,7 +99,7 @@ def check_architecture_tree(root):
 
 def check_cli_subcommands(root):
     errors = []
-    readme_text = open(os.path.join(root, "README.md"), encoding="utf-8").read()
+    readme_text = open(os.path.join(root, "docs/getting-started.md"), encoding="utf-8").read()
     roadmap_text = open(os.path.join(root, "docs/roadmap.md"), encoding="utf-8").read()
     for cli_main in sorted(glob.glob(os.path.join(root, "crates/bloody-nix-*/main.blood"))):
         cli_name = os.path.basename(os.path.dirname(cli_main))
@@ -109,7 +109,7 @@ def check_cli_subcommands(root):
             if c in ("help", "version"):
                 continue
             if c not in readme_text:
-                errors.append(f"README.md: missing CLI subcommand '{c}' from {cli_name}")
+                errors.append(f"docs/getting-started.md: missing CLI subcommand '{c}' from {cli_name}")
             if c not in roadmap_text:
                 errors.append(f"docs/roadmap.md: missing CLI subcommand '{c}' from {cli_name}")
     return errors
@@ -143,6 +143,7 @@ def check_markdown_links(root) -> list[str]:
     base = pathlib.Path(root)
     docs = [
         base / "README.md",
+        base / "docs" / "getting-started.md",
         base / "AGENTS.md",
         base / "SECURITY.md",
         base / "tests" / "README.md",
@@ -202,6 +203,12 @@ def main():
                 r"\| Phase 6 \| .*? \| \d+ modules · \d+ / \d+ tests \|",
                 f"| Phase 6 | {phase6_summary} | {total_m} modules · {total_t} / {total_t} tests |",
             ),
+        ],
+        write,
+    )
+    errors += replace_exact(
+        os.path.join(root, "docs/getting-started.md"),
+        [
             (
                 "nix_util count",
                 r"\| `nix_util` \| \d+ modules ",

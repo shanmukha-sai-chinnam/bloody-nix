@@ -42,6 +42,7 @@ bloody-nix/
 │   └── store/
 ├── docs/
 │   ├── assets/bloody-nix-logo.svg
+│   ├── getting-started.md
 │   ├── architecture.md
 │   ├── benchmarks.md
 │   └── roadmap.md

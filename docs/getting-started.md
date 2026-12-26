@@ -1,0 +1,96 @@
+# Getting Started
+
+Complete setup, build, and boot guide for `bloody-nix` and **BloodyOS**.
+
+## Dev Environment
+
+```sh
+nix develop                       # reproducible flake shell (or: nix-shell)
+./scripts/check.sh                # check, lint, VM + native tests, CLIs, golden/diff suite, docs, audit
+./scripts/check.sh --sanitizers   # also run --guard, --ubsan, --asan, and VM fuzz lane
+./scripts/test_suite.sh --fuzz    # golden, negative-span, tests/lang/, diff vs nix, lib/*.nix, --fuzz
+./scripts/release_artifacts.sh    # release CLIs + SHA256SUMS + CycloneDX 1.5 SBOM -> dist/release/
+./scripts/cleanup.sh              # preview local artifact/cache cleanup (add --apply [--old-toolchains])
+./scripts/bench.sh                # build time, CLI throughput, and peak RSS
+```
+
+> On NixOS-WSL (`ld.bfd` binutils `2.46` + `clang 21`), bare `blood test` (`--engine native --dev`) hits a TLS link mismatch in `libblood_std`. Use `./scripts/check.sh` or `--release`.
+
+### Standalone CLI Example
+
+```sh
+blood build bloody_nix_hash.main --release -o dist/bloody-nix-hash
+./dist/bloody-nix-hash path --type blake3 --sri ./crates/nix-util
+```
+
+## Packages & CLIs
+
+| Package | Role | Verification |
+|---|---|---|
+| `nix_util` | 80 modules — zero-FFI `libutil` (full inventory in [roadmap](roadmap.md)) | 219 / 219 passing |
+| `nix_util_os` | Tier C OS-isolated `libutil` (`11` modules) | included in suite |
+| `nix_store` | Zero-FFI `libstore` crate (`44` modules): paths, NAR/CA, ATerm, protocols, caches | included in suite |
+| `nix_store_os` | Tier C store OS layer: live `uds_remote_store`, `flock`, pure-Blood `bsqlite` DBs | included in suite |
+| `nix_expr` | Zero-FFI `libexpr` crate (`23` modules): lexer, parser, lazy `thunk_eval` VM, `StringContext` | included in suite |
+| `nix_builder` | Sandboxed Linux builder (`build_env`, `sandbox_plan`, `output_scanner`, `local_builder`) | included in suite |
+| `nix_fetchers` | Zero-FFI fetchers (`lockfile`, `cache_fetcher`, `nar_bridge`, `castore`) | included in suite |
+| `bloody_nix_hash` | Standalone CLI (`file`, `path`, `convert`; zero C FFI) | 13 / 13 vs `nix 2.35.6` |
+| `bloody_nix_eval` | Standalone CLI (`--expr`, `--file`, `--json`; zero C FFI) | `250/250` diff fuzz vs `nix eval` |
+| `bloody_nix_store` | Standalone CLI (`ping`, `is-valid`, `path-info`, `query-valid-paths`, `nar-hash`) | Exact match vs `nix 2.35.6` |
+| `bloody_switch` | Declarative OS manager (`init-etc`, `rebuild`, `switch`, `boot`, `rollback`, `list-generations`, `gc`) | Live WSL2 eval → switch → rollback |
+| `bloody_init` | Minimal PID 1 supervisor (`--boot`, `--plan`, `--check`, `--run`) | Verified in WSL2 & QEMU Linux `6.18.68` |
+
+Reference C++ commit: `NixOS/nix` `1e58ec10a440517a3ff81decac8d501f369ac3d6`.
+
+## BloodyOS on WSL2
+
+Download `bloodyos-wsl-x86_64.tar.gz` from [Releases](https://github.com/shanmukha-sai-chinnam/bloody-nix/releases/latest) (no unzip needed), or build it locally:
+
+```sh
+./scripts/build_rootfs.sh --target wsl-x86_64   # -> dist/os/bloodyos-wsl-x86_64.tar.gz
+./tests/os/run.sh                               # determinism, parity, chaos switch/gc, chroot suite
+```
+
+The tarball (`16M`, bit-for-bit reproducible) self-builds generation 1 via `bloody-switch rebuild` and bundles all 5 control-plane binaries, declarative `/etc` (incl. `fstab`, `nsswitch.conf`, `profile` with `SSL_CERT_FILE`, `generateResolvConf = true`, CA bundle), `/share/bloody/os/`, static `busybox` `/bin/sh`, `mount`, GNU `coreutils`, `grep`/`sed`/`awk`/`find`/`xargs`/`tar`/`gzip`, `curl`, `ip`, glibc NSS DNS libs, and runtime ELF libs.
+
+### Import & Verify (Windows PowerShell)
+
+```powershell
+wsl --import BloodyOS C:\BloodyOS .\bloodyos-wsl-x86_64.tar.gz
+wsl -d BloodyOS
+```
+
+Quick smoke test inside BloodyOS:
+
+```sh
+. /etc/profile
+bloody-switch list-generations
+bloody-nix-eval --json --file /share/bloody/os/targets/wsl-x86_64/config.nix
+curl -fsSI https://github.com | head -n 3
+
+# Live declarative config mutation & rollback (isolated in /tmp)
+cp -r /share/bloody/os /tmp/os-mut
+bloody-switch rebuild --store /tmp/s --profile /tmp/p/system --current /tmp/cur --etc /tmp/etc /tmp/os-mut/targets/wsl-x86_64/config.nix
+sed -i 's/"bloodyos"/"bloodyos-v2"/' /tmp/os-mut/modules/system.nix
+bloody-switch rebuild --store /tmp/s --profile /tmp/p/system --current /tmp/cur --etc /tmp/etc /tmp/os-mut/targets/wsl-x86_64/config.nix
+bloody-switch rollback --profile /tmp/p/system --current /tmp/cur --etc /tmp/etc
+rm -rf /tmp/os-mut /tmp/s /tmp/p /tmp/cur /tmp/etc
+```
+
+Remove afterward (from PowerShell): `wsl --unregister BloodyOS`.
+
+## BloodyOS on QEMU
+
+Build the initramfs (requires `cpio`) and boot with any Linux x86_64 `bzImage`:
+
+```sh
+./scripts/build_rootfs.sh --target qemu-x86_64
+qemu-system-x86_64 \
+  -kernel /path/to/bzImage \
+  -initrd dist/os/bloodyos-initramfs.cpio.gz \
+  -machine q35 -cpu max -m 1024 -nographic -serial mon:stdio \
+  -nic user,model=virtio-net-pci \
+  -append "console=ttyS0 rdinit=/sbin/bloody-stage1"
+```
+
+`-cpu max` is required because Blood `--release` emits AVX instructions. `/sbin/bloody-stage1` mounts `devtmpfs`, `proc`, `sysfs`, and `tmpfs` on `/run` and `/tmp`, runs `/sbin/bloody-init --boot` (`control-plane: with exit code 0 -> ServiceState.Stopped`), and opens a root `ash` shell (`~3s` on Linux `6.18.68`).
