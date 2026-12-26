@@ -1,0 +1,102 @@
+namespace nix_store.store_closure
+
+// Tests for `nix_store.store_closure`.
+
+priv fn make_info(
+    sp: nix_store.store_path.StorePath,
+    deriver: Option<nix_store.store_path.StorePath>,
+    refs: Vec<nix_store.store_path.StorePath>,
+) -> nix_store.path_info.ValidPathInfo {
+    nix_store.path_info.ValidPathInfo {
+        path: sp.clone(),
+        deriver: deriver.clone(),
+        nar_hash: nix_util.hash.hash_str(.SHA256, sp.to_str()),
+        references: refs.clone(),
+        registration_time: 0u64,
+        nar_size: 1u64,
+        ultimate: false,
+        sigs: [],
+        ca: .None,
+    }
+}
+
+test "store_closure supports forward, reverse, include_outputs, include_derivers, and cycles" {
+    let cfg = nix_store.store_dir_config.default_config()
+    let db = nix_store.store_db.new_db(cfg)
+
+    let drv = nix_store.store_path.parse("00000000000000000000000000000000-app.drv")?
+    let lib = nix_store.store_path.parse("11111111111111111111111111111111-lib")?
+    let app = nix_store.store_path.parse("22222222222222222222222222222222-app")?
+    let top = nix_store.store_path.parse("33333333333333333333333333333333-top")?
+
+    db.register_path(make_info(drv, .None, []))?
+    db.register_path(make_info(lib, .None, []))?
+    db.register_path(make_info(app, .Some(drv.clone()), [lib.clone(), app.clone()]))?
+    db.register_path(make_info(top, .None, [app.clone()]))?
+    db.register_drv_output(drv, "out", app)?
+
+    // Forward references only: app -> {app, lib}.
+    let fwd = compute_fs_closure(db, [app.clone()], default_options())
+    assert fwd.len() == 2u64
+    assert fwd == [lib.clone(), app.clone()]
+
+    // Forward with include_derivers: app -> {drv, lib, app}.
+    let fwd_drv = compute_fs_closure(db, [app.clone()], ClosureOptions {
+        flip_direction: false,
+        include_outputs: false,
+        include_derivers: true,
+    })
+    assert fwd_drv == [drv.clone(), lib.clone(), app.clone()]
+
+    // Forward from drv with include_outputs: drv -> {drv, lib, app}.
+    let drv_outs = compute_fs_closure(db, [drv.clone()], ClosureOptions {
+        flip_direction: false,
+        include_outputs: true,
+        include_derivers: false,
+    })
+    assert drv_outs == [drv.clone(), lib.clone(), app.clone()]
+
+    // Reverse (referrers): lib -> {lib, app, top}.
+    let rev = compute_fs_closure(db, [lib.clone()], ClosureOptions {
+        flip_direction: true,
+        include_outputs: false,
+        include_derivers: false,
+    })
+    assert rev == [lib, app.clone(), top.clone()]
+
+    // Reverse with include_outputs from app walks back to drv too.
+    let rev_out = compute_fs_closure(db, [app.clone()], ClosureOptions {
+        flip_direction: true,
+        include_outputs: true,
+        include_derivers: false,
+    })
+    assert rev_out == [drv, app, top]
+}
+
+test "store_closure get_derivation_ca extracts CAFixed out output only" {
+    let h = nix_util.hash.hash_str(.SHA256, "fixed")
+    let ca = nix_store.content_address.ContentAddress { method: .NixArchive, hash: h }
+    let fixed_drv = nix_store.derivations.Derivation {
+        name: "src",
+        outputs: [nix_store.derivations.NamedOutput { name: "out", output: .CAFixed { ca: ca.clone() } }],
+        input_drvs: [],
+        input_srcs: [],
+        platform: "x86_64-linux",
+        builder: "builtin:fetchurl",
+        args: [],
+        env: [],
+    }
+    assert get_derivation_ca(fixed_drv) == .Some(ca)
+
+    let float_drv = nix_store.derivations.Derivation {
+        name: "ca",
+        outputs: [nix_store.derivations.NamedOutput { name: "out", output: .CAFloating { method: .NixArchive, hash_algo: .SHA256 } }],
+        input_drvs: [],
+        input_srcs: [],
+        platform: "x86_64-linux",
+        builder: "/bin/sh",
+        args: [],
+        env: [],
+    }
+    assert get_derivation_ca(float_drv).is_none()
+}

@@ -1,0 +1,156 @@
+namespace nix_store.store_closure
+
+// Zero-FFI port of `computeFSClosure` and `getDerivationCA` from
+// `src/libstore/misc.cc` (`427` lines).
+//
+// Full BFS filesystem closure traversal over `nix_store.store_db.StoreDb`
+// supporting forward references, reverse referrers (`flip_direction`),
+// derivation outputs (`include_outputs`), and valid derivers (`include_derivers`),
+// matching the exact edge rules of `Store::computeFSClosure`.
+//
+// Deferred: async `querySubstitutablePathInfosAsync` and `Store::queryMissing`
+// (require live substituter transport and full derivation-graph scheduling).
+
+/// Traversal options matching `Store::computeFSClosure` parameters.
+@derive(Copy, Eq, Show)
+pub struct ClosureOptions {
+    pub flip_direction: bool
+    pub include_outputs: bool
+    pub include_derivers: bool
+}
+
+/// Returns default forward reference-only closure options.
+pub fn default_options() -> ClosureOptions {
+    ClosureOptions {
+        flip_direction: false,
+        include_outputs: false,
+        include_derivers: false,
+    }
+}
+
+/// Extracts the fixed-output `ContentAddress` of a derivation's `"out"` output
+/// if present (ports `nix::getDerivationCA`).
+pub fn get_derivation_ca(
+    drv: nix_store.derivations.Derivation,
+) -> Option<nix_store.content_address.ContentAddress> {
+    for i in 0..drv.outputs.len() {
+        if drv.outputs[i].name == "out" {
+            return match drv.outputs[i].output {
+                .CAFixed { ca } => .Some(ca.clone())
+                _ => .None
+            }
+        }
+    }
+    .None
+}
+
+priv fn push_if_valid_new(
+    db: nix_store.store_db.StoreDb,
+    sp: nix_store.store_path.StorePath,
+    mut visited: std.BTreeMap<str, nix_store.store_path.StorePath>,
+    mut queue: Vec<nix_store.store_path.StorePath>,
+) {
+    if !db.is_valid(sp) {
+        return
+    }
+    let key = db.store_cfg.print_store_path(sp)
+    if visited.contains(key) {
+        return
+    }
+    let _ = visited.insert(key, sp.clone())
+    queue.push(sp.clone())
+}
+
+priv fn push_drv_outputs(
+    db: nix_store.store_db.StoreDb,
+    drv_path: nix_store.store_path.StorePath,
+    mut visited: std.BTreeMap<str, nix_store.store_path.StorePath>,
+    mut queue: Vec<nix_store.store_path.StorePath>,
+) {
+    if !drv_path.is_derivation() {
+        return
+    }
+    let outs = db.query_drv_outputs(drv_path)
+    let ents = outs.entries_cloned()
+    for i in 0..ents.len() {
+        if db.paths.get_cloned(ents[i].1) is .Some(info) {
+            push_if_valid_new(db, info.path, mut visited, mut queue)
+        }
+    }
+}
+
+priv fn push_valid_derivers(
+    db: nix_store.store_db.StoreDb,
+    sp: nix_store.store_path.StorePath,
+    mut visited: std.BTreeMap<str, nix_store.store_path.StorePath>,
+    mut queue: Vec<nix_store.store_path.StorePath>,
+) {
+    let derivers = db.query_valid_derivers(sp)
+    for i in 0..derivers.len() {
+        if db.paths.get_cloned(derivers[i]) is .Some(info) {
+            push_if_valid_new(db, info.path, mut visited, mut queue)
+        }
+    }
+}
+
+/// Computes the sorted transitive store closure starting from `start_paths`
+/// (ports `Store::computeFSClosure`).
+pub fn compute_fs_closure(
+    db: nix_store.store_db.StoreDb,
+    start_paths: [nix_store.store_path.StorePath],
+    opts: ClosureOptions,
+) -> Vec<nix_store.store_path.StorePath> {
+    let visited = std.BTreeMap.new<str, nix_store.store_path.StorePath>()
+    let queue = Vec.new<nix_store.store_path.StorePath>()
+
+    for i in 0..start_paths.len() {
+        push_if_valid_new(db, start_paths[i], mut visited, mut queue)
+    }
+
+    let head: u64 = 0u64
+    while head < queue.len() {
+        let cur = queue[head].clone()
+        head += 1u64
+
+        if opts.flip_direction {
+            let referrers = db.query_referrers(cur)
+            for j in 0..referrers.len() {
+                if db.paths.get_cloned(referrers[j]) is .Some(info) {
+                    if info.path != cur {
+                        push_if_valid_new(db, info.path, mut visited, mut queue)
+                    }
+                }
+            }
+            if opts.include_outputs {
+                push_valid_derivers(db, cur, mut visited, mut queue)
+            }
+            if opts.include_derivers {
+                push_drv_outputs(db, cur, mut visited, mut queue)
+            }
+        } else {
+            if db.query_path_info(cur) is .Some(info) {
+                for j in 0..info.references.len() {
+                    let r = info.references[j]
+                    if r != cur {
+                        push_if_valid_new(db, r, mut visited, mut queue)
+                    }
+                }
+                if opts.include_outputs {
+                    push_drv_outputs(db, cur, mut visited, mut queue)
+                }
+                if opts.include_derivers {
+                    if info.deriver is .Some(drv_p) {
+                        push_if_valid_new(db, drv_p, mut visited, mut queue)
+                    }
+                }
+            }
+        }
+    }
+
+    let ents = visited.entries_cloned()
+    let out = Vec.with_capacity<nix_store.store_path.StorePath>(ents.len())
+    for k in 0..ents.len() {
+        out.push(ents[k].1.clone())
+    }
+    out
+}
