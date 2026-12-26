@@ -1,0 +1,52 @@
+namespace nix_util_os.linux_processes_os
+
+test "plan_exec_child_fds detects error-pipe collision and computes exact close holes" {
+    let empty: Vec<FdRedirection> = []
+    let p0 = plan_exec_child_fds(empty.view_of(), 4i32)
+    assert p0 == ChildPipePlan {
+        relocated_error_pipe: 3i32,
+        moved_error_pipe: false,
+        close_above: 4i32,
+        close_holes: [],
+    }
+
+    let redirs: Vec<FdRedirection> = [
+        FdRedirection { from: 9i32, to: 1i32 },
+        FdRedirection { from: 10i32, to: 4i32 },
+        FdRedirection { from: 11i32, to: 6i32 },
+    ]
+    let p1 = plan_exec_child_fds(redirs.view_of(), 4i32)
+    assert p1 == ChildPipePlan {
+        relocated_error_pipe: 7i32,
+        moved_error_pipe: true,
+        close_above: 8i32,
+        close_holes: [3i32, 5i32],
+    }
+}
+
+test "encode/decode_child_error_pipe round-trips errno and handles empty/truncated payloads" {
+    let empty: Vec<u8> = []
+    assert decode_child_error_pipe(empty.view_of()) == .None
+    let short: Vec<u8> = [1u8, 2u8, 3u8]
+    assert decode_child_error_pipe(short.view_of()) == .None
+
+    let encoded = encode_child_error_pipe(std.os.ENOENT, "could not exec program")
+    let decoded = decode_child_error_pipe(encoded.view_of())
+    assert decoded == .Some(ChildExecError {
+        errno_code: std.os.ENOENT,
+        message: "could not exec program",
+    })
+}
+
+test "create_pipe_cloexec returns distinct non-negative descriptors" {
+    provide { std.sys.ProcSys, std.sys.SystemFs } {
+        let (rfd, wfd) = create_pipe_cloexec()?
+        assert rfd >= 0i32
+        assert wfd >= 0i32
+        assert rfd != wfd
+        let rf = std.os.from_raw(rfd)
+        let wf = std.os.from_raw(wfd)
+        std.sys.Fs.close_quiet(move rf)
+        std.sys.Fs.close_quiet(move wf)
+    }
+}

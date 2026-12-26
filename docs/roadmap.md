@@ -11,8 +11,8 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`9`) · `nix_store` (`44`) · `nix_store_os` (`8`) · `nix_expr` (`23`) · `bloody-nix-eval` | 164 modules (391 / 391 tests) |
-| Phase A | Store engine, pure-Blood `bsqlite` DBs, GC & live daemon RPC | Nearly complete (A.1/A.3/A.4 done; A.2 syscalls left) |
+| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`11`) · `nix_store` (`44`) · `nix_store_os` (`8`) · `nix_expr` (`23`) · `bloody-nix-eval` | 166 modules (396 / 396 tests) |
+| Phase A | Store engine, pure-Blood `bsqlite` DBs, OS layer, GC & live daemon RPC | Complete (raw sandbox syscalls in Phase C) |
 | Phase B | Full lazy evaluator (`thunk_eval`), `StringContext`, multi-output/`__structuredAttrs` drvs, `import`, floats | Nearly complete (B.1–B.5 done; B.6 matrix left) |
 | Phase C | Sandboxed Linux builder (`crates/nix-builder`, namespaces, FODs, build logs) | Next |
 | Phase D | Fetchers, lockfiles & signed binary cache client (`crates/nix-fetchers`) | Planned |
@@ -242,9 +242,9 @@ Goal: a NixOS-feature-complete OS whose control plane runs **100% in Blood** ins
 - Create new crate/OS directories (`nix-store-os/`, `nix-builder/`, `nix-fetchers/`, `bloody-init/`, `bloody-switch/`, `os/`) only when shipping real code + tests — no empty stubs.
 - Keep built images (`qcow2`, WSL tarballs, bootstrap caches) out of git (`dist/`).
 
-### Phase A — Store Engine, OS Layer & Daemon Protocol *(Nearly complete)*
+### Phase A — Store Engine, OS Layer & Daemon Protocol *(Complete)*
 - **A.1 Pure `libstore`:** **complete** (`references.cc`, `derived-path-map.cc`, `common-protocol.cc`, `export-import.cc`, `make-content-addressed.cc`, `outputs-query.cc`, `remote-fs-accessor.cc`, `restricted-store.cc`, `nar-info-disk-cache.cc`, `local-overlay-store.cc`, `http-binary-cache-store.cc`, `s3-binary-cache-store.cc`, `binary-cache-store.cc`, `dummy-store.cc`, `store_closure.blood` subset of `misc.cc`).
-- **A.2 Tier C POSIX/Linux (`crates/nix-util-os`):** `async/stream-descriptor.cc` (`47` — **done**), `linux/linux-namespaces.cc` (`203` — **done**, probes + flag translation; syscalls deferred to Phase C), `unix/users.cc` (`70` — **done**, `users.blood`), `linux/cgroup.cc` (`189` — **done**, `cgroup_os.blood`), `unix/signals.cc` (`117` — **done**, `signals_os.blood`), `unix/current-process.cc` (`67` — **done**, `current_process_os.blood`), `unix/file-descriptor.cc` (`357` — **done**, `file_descriptor_os.blood`), `unix/file-system.cc` (`421` — **done**, `file_system_os.blood`). Remaining: `unix/processes.cc`, `linux/processes.cc`.
+- **A.2 Tier C POSIX/Linux (`crates/nix-util-os`):** **complete** (`async/stream-descriptor.cc` `47`, `linux/linux-namespaces.cc` `203`, `unix/users.cc` `70`, `linux/cgroup.cc` `189`, `unix/signals.cc` `117`, `unix/current-process.cc` `67`, `unix/file-descriptor.cc` `357`, `unix/file-system.cc` `421`, `unix/processes.cc` `441`, `linux/processes.cc` `410`). Raw `vfork`/`clone`/`unshare`/`mount`/`pivot_root`/`setns`/`SYS_setuid32`/`setrlimit` sandbox syscalls live in Phase C (`crates/nix-builder`).
 - **A.3 Store DB & GC (`crates/nix-store-os`):** **complete via pure-Blood `bsqlite` (zero C FFI!)** (`sqlite_store.blood` matching exact `schema.sql` + `ca-specific-schema.sql`, `DeleteSelfRefs` trigger, parameterized CRUD; `nar_info_disk_cache_sqlite.blood` persisting `binary-cache-v8.sqlite`; `eval_cache_sqlite.blood` persisting `eval-cache-v6`), plus `store_db.blood`, `local-gc.cc`, `local-binary-cache-store.cc`, `indirect-root-store.cc`, `pathlocks.cc`, `store-registration.cc`.
 - **A.4 Daemon RPC:** **complete** (`uds-remote-store.cc` live handshake v1.38 + `IsValidPath` + `QueryPathInfo` + `QueryValidPaths` + `AddTempRoot` + streaming `NarFromPath` verified vs `nix-daemon 2.35.6`; `bloody-nix-store` exposes `ping`, `is-valid`, `path-info`, `query-valid-paths`, `nar-hash`; `serve-protocol.cc`, `serve-protocol-connection.cc`, `worker-protocol.cc`, `worker-protocol-connection.cc`). **Next:** recorded wire-transcript tests + optional `nar-bridge` HTTP server (`pkg/http`).
 - **Exit gate:** standalone local store (`bsqlite` + GC + cache) and live daemon RPC parity verified end-to-end.

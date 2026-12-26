@@ -1,0 +1,129 @@
+namespace nix_util_os.linux_processes_os
+
+// OS-level port of the portable FD-planning, error-pipe codec, and CLOEXEC
+// pipe creation from `src/libutil/linux/processes.cc` (`410` lines).
+//
+// Zero raw C `extern` symbols: uses `std.sys.ProcSys.pipe2`.
+//
+// Deferred to Phase C (`crates/nix-builder`):
+// - `vfork()` / `doExecChild` raw async-signal-safe `dup2`/`dup3`/`close_range`/
+//   `setns`/`SYS_setuid32`/`SYS_setgid32`/`SYS_setgroups32`/`prctl(PR_SET_PDEATHSIG)`/
+//   `execve` sequence (requires dedicated sandbox executor).
+
+pub const O_CLOEXEC_LINUX: i32 = 0o2000000i32
+pub const STDERR_FILENO: i32 = 2i32
+
+/// Single descriptor redirection (`from -> to`) matching `nix::FdRedirection`.
+@derive(Copy, Eq, Show)
+pub struct FdRedirection {
+    pub from: i32
+    pub to: i32
+}
+
+/// Result of computing the conflict-free child error-pipe relocation and close
+/// range matching `doExecChild` in `linux/processes.cc`.
+@derive(Eq, Show)
+pub struct ChildPipePlan {
+    pub relocated_error_pipe: i32
+    pub moved_error_pipe: bool
+    pub close_above: i32
+    pub close_holes: Vec<i32>
+}
+
+/// Decoded child exec failure read back from the child error pipe.
+@derive(Eq, Show)
+pub struct ChildExecError {
+    pub errno_code: i32
+    pub message: str
+}
+
+/// Errors raised by `linux_processes_os` helpers.
+@derive(Eq, Show)
+pub enum LinuxProcOsError {
+    Errno { op: str, code: i32 }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn LinuxProcOsError.message(err: LinuxProcOsError) -> str {
+    match err {
+        .Errno { op, code } => "${op} failed (errno ${code})"
+    }
+}
+
+/// Plans child error-pipe relocation and `[3, maxTo)` close holes matching
+/// `doExecChild`'s exact FD-relocation invariant.
+pub fn plan_exec_child_fds(fdr: [FdRedirection], error_pipe: i32) -> ChildPipePlan {
+    let max_to = STDERR_FILENO
+    let moved = false
+    for i in 0..fdr.len() {
+        let to = fdr[i].to
+        if to == error_pipe {
+            moved = true
+        }
+        if to > max_to {
+            max_to = to
+        }
+    }
+    let relocated = max_to + 1i32
+    let holes = Vec.new<i32>()
+    let fd = STDERR_FILENO + 1i32
+    while fd < max_to {
+        let kept = for j in 0..fdr.len() {
+            if fdr[j].to == fd {
+                break true
+            }
+        } else {
+            false
+        }
+        if !kept {
+            holes.push(fd)
+        }
+        fd += 1i32
+    }
+    ChildPipePlan {
+        relocated_error_pipe: relocated,
+        moved_error_pipe: moved,
+        close_above: relocated + 1i32,
+        close_holes: holes,
+    }
+}
+
+/// Encodes `(errno_code, message)` as 4-byte little-endian `i32` + UTF-8 bytes
+/// matching `doExecChild`'s error-pipe write format.
+pub fn encode_child_error_pipe(errno_code: i32, message: str) -> Vec<u8> {
+    let raw = errno_code.to_u32()
+    let out = std.bytes.Bytes.with_capacity(4u64 + message.len())
+    out.push_byte((raw & 0xffu32).to_u8())
+    out.push_byte(((raw >> 8u8) & 0xffu32).to_u8())
+    out.push_byte(((raw >> 16u8) & 0xffu32).to_u8())
+    out.push_byte(((raw >> 24u8) & 0xffu32).to_u8())
+    out.push_str(message)
+    out.into_vec()
+}
+
+/// Decodes bytes read from the child error pipe; returns `None` when empty
+/// (child exec'd successfully) or `< 4` bytes (truncated/corrupt write).
+pub fn decode_child_error_pipe(bytes: [u8]) -> Option<ChildExecError> {
+    if bytes.len() < 4u64 {
+        return .None
+    }
+    let code_u32 = bytes[0].to_u32()
+        | (bytes[1].to_u32() << 8u8)
+        | (bytes[2].to_u32() << 16u8)
+        | (bytes[3].to_u32() << 24u8)
+    let msg = std.text.from_utf8_lossy(bytes[4..bytes.len()])
+    .Some(ChildExecError {
+        errno_code: code_u32.to_i32(),
+        message: msg,
+    })
+}
+
+/// Creates a close-on-exec POSIX pipe pair via `pipe2(O_CLOEXEC)`
+/// (ports `Pipe::create` on Linux).
+pub fn create_pipe_cloexec() -> (i32, i32) needs { std.sys.ProcSys } fails { LinuxProcOsError } {
+    let pair = std.sys.PipePair { read: -1i32, write: -1i32 }
+    let _ = std.sys.ProcSys.pipe2(mut pair, O_CLOEXEC_LINUX) catch {
+        err => { fail .Errno { op: "pipe2", code: err.code } }
+    }
+    (pair.read, pair.write)
+}

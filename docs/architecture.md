@@ -146,6 +146,8 @@ bloody-nix/
     │   ├── file_system_at.blood
     │   ├── file_system_os.blood
     │   ├── linux_namespaces.blood
+    │   ├── linux_processes_os.blood
+    │   ├── processes_os.blood
     │   ├── signals_os.blood
     │   ├── stream_descriptor.blood
     │   ├── users.blood

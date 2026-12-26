@@ -1,0 +1,172 @@
+namespace nix_util_os.processes_os
+
+// OS-level port of `src/libutil/unix/processes.cc` (`441` lines).
+//
+// Reuses `nix_util.processes.{status_ok, status_to_string}`,
+// `std.sys.ProcSys.{wait, send_signal}`, and `std.os.EINTR` (zero raw C
+// `extern` symbols).
+//
+// Deferred to Phase C (`crates/nix-builder`):
+// - `startProcess` (`fork`/`clone` with `CLONE_NEW*`), `killUser`
+//   (`kill-current-user` helper), and threaded `killTimeout` watchdog.
+
+pub const INVALID_PID: i32 = -1i32
+pub const SIGKILL: i32 = 9i32
+
+/// Errors raised by OS-level process waiting, signalling, and spawning.
+@derive(Eq, Show)
+pub enum ProcessOsError {
+    InvalidPid
+    Errno { op: str, pid: i32, code: i32 }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn ProcessOsError.message(err: ProcessOsError) -> str {
+    match err {
+        .InvalidPid => "invalid process id"
+        .Errno { op, pid, code } => "${op} (pid ${pid}) failed (errno ${code})"
+    }
+}
+
+/// Explicit process handle replacing Nix's RAII `Pid` class.
+@derive(Copy, Eq, Show)
+pub struct Pid {
+    pub pid: i32
+    pub separate_pg: bool
+    pub kill_signal: i32
+    pub kill_timeout_ms: u64
+}
+
+/// Creates an empty/invalid `Pid`.
+pub fn Pid.invalid() -> Pid {
+    Pid {
+        pid: INVALID_PID,
+        separate_pg: false,
+        kill_signal: SIGKILL,
+        kill_timeout_ms: 0u64,
+    }
+}
+
+/// Wraps a raw OS process ID in a `Pid`.
+pub fn Pid.from_raw(raw: i32) -> Pid {
+    Pid {
+        pid: raw,
+        separate_pg: false,
+        kill_signal: SIGKILL,
+        kill_timeout_ms: 0u64,
+    }
+}
+
+/// Returns `true` when `p` holds a valid PID (ports `Pid::operator bool`).
+pub fn Pid.is_valid(p: Pid) -> bool {
+    p.pid != INVALID_PID
+}
+
+/// Marks whether `kill()` targets the entire process group `-pid`
+/// (ports `Pid::setSeparatePG`).
+pub fn Pid.set_separate_pg(mut p: Pid, separate_pg: bool) {
+    p.separate_pg = separate_pg
+}
+
+/// Sets the signal used by `kill()` (ports `Pid::setKillSignal`).
+pub fn Pid.set_kill_signal(mut p: Pid, signal: i32) {
+    p.kill_signal = signal
+}
+
+/// Sets the graceful shutdown timeout before escalation (ports `Pid::setKillTimeout`).
+pub fn Pid.set_kill_timeout_ms(mut p: Pid, timeout_ms: u64) {
+    p.kill_timeout_ms = timeout_ms
+}
+
+/// Detaches and returns the raw PID, resetting `p` to defaults (ports `Pid::release`).
+pub fn Pid.release(mut p: Pid) -> i32 {
+    let raw = p.pid
+    p.pid = INVALID_PID
+    p.separate_pg = false
+    p.kill_signal = SIGKILL
+    p.kill_timeout_ms = 0u64
+    raw
+}
+
+/// Decodes a POSIX `waitpid(2)` raw status word into `std.sys.Exit`.
+pub fn decode_wait_status(raw: i32) -> std.sys.Exit {
+    let termsig = raw & 0x7fi32
+    if termsig == 0i32 {
+        let code = (raw >> 8i32) & 0xffi32
+        return .Code { code: code.to_u8() }
+    }
+    if termsig != 0x7fi32 {
+        return .Signal { number: termsig.to_u8() }
+    }
+    .Unknown
+}
+
+/// Returns `true` when raw POSIX `waitpid` status represents clean exit `0`
+/// (reuses `nix_util.processes.status_ok`).
+pub fn status_ok_raw(raw: i32) -> bool {
+    nix_util.processes.status_ok(decode_wait_status(raw))
+}
+
+/// Formats a raw POSIX `waitpid` status (reuses `nix_util.processes.status_to_string`).
+pub fn status_to_string_raw(raw: i32) -> str {
+    nix_util.processes.status_to_string(decode_wait_status(raw))
+}
+
+/// Waits for `p` via `waitpid(2)`, retrying on `EINTR` (ports `Pid::wait`).
+pub fn Pid.wait(mut p: Pid) -> i32 needs { std.sys.ProcSys } fails { ProcessOsError } {
+    if !p.is_valid() {
+        fail .InvalidPid
+    }
+    let status = std.sys.SpawnStatus { value: 0i32 }
+    while true {
+        let target = p.pid
+        let res: Result<i32, std.os.Errno> = try {
+            .Ok(std.sys.ProcSys.wait(target, mut status, 0i32)?)
+        } catch {
+            err => .Err(err)
+        }
+        match res {
+            .Ok(got) => {
+                if got == target {
+                    p.pid = INVALID_PID
+                    return status.value
+                }
+            }
+            .Err(errno) => {
+                if errno.code != std.os.EINTR {
+                    fail .Errno { op: "waitpid", pid: target, code: errno.code }
+                }
+            }
+        }
+    }
+    0i32
+}
+
+/// Sends `p.kill_signal` (to `-pid` when `separate_pg`) and waits for exit
+/// (ports `Pid::kill`).
+pub fn Pid.kill(mut p: Pid) -> i32 needs { std.sys.ProcSys } fails { ProcessOsError } {
+    if !p.is_valid() {
+        fail .InvalidPid
+    }
+    let target = if p.separate_pg { 0i32 - p.pid } else { p.pid }
+    let _ = std.sys.ProcSys.send_signal(target, p.kill_signal) catch {
+        err => {
+            if err.code != std.os.ESRCH {
+                fail .Errno { op: "kill", pid: target, code: err.code }
+            }
+            0i32
+        }
+    }
+    p.wait()?
+}
+
+/// Converts a key-value environment map into sorted `"KEY=VALUE"` strings
+/// (ports `prepareEnvironmentStrings` from `linux/processes.cc`).
+pub fn prepare_environment_strings(env: std.BTreeMap<str, str>) -> Vec<str> {
+    let pairs = env.entries_cloned()
+    let out = Vec.with_capacity<str>(pairs.len())
+    for i in 0..pairs.len() {
+        out.push("${pairs[i].0}=${pairs[i].1}")
+    }
+    out
+}

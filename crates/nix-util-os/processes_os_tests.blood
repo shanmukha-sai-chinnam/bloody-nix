@@ -1,0 +1,55 @@
+namespace nix_util_os.processes_os
+
+test "Pid lifecycle, release, decode_wait_status, and prepare_environment_strings" {
+    let p = Pid.invalid()
+    assert !p.is_valid()
+
+    let live = Pid.from_raw(4242i32)
+    assert live.is_valid()
+    live.set_separate_pg(true)
+    live.set_kill_signal(std.os.SIGTERM)
+    live.set_kill_timeout_ms(500u64)
+    assert live.release() == 4242i32
+    assert !live.is_valid()
+    assert live.kill_signal == SIGKILL
+    assert !live.separate_pg
+    assert live.kill_timeout_ms == 0u64
+
+    assert decode_wait_status(0i32) == .Code { code: 0u8 }
+    assert status_ok_raw(0i32)
+    assert decode_wait_status(7i32 << 8i32) == .Code { code: 7u8 }
+    assert !status_ok_raw(7i32 << 8i32)
+    assert status_to_string_raw(7i32 << 8i32) == "with exit code 7"
+    assert decode_wait_status(9i32) == .Signal { number: 9u8 }
+    assert !status_ok_raw(9i32)
+    assert decode_wait_status(0x7fi32) == .Unknown
+
+    let env = std.BTreeMap.new<str, str>()
+    let _ = env.insert("Z", "last")
+    let _ = env.insert("A", "first")
+    let vec = prepare_environment_strings(env)
+    assert vec == ["A=first", "Z=last"]
+}
+
+test "Pid.wait and Pid.kill reject invalid PID cleanly" {
+    provide { std.sys.ProcSys } {
+        let p = Pid.invalid()
+        let wait_err = try {
+            let _ = p.wait()?
+            false
+        } catch {
+            ProcessOsError.InvalidPid => true
+            ProcessOsError.Errno { .. } => false
+        }
+        assert wait_err
+
+        let kill_err = try {
+            let _ = p.kill()?
+            false
+        } catch {
+            ProcessOsError.InvalidPid => true
+            ProcessOsError.Errno { .. } => false
+        }
+        assert kill_err
+    }
+}
