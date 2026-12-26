@@ -70,3 +70,4 @@ Keep doc counts synced automatically with `python3 ./scripts/sync_stats.py --wri
 - `std.os.args()` excludes `argv[0]`.
 - Top-level constants use `pub const`, not `pub let`.
 - `std.bytes.Bytes.view_of()` replaces `.as_slice()`; `std.text.from_utf8_slice` reads `[u8]`.
+- `blood build` excludes `*_spec.blood` / `*_test.blood` (only `blood check`/`test` load them); never name library modules `*_spec.blood`.
