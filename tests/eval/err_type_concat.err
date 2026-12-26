@@ -1,1 +1,1 @@
-error: type error: expected list, got int
+error: type error at 1:1: expected list, got int and list

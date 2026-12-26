@@ -26,10 +26,20 @@ pub fn ParseError.message(err: ParseError) -> str {
 pub const MAX_PARSE_DEPTH: u64 = 128u64
 
 priv struct State {
+    pub src: str
     pub tokens: Vec<nix_expr.lexer.Token>
     pub pos: u64
     pub depth: u64
     pub ast: nix_expr.ast.Ast
+}
+
+priv fn raw_str_body(s: State, sp: nix_expr.lexer.Span, quote_len: u64) -> str {
+    let start = sp.start + quote_len
+    let end = sp.start + sp.len
+    if start >= end || end - quote_len < start || end - quote_len > s.src.len() {
+        return ""
+    }
+    s.src[start..end - quote_len].clone()
 }
 
 priv fn State.peek_at(s: State, offset: u64) -> nix_expr.lexer.TokenKind {
@@ -172,18 +182,22 @@ priv fn parse_string_parts(
                 err => { fail .Lex { err: err } }
             }
             enter(mut s)?
+            let saved_src = s.src.clone()
             let saved_tokens = s.tokens.clone()
             let saved_pos = s.pos
+            s.src = expr_src
             s.tokens = sub_tokens
             s.pos = 0u64
             let expr_id = parse_expr(mut s)?
             if s.peek() != .Eof {
                 let tsp = s.peek_span()
+                s.src = saved_src
                 s.tokens = saved_tokens
                 s.pos = saved_pos
                 leave(mut s)
                 fail .TrailingTokens { line: tsp.line, col: tsp.col }
             }
+            s.src = saved_src
             s.tokens = saved_tokens
             s.pos = saved_pos
             leave(mut s)
@@ -233,9 +247,10 @@ priv fn parse_attr_name(mut s: State) -> nix_expr.ast.AttrName fails { ParseErro
             let _ = s.bump()
             .Static { name: "or" }
         }
-        .StrLit { value } => {
+        .StrLit { value: _ } => {
             let _ = s.bump()
-            let parts = parse_string_parts(mut s, value, false, sp)?
+            let raw = raw_str_body(s, sp, 1u64)
+            let parts = parse_string_parts(mut s, raw, false, sp)?
             if parts.len() == 0u64 {
                 return .Static { name: "" }
             }
@@ -642,14 +657,16 @@ priv fn parse_atom(mut s: State) -> nix_expr.ast.ExprId fails { ParseError } {
             let _ = s.bump()
             s.ast.push(.Float { raw: raw }, sp)
         }
-        .StrLit { value } => {
+        .StrLit { value: _ } => {
             let _ = s.bump()
-            let parts = parse_string_parts(mut s, value, false, sp)?
+            let raw = raw_str_body(s, sp, 1u64)
+            let parts = parse_string_parts(mut s, raw, false, sp)?
             s.ast.push(.Str { parts: parts, indented: false }, sp)
         }
-        .IndStrLit { value } => {
+        .IndStrLit { value: _ } => {
             let _ = s.bump()
-            let parts = parse_string_parts(mut s, value, true, sp)?
+            let raw = raw_str_body(s, sp, 2u64)
+            let parts = parse_string_parts(mut s, raw, true, sp)?
             s.ast.push(.Str { parts: parts, indented: true }, sp)
         }
         .PathLit { value } => {
@@ -700,6 +717,7 @@ pub fn parse_str(src: str) -> nix_expr.ast.Ast fails { ParseError } {
         err => { fail .Lex { err: err } }
     }
     let s = State {
+        src: src.clone(),
         tokens: tokens,
         pos: 0u64,
         depth: 0u64,

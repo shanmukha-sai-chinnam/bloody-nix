@@ -1,1 +1,1 @@
-error: syntax error: expected ';'
+error: syntax error at 1:8: expected ';'

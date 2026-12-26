@@ -1,1 +1,1 @@
-error: undefined variable 'missing_ident'
+error: undefined variable 'missing_ident' at 1:1

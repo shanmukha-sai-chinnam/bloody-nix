@@ -79,7 +79,7 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys
         }
     }
 
-    let val = nix_expr.eval_core.eval_str(source) catch {
+    let val = nix_expr.thunk_eval.eval_str_lazy(source) catch {
         err => {
             std.sys.Stdio.eprintln("error: ${err.message()}")
             return 1u8

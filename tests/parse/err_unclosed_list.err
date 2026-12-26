@@ -1,1 +1,1 @@
-error: syntax error: unexpected token in expression
+error: syntax error at 1:8: expected ']'
