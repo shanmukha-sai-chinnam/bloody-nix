@@ -49,6 +49,12 @@ bloody-nix/
     ├── bloody-nix-store/
     │   ├── package.blood
     │   └── main.blood
+    ├── bloody-switch/
+    │   ├── package.blood
+    │   ├── etc_builder.blood
+    │   ├── generation.blood
+    │   ├── main.blood
+    │   └── *_tests.blood
     ├── bloody-nix-hash/
     │   ├── package.blood
     │   └── main.blood

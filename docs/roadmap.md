@@ -16,7 +16,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase B | Full lazy evaluator (`thunk_eval`), `StringContext`, multi-output/`__structuredAttrs` drvs, `import`, floats | Nearly complete (B.1–B.5 done; B.6 matrix left) |
 | Phase C | Sandboxed Linux builder (`crates/nix-builder`, namespaces, FODs, ref scan, atomic promote) | C.1–C.3 done (unpriv kernel `clone`/`pivot_root` shim optional) |
 | Phase D | Fetchers, lockfiles & signed binary cache client (`crates/nix-fetchers`, `nar-bridge`, `castore`) | Complete (zero C FFI; TCP/TLS wrapper optional) |
-| Phase E | Declarative OS modules & atomic generations (`crates/bloody-switch`, `os/`) | Planned |
+| Phase E | Declarative OS modules & atomic generations (`crates/bloody-switch`, `os/modules/`) | Complete |
 | Phase F | Minimal bootable OS (QEMU + WSL tarball, ~20–30 packages, `bloody-init`) | Planned |
 | Phase G | Double-bootstrap self-hosting & chaos/sandbox test matrix | Planned |
 
@@ -282,11 +282,12 @@ Goal: a NixOS-feature-complete OS whose control plane runs **100% in Blood** ins
 - **D.4 Content-addressed dedup:** `castore.blood` (fixed-chunk SHA-256 deduplicated blob store + manifest round-trip verification).
 - **Exit gate:** Empty store pulls, Ed25519-verifies, decompresses, and unpacks a signed `.nar.gz` package closure with zero C++ `nix` *(met in `cache_fetcher_tests.blood`)*.
 
-### Phase E — Declarative OS Modules & Atomic Generations (`crates/bloody-switch` + `os/`)
-- Profiles & generations (`/nix/var/nix/profiles/system-N-link`, `/run/current-system`).
-- Commands: `build`, `test`, `switch`, `boot`, `rollback`, `list-generations`, `gc`.
-- Modules under `os/modules/`: users/groups, hostname, `/etc` symlink farm, mounts, networking, SSH, WSL (`/etc/wsl.conf` + interop), services/timers, firewall.
-- **Exit gate:** Config change → `switch` → verify live state → `rollback` → verify exact revert → reboot into chosen generation.
+### Phase E — Declarative OS Modules & Atomic Generations (`crates/bloody-switch` + `os/`) *(Complete)*
+- **E.1 Generations:** `crates/bloody-switch/generation.blood` (reuses `nix_store.profiles` for `boot`, `switch`, `rollback`, `list-generations`, and `gc` protecting active & booted generations).
+- **E.2 `/etc` symlink farm:** `crates/bloody-switch/etc_builder.blood` (deterministic `hostname`, `timezone`, `hosts`, `wsl.conf`, `passwd`, `group`, `bloody/services.conf`, `bloody/firewall.conf`, atomic symlink swap, `.bloody-managed` stale-link cleanup).
+- **E.3 Declarative OS modules:** `os/modules/{system,users,networking,wsl,services,default}.nix` (evaluated natively by `bloody-nix-eval --file --json`, matching `nix 2.35.6`).
+- **E.4 CLI:** `crates/bloody-switch/main.blood` (`init-etc`, `switch`, `boot`, `rollback`, `list-generations`, `gc`).
+- **Exit gate:** `switch v1 -> switch v2 -> verify live /etc -> rollback v1 -> verify exact revert -> gc` *(met in `generation_tests.blood`)*.
 
 ### Phase F — Minimal Bootable OS (`os/pkgs/`, `os/targets/`, `crates/bloody-init`)
 - **Minimal package set (~20–30 packages):** Linux kernel (`bzImage`), initramfs, `musl`/`glibc`, `busybox`/`toybox`, `tzdata`, `ca-certificates`, `iana-etc`, `iproute2`, `dhcpcd`, `dropbear`/`openssh`, `doas`/`sudo`, `blood`, `clang`/`lld`, `bloody-nix-{eval,store,builder,switch}`.

@@ -123,9 +123,7 @@ pub fn build_derivation_local(
     for k in 0..available_inputs.len() {
         let isp = available_inputs[k]
         let real_input = nix_util.fs_nar.join_path(store_root, isp.base_name)
-        if k == 0u64 {
-            let _ = env_map.insert("NIX_INPUT_0", real_input)
-        }
+        let _ = env_map.insert("NIX_INPUT_${k}", real_input)
     }
     cmd.env = .Some(nix_util_os.processes_os.prepare_environment_strings(env_map))
 

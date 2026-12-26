@@ -4,7 +4,7 @@ Incremental port of [Nix](https://github.com/NixOS/nix) (C++) to [Blood](https:/
 
 - **Repository:** `https://github.com/shanmukha-sai-chinnam/bloody-nix` (`main`)
 - **Live page:** `https://shanmukha-sai-chinnam.github.io/bloody-nix/`
-- **Workspace:** `workspace.blood` (`crates/nix-util`, `crates/nix-util-os`, `crates/nix-store`, `crates/nix-store-os`, `crates/nix-expr`, `crates/nix-builder`, `crates/nix-fetchers`, `crates/bloody-nix-hash`, `crates/bloody-nix-eval`, `crates/bloody-nix-store`)
+- **Workspace:** `workspace.blood` (`crates/nix-util`, `crates/nix-util-os`, `crates/nix-store`, `crates/nix-store-os`, `crates/nix-expr`, `crates/nix-builder`, `crates/nix-fetchers`, `crates/bloody-nix-hash`, `crates/bloody-nix-eval`, `crates/bloody-nix-store`, `crates/bloody-switch`)
 - **Reference C++ checkout (git-ignored):** `upstream/nix` at commit `1e58ec10a440517a3ff81decac8d501f369ac3d6` (sparse: `src/libutil`, `src/libutil-tests`, `src/libstore`, `src/libexpr`)
 - **Toolchain:** Blood `0.0.23` (`~/.blood/bin/blood`), Nix `2.35.6`, Clang `21.1.8`, glibc `2.44`, binutils `2.46` (`ld.bfd`)
 - **Porting environment:** [Antigravity 2.x](https://antigravity.google/) with Helium

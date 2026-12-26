@@ -1,0 +1,228 @@
+namespace bloody_switch.generation
+
+// Declarative OS generation manager (Phase E.1).
+//
+// Reuses `nix_store.profiles.{create_generation, switch_generation,
+// switch_link, find_generations, delete_generation}` for atomic symlink swaps
+// across `/nix/var/nix/profiles/system`, `/run/current-system`, and
+// `/run/booted-system`.
+
+/// Configurable system paths (allows isolated rootless testing under a temp dir).
+@derive(Eq, Show)
+pub struct SystemPaths {
+    pub profile_link: str
+    pub current_system_link: str
+    pub booted_system_link: str
+    pub etc_dir: str
+}
+
+/// Default BloodyOS runtime layout (matches NixOS conventions).
+pub fn default_paths() -> SystemPaths {
+    SystemPaths {
+        profile_link: "/nix/var/nix/profiles/system",
+        current_system_link: "/run/current-system",
+        booted_system_link: "/run/booted-system",
+        etc_dir: "/etc",
+    }
+}
+
+/// Summary row for `list-generations`.
+@derive(Eq, Show)
+pub struct SystemGeneration {
+    pub number: u64
+    pub target: str
+    pub active: bool
+}
+
+/// Errors raised by generation switching, rollback, and GC.
+@derive(Eq, Show)
+pub enum SwitchError {
+    NoPreviousGeneration
+    MissingTarget { path: str }
+    Profile { err: nix_store.profiles.ProfileError }
+    Etc { err: bloody_switch.etc_builder.EtcError }
+    Io { op: str, err: std.sys.IoError }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn SwitchError.message(err: SwitchError) -> str {
+    match err {
+        .NoPreviousGeneration => "no previous generation available to roll back to"
+        .MissingTarget { path } => "system generation target does not exist: '${path}'"
+        .Profile { err: p } => p.message()
+        .Etc { err: e } => e.message()
+        .Io { op, err: io } => "${op} (${nix_util.error.io_kind_label(io.kind)}): ${io.path}"
+    }
+}
+
+priv fn ensure_parent(path: str) needs { std.sys.Fs } fails { SwitchError } {
+    if nix_util.file_system.dir_of(path) is .Some(parent) {
+        std.sys.Fs.make_dir_all(parent) catch {
+            err => { fail .Io { op: "mkdir parent", err: err } }
+        }
+    }
+}
+
+priv fn ensure_exists(path: str) needs { std.sys.Fs } fails { SwitchError } {
+    let ok = std.sys.Fs.exists(path) catch {
+        err => { fail .Io { op: "stat target", err: err } }
+    }
+    if !ok {
+        fail .MissingTarget { path: path.clone() }
+    }
+}
+
+priv fn read_link_opt(path: str) -> Option<str> needs { std.sys.Fs } {
+    let target = std.sys.Fs.read_link(path) catch {
+        std.sys.IoError { .. } => { return .None }
+    }
+    .Some(target)
+}
+
+/// Creates a new numbered generation and switches `profile_link` (for next boot)
+/// without modifying `current_system_link` (implements `bloody-switch boot`).
+pub fn boot_system(
+    paths: SystemPaths,
+    system_path: str,
+) -> u64 needs { std.sys.Fs } fails { SwitchError } {
+    ensure_exists(system_path)?
+    ensure_parent(paths.profile_link)?
+    let (gens, _) = nix_store.profiles.find_generations(paths.profile_link) catch {
+        err => { fail .Profile { err: err } }
+    }
+    let next_num: u64 = if gens.len() > 0u64 {
+        let last = gens[gens.len() - 1u64]
+        if read_link_opt(last.path) == .Some(system_path.clone()) {
+            let _ = nix_store.profiles.switch_generation(paths.profile_link, .Some(last.number)) catch {
+                err => { fail .Profile { err: err } }
+            }
+            return last.number
+        }
+        last.number + 1u64
+    } else {
+        1u64
+    }
+    let gen_link = nix_store.profiles.make_generation_name(paths.profile_link, next_num)
+    nix_store.profiles.switch_link(gen_link, system_path) catch {
+        err => { fail .Profile { err: err } }
+    }
+    let _ = nix_store.profiles.switch_generation(paths.profile_link, .Some(next_num)) catch {
+        err => { fail .Profile { err: err } }
+    }
+    next_num
+}
+
+/// Creates a new generation, switches `profile_link` and `current_system_link`
+/// atomically, and activates `<system_path>/etc` into `paths.etc_dir`
+/// (implements `bloody-switch switch`).
+pub fn switch_system(
+    paths: SystemPaths,
+    system_path: str,
+) -> u64 needs { std.sys.Fs } fails { SwitchError } {
+    let gen = boot_system(paths, system_path)?
+    ensure_parent(paths.current_system_link)?
+    nix_store.profiles.switch_link(paths.current_system_link, system_path) catch {
+        err => { fail .Profile { err: err } }
+    }
+    let sys_etc = nix_util.fs_nar.join_path(system_path, "etc")
+    let has_etc = std.sys.Fs.exists(sys_etc) catch {
+        std.sys.IoError { .. } => false
+    }
+    if has_etc {
+        bloody_switch.etc_builder.activate_etc(paths.etc_dir, sys_etc) catch {
+            err => { fail .Etc { err: err } }
+        }
+    }
+    gen
+}
+
+/// Lists all numbered system generations in ascending order.
+pub fn list_system_generations(
+    paths: SystemPaths,
+) -> Vec<SystemGeneration> needs { std.sys.Fs } fails { SwitchError } {
+    let (gens, cur_opt) = nix_store.profiles.find_generations(paths.profile_link) catch {
+        err => { fail .Profile { err: err } }
+    }
+    let out = Vec.with_capacity<SystemGeneration>(gens.len())
+    for i in 0..gens.len() {
+        let g = gens[i]
+        let is_active = cur_opt == .Some(g.number)
+        let target = read_link_opt(g.path) ?? ""
+        out.push(SystemGeneration {
+            number: g.number,
+            target: target,
+            active: is_active,
+        })
+    }
+    out
+}
+
+/// Atomically rolls back `profile_link` and `current_system_link` to the most
+/// recent generation strictly older than the current one, re-activating its `/etc`
+/// (implements `bloody-switch rollback`).
+pub fn rollback_system(
+    paths: SystemPaths,
+) -> u64 needs { std.sys.Fs } fails { SwitchError } {
+    let (gens, cur_opt) = nix_store.profiles.find_generations(paths.profile_link) catch {
+        err => { fail .Profile { err: err } }
+    }
+    let .Some(cur) = cur_opt else {
+        fail .NoPreviousGeneration
+    }
+    let prev_opt: Option<nix_store.profiles.Generation> = .None
+    for i in 0..gens.len() {
+        if gens[i].number < cur {
+            prev_opt = .Some(gens[i].clone())
+        }
+    }
+    let .Some(prev) = prev_opt else {
+        fail .NoPreviousGeneration
+    }
+    let _ = nix_store.profiles.switch_generation(paths.profile_link, .Some(prev.number)) catch {
+        err => { fail .Profile { err: err } }
+    }
+    let target = read_link_opt(prev.path) ?? prev.path
+    ensure_parent(paths.current_system_link)?
+    nix_store.profiles.switch_link(paths.current_system_link, target) catch {
+        err => { fail .Profile { err: err } }
+    }
+    let sys_etc = nix_util.fs_nar.join_path(target, "etc")
+    let has_etc = std.sys.Fs.exists(sys_etc) catch {
+        std.sys.IoError { .. } => false
+    }
+    if has_etc {
+        bloody_switch.etc_builder.activate_etc(paths.etc_dir, sys_etc) catch {
+            err => { fail .Etc { err: err } }
+        }
+    }
+    prev.number
+}
+
+/// Deletes generations older than the newest `keep_last` entries while always
+/// protecting the active profile generation and `booted_system_link` target.
+pub fn gc_old_generations(
+    paths: SystemPaths,
+    keep_last: u64,
+) -> Vec<u64> needs { std.sys.Fs } fails { SwitchError } {
+    let (gens, cur_opt) = nix_store.profiles.find_generations(paths.profile_link) catch {
+        err => { fail .Profile { err: err } }
+    }
+    let booted_target = read_link_opt(paths.booted_system_link)
+    let keep_from = if gens.len() > keep_last { gens.len() - keep_last } else { 0u64 }
+    let removed = Vec.new<u64>()
+    for i in 0..keep_from {
+        let g = gens[i]
+        if cur_opt == .Some(g.number) {
+            continue
+        }
+        let g_target = read_link_opt(g.path)
+        if booted_target.is_some() && g_target == booted_target {
+            continue
+        }
+        nix_store.profiles.delete_generation(paths.profile_link, g.number) catch {
+            err => { fail .Profile { err: err } }
+        }
+        removed.push(g.number)
+    }
+    removed
+}

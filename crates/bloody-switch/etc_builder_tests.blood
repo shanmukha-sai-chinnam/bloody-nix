@@ -1,0 +1,48 @@
+namespace bloody_switch.etc_builder
+
+test "render_etc_files produces deterministic config and rejects traversal" {
+    let extras = std.BTreeMap.new<str, str>()
+    let _ = extras.insert("bloody/banner", "BloodyOS 0.1\n")
+    let cfg = SystemConfig {
+        hostname: "bloodyos-wsl",
+        timezone: "UTC",
+        wsl_interop: true,
+        wsl_default_user: "bloody",
+        ssh_enabled: true,
+        firewall_allowed_ports: [22u16, 443u16],
+        users: [
+            UserSpec { name: "root", uid: 0u32, gid: 0u32, home: "/root", shell: "/bin/sh" },
+            UserSpec { name: "bloody", uid: 1000u32, gid: 100u32, home: "/home/bloody", shell: "/bin/sh" },
+        ],
+        extra_etc: extras,
+    }
+    let files = render_etc_files(cfg)?
+    assert files.get_cloned("hostname") == .Some("bloodyos-wsl\n")
+    assert files.get_cloned("bloody/services.conf") == .Some("sshd=enabled\n")
+    assert files.get_cloned("bloody/firewall.conf") == .Some("allow tcp 22\nallow tcp 443\n")
+    assert files.get_cloned("bloody/banner") == .Some("BloodyOS 0.1\n")
+    let .Some(wsl) = files.get_cloned("wsl.conf") else { assert false; return }
+    assert wsl.contains("default = bloody")
+    assert wsl.contains("enabled = true")
+
+    let bad_extras = std.BTreeMap.new<str, str>()
+    let _ = bad_extras.insert("../escape", "no")
+    let bad_cfg = SystemConfig {
+        hostname: "x",
+        timezone: "UTC",
+        wsl_interop: false,
+        wsl_default_user: "root",
+        ssh_enabled: false,
+        firewall_allowed_ports: [],
+        users: [],
+        extra_etc: bad_extras,
+    }
+    let rejected = try {
+        let _ = render_etc_files(bad_cfg)?
+        false
+    } catch {
+        EtcError.InvalidPath { .. } => true
+        EtcError.Io { .. } => false
+    }
+    assert rejected
+}

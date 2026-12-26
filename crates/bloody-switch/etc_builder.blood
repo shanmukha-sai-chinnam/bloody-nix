@@ -1,0 +1,209 @@
+namespace bloody_switch.etc_builder
+
+// Deterministic `/etc` configuration renderer and atomic symlink-farm
+// activator for BloodyOS (Phase E.2).
+
+/// Errors raised while rendering or activating `/etc`.
+@derive(Eq, Show)
+pub enum EtcError {
+    InvalidPath { path: str }
+    Io { op: str, err: std.sys.IoError }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn EtcError.message(err: EtcError) -> str {
+    match err {
+        .InvalidPath { path } => "invalid /etc relative path: '${path}'"
+        .Io { op, err: io } => "${op} (${nix_util.error.io_kind_label(io.kind)}): ${io.path}"
+    }
+}
+
+/// Declarative OS user entry rendered into `/etc/passwd` and `/etc/group`.
+@derive(Eq, Show)
+pub struct UserSpec {
+    pub name: str
+    pub uid: u32
+    pub gid: u32
+    pub home: str
+    pub shell: str
+}
+
+/// Declarative BloodyOS system configuration snapshot.
+@derive(Eq, Show)
+pub struct SystemConfig {
+    pub hostname: str
+    pub timezone: str
+    pub wsl_interop: bool
+    pub wsl_default_user: str
+    pub ssh_enabled: bool
+    pub firewall_allowed_ports: Vec<u16>
+    pub users: Vec<UserSpec>
+    pub extra_etc: std.BTreeMap<str, str>
+}
+
+priv fn validate_rel_etc_path(rel: str) fails { EtcError } {
+    if rel.is_empty() || rel.starts_with("/") || rel.contains("..") || rel.contains("\\") {
+        fail .InvalidPath { path: rel.clone() }
+    }
+}
+
+/// Renders the deterministic sorted map of `/etc/<rel> -> contents`.
+pub fn render_etc_files(cfg: SystemConfig) -> std.BTreeMap<str, str> fails { EtcError } {
+    let out = std.BTreeMap.new<str, str>()
+    let _ = out.insert("hostname", "${cfg.hostname}\n")
+    let _ = out.insert("timezone", "${cfg.timezone}\n")
+    let _ = out.insert("hosts", "127.0.0.1 localhost ${cfg.hostname}\n::1 localhost ${cfg.hostname}\n")
+
+    let interop_val = if cfg.wsl_interop { "true" } else { "false" }
+    let wsl_conf = "[automount]\nenabled = true\n\n[interop]\nenabled = ${interop_val}\nappendWindowsPath = ${interop_val}\n\n[user]\ndefault = ${cfg.wsl_default_user}\n\n[network]\nhostname = ${cfg.hostname}\ngenerateHosts = false\n"
+    let _ = out.insert("wsl.conf", wsl_conf)
+
+    let passwd = std.bytes.Bytes.new()
+    let group = std.bytes.Bytes.new()
+    for i in 0..cfg.users.len() {
+        let u = cfg.users[i]
+        passwd.push_str("${u.name}:x:${u.uid}:${u.gid}:${u.name}:${u.home}:${u.shell}\n")
+        group.push_str("${u.name}:x:${u.gid}:\n")
+    }
+    let _ = out.insert("passwd", passwd.into_str_lossy())
+    let _ = out.insert("group", group.into_str_lossy())
+
+    let ssh_val = if cfg.ssh_enabled { "enabled" } else { "disabled" }
+    let _ = out.insert("bloody/services.conf", "sshd=${ssh_val}\n")
+
+    let fw = std.bytes.Bytes.new()
+    for p in 0..cfg.firewall_allowed_ports.len() {
+        fw.push_str("allow tcp ${cfg.firewall_allowed_ports[p]}\n")
+    }
+    let _ = out.insert("bloody/firewall.conf", fw.into_str_lossy())
+
+    let extras = cfg.extra_etc.entries_cloned()
+    for e in 0..extras.len() {
+        validate_rel_etc_path(extras[e].0)?
+        let _ = out.insert(extras[e].0.clone(), extras[e].1.clone())
+    }
+    out
+}
+
+/// Writes rendered `/etc` files into `<system_dir>/etc` (used when building a
+/// system generation output tree).
+pub fn write_system_etc(system_dir: str, files: std.BTreeMap<str, str>) needs { std.sys.Fs } fails { EtcError } {
+    let etc_root = nix_util.fs_nar.join_path(system_dir, "etc")
+    std.sys.Fs.make_dir_all(etc_root) catch {
+        err => { fail .Io { op: "mkdir system etc", err: err } }
+    }
+    let pairs = files.entries_cloned()
+    for i in 0..pairs.len() {
+        validate_rel_etc_path(pairs[i].0)?
+        let full = nix_util.fs_nar.join_path(etc_root, pairs[i].0)
+        if nix_util.file_system.dir_of(full) is .Some(parent) {
+            std.sys.Fs.make_dir_all(parent) catch {
+                err => { fail .Io { op: "mkdir etc subdir", err: err } }
+            }
+        }
+        std.sys.Fs.write(full, std.bytes.of_str(pairs[i].1)) catch {
+            err => { fail .Io { op: "write etc file", err: err } }
+        }
+    }
+}
+
+priv fn collect_rel_files(
+    base_dir: str,
+    rel_prefix: str,
+    mut out: Vec<str>,
+) needs { std.sys.Fs } fails { EtcError } {
+    let cur = if rel_prefix.is_empty() { base_dir.clone() } else { nix_util.fs_nar.join_path(base_dir, rel_prefix) }
+    let entries = std.sys.Fs.list(cur) catch {
+        err => { fail .Io { op: "list system etc", err: err } }
+    }
+    for i in 0..entries.len() {
+        let name = entries[i].name
+        let rel = if rel_prefix.is_empty() { name.clone() } else { nix_util.fs_nar.join_path(rel_prefix, name) }
+        if entries[i].kind == .Dir {
+            collect_rel_files(base_dir, rel, mut out)?
+        } else {
+            out.push(rel)
+        }
+    }
+}
+
+priv fn remove_if_exists(path: str) needs { std.sys.Fs } fails { EtcError } {
+    let exists = std.sys.Fs.exists(path) catch {
+        err => { fail .Io { op: "stat path for remove", err: err } }
+    }
+    if exists {
+        std.sys.Fs.remove(path) catch {
+            err => { fail .Io { op: "remove path", err: err } }
+        }
+    }
+}
+
+priv fn read_optional_manifest(path: str) -> Vec<str> needs { std.sys.Fs } fails { EtcError } {
+    let exists = std.sys.Fs.exists(path) catch {
+        err => { fail .Io { op: "stat .bloody-managed", err: err } }
+    }
+    if !exists {
+        return Vec.new<str>()
+    }
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, path: p } => {
+            fail .Io { op: "read .bloody-managed", err: std.sys.IoError { kind: kind, path: p } }
+        }
+        std.Malformed { .. } => {
+            fail .InvalidPath { path: path.clone() }
+        }
+    }
+    nix_util.strings.tokenize_ws(text)
+}
+
+/// Atomically links all files from `system_etc_dir` into `etc_dir` via temp
+/// symlink swap, recording managed paths in `<etc_dir>/.bloody-managed` and
+/// removing stale managed symlinks on switch/rollback.
+pub fn activate_etc(etc_dir: str, system_etc_dir: str) needs { std.sys.Fs } fails { EtcError } {
+    std.sys.Fs.make_dir_all(etc_dir) catch {
+        err => { fail .Io { op: "mkdir etc_dir", err: err } }
+    }
+    let rels = Vec.new<str>()
+    collect_rel_files(system_etc_dir, "", mut rels)?
+    let manifest_path = nix_util.fs_nar.join_path(etc_dir, ".bloody-managed")
+    let prev_managed = read_optional_manifest(manifest_path)?
+
+    let active_set = std.BTreeMap.new<str, bool>()
+    for i in 0..rels.len() {
+        let rel = rels[i]
+        validate_rel_etc_path(rel)?
+        let _ = active_set.insert(rel.clone(), true)
+        let target = nix_util.fs_nar.join_path(system_etc_dir, rel)
+        let link = nix_util.fs_nar.join_path(etc_dir, rel)
+        if nix_util.file_system.dir_of(link) is .Some(parent) {
+            std.sys.Fs.make_dir_all(parent) catch {
+                err => { fail .Io { op: "mkdir etc link parent", err: err } }
+            }
+        }
+        let tmp = "${link}.bloody-tmp"
+        remove_if_exists(tmp)?
+        std.sys.Fs.symlink(target, tmp) catch {
+            err => { fail .Io { op: "symlink etc tmp", err: err } }
+        }
+        std.sys.Fs.rename(tmp, link) catch {
+            err => { fail .Io { op: "rename etc symlink", err: err } }
+        }
+    }
+
+    // Remove previously managed links no longer present in the active generation.
+    for j in 0..prev_managed.len() {
+        let old_rel = prev_managed[j]
+        if !active_set.contains(old_rel) {
+            let old_link = nix_util.fs_nar.join_path(etc_dir, old_rel)
+            remove_if_exists(old_link)?
+        }
+    }
+
+    let manifest = std.bytes.Bytes.new()
+    for i in 0..rels.len() {
+        manifest.push_str("${rels[i]}\n")
+    }
+    std.sys.Fs.write(manifest_path, manifest.into_vec()) catch {
+        err => { fail .Io { op: "write .bloody-managed", err: err } }
+    }
+}

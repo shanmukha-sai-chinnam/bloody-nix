@@ -163,6 +163,9 @@ priv fn resolve_nix_path(base_dir: str, raw: str) -> str {
     } else {
         "${base_dir}/${raw}"
     }
+    if !joined.starts_with("/") {
+        return joined
+    }
     let cp = nix_util.canon_path.parse(joined) catch {
         nix_util.canon_path.BadCanonPath { .. } => { return joined }
     }
