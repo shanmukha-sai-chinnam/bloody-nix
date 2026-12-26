@@ -82,6 +82,10 @@ for p in rootfs.rglob("*"):
             os.symlink(rel, p)
 PY
 
+# Ensure non-root users (e.g., default WSL user 'bloody') can read /etc and /share.
+find "$ROOTFS/etc" "$ROOTFS/nix/store" "$ROOTFS/share" -type d -exec chmod 0755 {} +
+find "$ROOTFS/etc" "$ROOTFS/nix/store" "$ROOTFS/share" -type f -exec chmod 0644 {} +
+
 # Package deterministically.
 TAR_OPTS=(--sort=name --mtime='@1' --owner=0 --group=0 --numeric-owner)
 if [[ "$TARGET" == "wsl-x86_64" ]]; then
