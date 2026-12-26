@@ -1,0 +1,41 @@
+namespace nix_fetchers.castore
+
+test "ChunkStore deduplicates repeated chunks and verifies root integrity on read" {
+    let bad = try {
+        let _ = new_chunk_store(0u64)?
+        false
+    } catch {
+        CastoreError.InvalidChunkSize => true
+        CastoreError.MissingChunk { .. } => false
+        CastoreError.HashMismatch { .. } => false
+    }
+    assert bad
+
+    let store = new_chunk_store(4u64)?
+    let data = std.bytes.of_str("ABCDABCDABCDWXYZ")
+    let manifest = store.put_blob(data.view_of())
+    assert manifest.total_bytes == 16u64
+    assert manifest.chunk_hashes.len() == 4u64
+    // Only 2 unique 4-byte chunks ("ABCD" and "WXYZ") -> 8 unique bytes for 16-byte blob!
+    assert store.chunks.len() == 2u64
+    assert store.unique_bytes() == 8u64
+
+    let restored = store.get_blob(manifest)?
+    assert restored == data
+
+    // Corrupted root digest rejected cleanly.
+    let bad_manifest = BlobManifest {
+        total_bytes: manifest.total_bytes,
+        chunk_hashes: manifest.chunk_hashes,
+        root_hash: "0000000000000000000000000000000000000000000000000000000000000000",
+    }
+    let mismatch = try {
+        let _ = store.get_blob(bad_manifest)?
+        false
+    } catch {
+        CastoreError.HashMismatch { .. } => true
+        CastoreError.InvalidChunkSize => false
+        CastoreError.MissingChunk { .. } => false
+    }
+    assert mismatch
+}

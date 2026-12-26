@@ -1,0 +1,49 @@
+namespace nix_fetchers.lockfile
+
+test "parse_flake_lock v7 and round-trip bloody.lock v1" {
+    let sri = nix_util.hash.hash_str(.SHA256, "flake-src").to_str(.SRI, true)
+    let sample = "{\"version\":7,\"root\":\"root\",\"nodes\":{\"nixpkgs\":{\"locked\":{\"type\":\"github\",\"owner\":\"NixOS\",\"repo\":\"nixpkgs\",\"rev\":\"deadbeef\",\"narHash\":\"${sri}\",\"lastModified\":1700000000}},\"root\":{\"inputs\":{\"nixpkgs\":\"nixpkgs\"}}}}"
+
+    let fl = parse_flake_lock(sample)?
+    assert fl.version == 7u64
+    assert fl.root_name == "root"
+    let .Some(np) = fl.sources.get_cloned("nixpkgs") else {
+        assert false
+        return
+    }
+    assert np.source_type == "github"
+    assert np.owner == "NixOS"
+    assert np.repo == "nixpkgs"
+    assert np.rev == "deadbeef"
+    assert np.nar_hash_sri == sri
+    assert np.last_modified == 1700000000i64
+
+    let json = to_bloody_lock_json(fl)
+    let bl = parse_bloody_lock(json)?
+    assert bl.version == 1u64
+    assert bl.sources.get_cloned("nixpkgs") == .Some(np)
+
+    // Unsupported version rejected cleanly.
+    let bad_ver = try {
+        let _ = parse_flake_lock("{\"version\":6,\"root\":\"root\",\"nodes\":{}}")?
+        false
+    } catch {
+        LockFileError.UnsupportedVersion { version } => version == 6i64
+        LockFileError.InvalidJson { .. } => false
+        LockFileError.MissingField { .. } => false
+        LockFileError.BadHash { .. } => false
+    }
+    assert bad_ver
+
+    // Malformed SRI narHash rejected cleanly.
+    let bad_hash = try {
+        let _ = parse_flake_lock("{\"version\":7,\"root\":\"root\",\"nodes\":{\"x\":{\"locked\":{\"type\":\"github\",\"narHash\":\"sha256-NOTVALID\"}}}}")?
+        false
+    } catch {
+        LockFileError.BadHash { .. } => true
+        LockFileError.InvalidJson { .. } => false
+        LockFileError.UnsupportedVersion { .. } => false
+        LockFileError.MissingField { .. } => false
+    }
+    assert bad_hash
+}

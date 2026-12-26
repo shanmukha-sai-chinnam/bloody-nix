@@ -1,0 +1,9 @@
+Package {
+    name: "nix_fetchers"
+    version: "0.1.0"
+    ffi: .Some { value: Ffi { symbols: [] } }
+    deps: [
+        Dep { name: "nix_util", source: .Path { path: "../nix-util" }, caps: [.Fs, .Env] },
+        Dep { name: "nix_store", source: .Path { path: "../nix-store" }, caps: [.Fs, .Env] }
+    ]
+}

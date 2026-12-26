@@ -1,0 +1,34 @@
+namespace nix_fetchers.nar_bridge
+
+test "nar_bridge serves nix-cache-info, narinfo, nar, and rejects traversal/methods" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bnix-bridge-")?
+        defer tmp.close_quiet()
+
+        let store_cfg = nix_store.store_dir_config.default_config()
+        let cache = nix_store.local_binary_cache_store.new_cache(tmp.join("cache")?, store_cfg)
+        cache.init()?
+        cache.put_file("abc.narinfo", std.bytes.of_str("StorePath: /nix/store/abc-test\n").view_of())?
+        cache.put_file("nar/xyz.nar", std.bytes.of_str("raw-nar").view_of())?
+
+        let info = handle_request(cache, "GET /nix-cache-info HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        assert info.status == 200u16
+        assert std.text.from_utf8_slice(info.body.view_of())?.contains("StoreDir: /nix/store")
+
+        let ni = handle_request(cache, "GET /abc.narinfo HTTP/1.1\r\n\r\n")
+        assert ni.status == 200u16
+        assert ni.content_type == "text/x-nix-narinfo"
+
+        let nar = handle_request(cache, "GET /nar/xyz.nar HTTP/1.1\r\n\r\n")
+        assert nar.status == 200u16
+        assert nar.content_type == "application/x-nix-archive"
+        assert std.text.from_utf8_slice(nar.body.view_of())? == "raw-nar"
+        let wire = nar.to_wire()
+        assert std.text.from_utf8_slice(wire.view_of())?.starts_with("HTTP/1.1 200 OK\r\n")
+
+        assert handle_request(cache, "GET /missing.narinfo HTTP/1.1\r\n\r\n").status == 404u16
+        assert handle_request(cache, "POST /nix-cache-info HTTP/1.1\r\n\r\n").status == 405u16
+        assert handle_request(cache, "GET /nar/../etc/passwd HTTP/1.1\r\n\r\n").status == 400u16
+        assert handle_request(cache, "GARBAGE").status == 400u16
+    }
+}

@@ -1,0 +1,156 @@
+namespace nix_fetchers.cache_fetcher
+
+// Zero-C-FFI binary cache fetcher: pulls `.narinfo`, verifies Ed25519
+// signatures, verifies compressed file hash/size, decompresses, verifies NAR
+// hash/size, and unpacks directly into a target store directory (Phase D.2).
+//
+// Reuses:
+// - `nix_store.local_binary_cache_store.LocalBinaryCacheStore`
+// - `nix_store.nar_info.NarInfo`
+// - `nix_store.named_key.NamedPublicKey`
+// - `nix_store.path_info.ValidPathInfo.check_signatures`
+// - `nix_util.compression.decompress_with_limit`
+// - `nix_util.hash.hash_bytes`
+// - `nix_util.fs_sink.restore_nar_to_path`
+
+pub const DEFAULT_MAX_NAR_BYTES: u64 = 256u64 * 1024u64 * 1024u64
+
+/// Result returned after verifying and unpacking a cached store path.
+@derive(Eq, Show)
+pub struct FetchResult {
+    pub store_path: nix_store.store_path.StorePath
+    pub unpacked_path: str
+    pub nar_size: u64
+    pub nar_hash: nix_util.hash.Hash
+    pub trusted_sig_count: u64
+}
+
+/// Errors raised while fetching, verifying, or unpacking from a binary cache.
+@derive(Eq, Show)
+pub enum CacheFetchError {
+    MissingNarInfo { hash_part: str }
+    MissingNarFile { url: str }
+    UntrustedSignature { path: str }
+    FileSizeMismatch { expected: u64, got: u64 }
+    FileHashMismatch { expected: str, got: str }
+    NarSizeMismatch { expected: u64, got: u64 }
+    NarHashMismatch { expected: str, got: str }
+    Cache { err: nix_store.local_binary_cache_store.BinaryCacheError }
+    NarInfo { err: nix_store.nar_info.NarInfoError }
+    PathInfo { err: nix_store.path_info.PathInfoError }
+    Compression { err: nix_util.compression.CompressionError }
+    Sink { err: nix_util.fs_sink.SinkError }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn CacheFetchError.message(err: CacheFetchError) -> str {
+    match err {
+        .MissingNarInfo { hash_part } => "missing narinfo for '${hash_part}'"
+        .MissingNarFile { url } => "missing NAR object '${url}'"
+        .UntrustedSignature { path } => "cannot verify signature for '${path}'"
+        .FileSizeMismatch { expected, got } => "compressed NAR size mismatch: expected ${expected}, got ${got}"
+        .FileHashMismatch { expected, got } => "compressed NAR hash mismatch: expected ${expected}, got ${got}"
+        .NarSizeMismatch { expected, got } => "decompressed NAR size mismatch: expected ${expected}, got ${got}"
+        .NarHashMismatch { expected, got } => "decompressed NAR hash mismatch: expected ${expected}, got ${got}"
+        .Cache { err: c } => c.message()
+        .NarInfo { err: n } => n.message()
+        .PathInfo { err: p } => p.message()
+        .Compression { err: z } => z.message()
+        .Sink { err: s } => s.message()
+    }
+}
+
+/// Pulls `hash_part` from `cache`, verifies Ed25519 signature (when
+/// `require_sigs`), verifies file/NAR sizes & hashes, and unpacks to
+/// `<target_store_root>/<base_name>` with zero C++ `nix`.
+pub fn fetch_and_unpack(
+    cache: nix_store.local_binary_cache_store.LocalBinaryCacheStore,
+    hash_part: str,
+    target_store_root: str,
+    trusted_keys: std.BTreeMap<str, nix_store.named_key.NamedPublicKey>,
+    require_sigs: bool,
+    max_nar_bytes: u64,
+) -> FetchResult needs { std.sys.Fs } fails { CacheFetchError } {
+    let ni = cache.get_nar_info(hash_part) catch {
+        nix_store.local_binary_cache_store.BinaryCacheError.NoSuchFile { .. } => {
+            fail .MissingNarInfo { hash_part: hash_part.clone() }
+        }
+        err => { fail .Cache { err: err } }
+    }
+
+    let sig_count: u64 = if ni.info.is_content_addressed(cache.store_cfg) catch {
+        err => { fail .PathInfo { err: err } }
+    } {
+        u64.MAX
+    } else {
+        let fp = ni.info.fingerprint(cache.store_cfg) catch {
+            err => { fail .PathInfo { err: err } }
+        }
+        let fb = std.bytes.of_str(fp)
+        let good: u64 = 0u64
+        for s_idx in 0..ni.info.sigs.len() {
+            if nix_store.named_key.verify_named_signature(fb.view_of(), ni.info.sigs[s_idx], trusted_keys) {
+                good += 1u64
+            }
+        }
+        good
+    }
+    if require_sigs && sig_count == 0u64 {
+        fail .UntrustedSignature { path: cache.store_cfg.print_store_path(ni.info.path) }
+    }
+
+    let raw_compressed = cache.get_file(ni.url) catch {
+        nix_store.local_binary_cache_store.BinaryCacheError.NoSuchFile { .. } => {
+            fail .MissingNarFile { url: ni.url.clone() }
+        }
+        err => { fail .Cache { err: err } }
+    }
+
+    if ni.file_size > 0u64 && raw_compressed.len() != ni.file_size {
+        fail .FileSizeMismatch { expected: ni.file_size, got: raw_compressed.len() }
+    }
+    if ni.file_hash is .Some(expected_fh) {
+        let got_fh = nix_util.hash.hash_bytes(expected_fh.algo, raw_compressed.view_of())
+        if got_fh != expected_fh {
+            fail .FileHashMismatch {
+                expected: expected_fh.to_str(.SRI, true),
+                got: got_fh.to_str(.SRI, true),
+            }
+        }
+    }
+
+    let nar_bytes = nix_util.compression.decompress_with_limit(
+        ni.compression,
+        raw_compressed.view_of(),
+        max_nar_bytes,
+    ) catch {
+        err => { fail .Compression { err: err } }
+    }
+
+    if nar_bytes.len() != ni.info.nar_size {
+        fail .NarSizeMismatch { expected: ni.info.nar_size, got: nar_bytes.len() }
+    }
+    let got_nar_hash = nix_util.hash.hash_bytes(ni.info.nar_hash.algo, nar_bytes.view_of())
+    if got_nar_hash != ni.info.nar_hash {
+        fail .NarHashMismatch {
+            expected: ni.info.nar_hash.to_str(.SRI, true),
+            got: got_nar_hash.to_str(.SRI, true),
+        }
+    }
+
+    let dst = nix_util.fs_nar.join_path(target_store_root, ni.info.path.base_name)
+    std.sys.Fs.make_dir_all(target_store_root) catch {
+        err => { fail .Sink { err: .Io { op: "mkdir store root", err: err } } }
+    }
+    nix_util.fs_sink.restore_nar_to_path(dst, nar_bytes.view_of(), false) catch {
+        err => { fail .Sink { err: err } }
+    }
+
+    FetchResult {
+        store_path: ni.info.path.clone(),
+        unpacked_path: dst,
+        nar_size: nar_bytes.len(),
+        nar_hash: got_nar_hash,
+        trusted_sig_count: sig_count,
+    }
+}

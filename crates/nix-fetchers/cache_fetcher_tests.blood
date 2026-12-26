@@ -1,0 +1,108 @@
+namespace nix_fetchers.cache_fetcher
+
+test "fetch_and_unpack verifies Ed25519 signature, decompresses NAR, and rejects tampered/forged inputs" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bnix-fetch-")?
+        defer tmp.close_quiet()
+
+        let store_cfg = nix_store.store_dir_config.default_config()
+        let cache = nix_store.local_binary_cache_store.new_cache(tmp.join("cache")?, store_cfg)
+        cache.init()?
+
+        // Build a deterministic NAR archive for a sample package file.
+        let nar_node = nix_util.nar.NarNode.Regular {
+            executable: false,
+            contents: std.bytes.of_str("hello-bloody-os"),
+        }
+        let nar_bytes = nix_util.nar.dump_node_archive(nar_node)?
+        let nar_hash = nix_util.hash.hash_bytes(.SHA256, nar_bytes.view_of())
+        let zst_bytes = nix_util.compression.compress(.Gzip, nar_bytes.view_of())?
+        let file_hash = nix_util.hash.hash_bytes(.SHA256, zst_bytes.view_of())
+        let nar_rel = "nar/${file_hash.to_str(.Nix32, false)}.nar.gz"
+        cache.put_file(nar_rel, zst_bytes.view_of())?
+
+        let sp = store_cfg.parse_store_path("/nix/store/q790zdjk75hm2cn42nh77pqw4gbv1b88-hello.txt")?
+        let seed: [u8; 32] = [7u8; 32]
+        let sk = nix_store.named_key.NamedSecretKey { name: "bloody-test-1", seed: seed }
+        let pk = sk.public_key()
+        let pk_list: Vec<str> = [pk.format()]
+        let trusted = nix_store.named_key.collect_public_keys(pk_list.view_of())
+
+        let vpi = nix_store.path_info.ValidPathInfo {
+            path: sp.clone(),
+            nar_hash: nar_hash.clone(),
+            nar_size: nar_bytes.len(),
+            deriver: .None,
+            references: [],
+            registration_time: 1u64,
+            ultimate: false,
+            sigs: [],
+            ca: .None,
+        }
+        let fp = vpi.fingerprint(store_cfg)?
+        let sig = sk.sign_detached(std.bytes.of_str(fp).view_of())
+        vpi.sigs.push(sig)
+        let ni = nix_store.nar_info.NarInfo {
+            info: vpi,
+            url: nar_rel.clone(),
+            compression: .Gzip,
+            file_hash: .Some(file_hash),
+            file_size: zst_bytes.len(),
+        }
+        cache.put_nar_info(ni)?
+
+        // Happy path: pull, verify sig + hashes, decompress, unpack into empty store.
+        let dst_store = tmp.join("empty-store")?
+        let res = fetch_and_unpack(cache, sp.hash_part(), dst_store, trusted, true, DEFAULT_MAX_NAR_BYTES)?
+        assert res.nar_hash == nar_hash
+        assert res.nar_size == nar_bytes.len()
+        assert res.trusted_sig_count == 1u64
+        assert std.sys.Fs.read_text(res.unpacked_path)? == "hello-bloody-os"
+
+        // Empty trusted keyring rejects signature when require_sigs = true.
+        let no_keys = std.BTreeMap.new<str, nix_store.named_key.NamedPublicKey>()
+        let store2 = tmp.join("store2")?
+        let untrusted = try {
+            let _ = fetch_and_unpack(cache, sp.hash_part(), store2, no_keys, true, DEFAULT_MAX_NAR_BYTES)?
+            false
+        } catch {
+            CacheFetchError.UntrustedSignature { .. } => true
+            CacheFetchError.MissingNarInfo { .. } => false
+            CacheFetchError.MissingNarFile { .. } => false
+            CacheFetchError.FileSizeMismatch { .. } => false
+            CacheFetchError.FileHashMismatch { .. } => false
+            CacheFetchError.NarSizeMismatch { .. } => false
+            CacheFetchError.NarHashMismatch { .. } => false
+            CacheFetchError.Cache { .. } => false
+            CacheFetchError.NarInfo { .. } => false
+            CacheFetchError.PathInfo { .. } => false
+            CacheFetchError.Compression { .. } => false
+            CacheFetchError.Sink { .. } => false
+        }
+        assert untrusted
+
+        // Tampered compressed NAR fails FileHashMismatch.
+        let bad_zst = zst_bytes.clone()
+        bad_zst[0] = bad_zst[0] ^ 0xffu8
+        cache.put_file(nar_rel, bad_zst.view_of())?
+        let store3 = tmp.join("store3")?
+        let tampered = try {
+            let _ = fetch_and_unpack(cache, sp.hash_part(), store3, trusted, true, DEFAULT_MAX_NAR_BYTES)?
+            false
+        } catch {
+            CacheFetchError.FileHashMismatch { .. } => true
+            CacheFetchError.MissingNarInfo { .. } => false
+            CacheFetchError.MissingNarFile { .. } => false
+            CacheFetchError.UntrustedSignature { .. } => false
+            CacheFetchError.FileSizeMismatch { .. } => false
+            CacheFetchError.NarSizeMismatch { .. } => false
+            CacheFetchError.NarHashMismatch { .. } => false
+            CacheFetchError.Cache { .. } => false
+            CacheFetchError.NarInfo { .. } => false
+            CacheFetchError.PathInfo { .. } => false
+            CacheFetchError.Compression { .. } => false
+            CacheFetchError.Sink { .. } => false
+        }
+        assert tampered
+    }
+}

@@ -1,0 +1,93 @@
+namespace nix_fetchers.castore
+
+// Compact chunked content-addressed blob deduplication store (Phase D.4 —
+// Tvix/Snix `castore`-inspired, 100% zero C FFI).
+
+pub const DEFAULT_CHUNK_SIZE: u64 = 4096u64
+
+/// Manifest referencing deduplicated chunk digests in order.
+@derive(Eq, Show)
+pub struct BlobManifest {
+    pub total_bytes: u64
+    pub chunk_hashes: Vec<str>
+    pub root_hash: str
+}
+
+/// Errors raised while storing or reconstructing chunked blobs.
+@derive(Eq, Show)
+pub enum CastoreError {
+    InvalidChunkSize
+    MissingChunk { hash: str }
+    HashMismatch { expected: str, got: str }
+}
+
+/// In-memory deduplicated chunk store keyed by SHA-256 hex digest.
+pub struct ChunkStore {
+    pub chunk_size: u64
+    pub chunks: std.BTreeMap<str, Vec<u8>>
+}
+
+/// Creates a new empty `ChunkStore` with `chunk_size` bytes per chunk.
+pub fn new_chunk_store(chunk_size: u64) -> ChunkStore fails { CastoreError } {
+    if chunk_size == 0u64 {
+        fail .InvalidChunkSize
+    }
+    ChunkStore {
+        chunk_size: chunk_size,
+        chunks: std.BTreeMap.new<str, Vec<u8>>(),
+    }
+}
+
+/// Returns total bytes stored across unique deduplicated chunks.
+pub fn ChunkStore.unique_bytes(store: ChunkStore) -> u64 {
+    let pairs = store.chunks.entries_cloned()
+    let total: u64 = 0u64
+    for i in 0..pairs.len() {
+        total += pairs[i].1.len()
+    }
+    total
+}
+
+/// Splits `data` into fixed-size chunks, stores unique chunks by SHA-256 digest,
+/// and returns its ordered `BlobManifest`.
+pub fn ChunkStore.put_blob(mut store: ChunkStore, data: [u8]) -> BlobManifest {
+    let root = nix_util.hash.hash_bytes(.SHA256, data).to_str(.Base16, false)
+    let hashes = Vec.new<str>()
+    let pos: u64 = 0u64
+    while pos < data.len() {
+        let avail = data.len() - pos
+        let take = if avail < store.chunk_size { avail } else { store.chunk_size }
+        let slice = data[pos..pos + take]
+        let digest = nix_util.hash.hash_bytes(.SHA256, slice).to_str(.Base16, false)
+        if !store.chunks.contains(digest) {
+            let b = std.bytes.Bytes.with_capacity(take)
+            b.push_bytes(slice)
+            let _ = store.chunks.insert(digest.clone(), b.into_vec())
+        }
+        hashes.push(digest)
+        pos += take
+    }
+    BlobManifest {
+        total_bytes: data.len(),
+        chunk_hashes: hashes,
+        root_hash: root,
+    }
+}
+
+/// Reconstructs the original blob from `manifest` and verifies its root SHA-256.
+pub fn ChunkStore.get_blob(store: ChunkStore, manifest: BlobManifest) -> Vec<u8> fails { CastoreError } {
+    let out = std.bytes.Bytes.with_capacity(manifest.total_bytes)
+    for i in 0..manifest.chunk_hashes.len() {
+        let h = manifest.chunk_hashes[i]
+        let .Some(chunk) = store.chunks.get_cloned(h) else {
+            fail .MissingChunk { hash: h.clone() }
+        }
+        out.push_bytes(chunk.view_of())
+    }
+    let assembled = out.into_vec()
+    let got_root = nix_util.hash.hash_bytes(.SHA256, assembled.view_of()).to_str(.Base16, false)
+    if got_root != manifest.root_hash {
+        fail .HashMismatch { expected: manifest.root_hash.clone(), got: got_root }
+    }
+    assembled
+}

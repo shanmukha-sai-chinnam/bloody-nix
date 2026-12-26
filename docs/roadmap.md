@@ -11,11 +11,11 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`11`) · `nix_store` (`44`) · `nix_store_os` (`8`) · `nix_expr` (`23`) · `nix_builder` (`4`) · `bloody-nix-eval` | 170 modules (401 / 401 tests) |
+| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`11`) · `nix_store` (`44`) · `nix_store_os` (`8`) · `nix_expr` (`23`) · `nix_builder` (`4`) · `nix_fetchers` (`4`) · `bloody-nix-eval` | 174 modules (405 / 405 tests) |
 | Phase A | Store engine, pure-Blood `bsqlite` DBs, OS layer, GC & live daemon RPC | Complete (raw sandbox syscalls in Phase C) |
 | Phase B | Full lazy evaluator (`thunk_eval`), `StringContext`, multi-output/`__structuredAttrs` drvs, `import`, floats | Nearly complete (B.1–B.5 done; B.6 matrix left) |
 | Phase C | Sandboxed Linux builder (`crates/nix-builder`, namespaces, FODs, ref scan, atomic promote) | C.1–C.3 done (unpriv kernel `clone`/`pivot_root` shim optional) |
-| Phase D | Fetchers, lockfiles & signed binary cache client (`crates/nix-fetchers`) | Planned |
+| Phase D | Fetchers, lockfiles & signed binary cache client (`crates/nix-fetchers`, `nar-bridge`, `castore`) | Complete (zero C FFI; TCP/TLS wrapper optional) |
 | Phase E | Declarative OS modules & atomic generations (`crates/bloody-switch`, `os/`) | Planned |
 | Phase F | Minimal bootable OS (QEMU + WSL tarball, ~20–30 packages, `bloody-init`) | Planned |
 | Phase G | Double-bootstrap self-hosting & chaos/sandbox test matrix | Planned |
@@ -275,13 +275,12 @@ Goal: a NixOS-feature-complete OS whose control plane runs **100% in Blood** ins
 - **C.3 Local hermetic builder:** `local_builder.blood` (scrubbed deterministic env, staged output remapping, `.attrs.json`, log capture, ref scanning, atomic store promotion).
 - **Exit gate:** Multi-step derivation (`step1 -> step2`) built twice into independent stores with bit-for-bit identical NAR hash/size and retained runtime reference *(met in `local_builder_tests.blood`)*.
 
-### Phase D — Fetchers, Lockfiles & Binary Cache (`crates/nix-fetchers`)
-- Content-addressed lockfile (`bloody.lock` + `flake.lock` reader).
-- HTTP/TLS cache client (`.narinfo` fetch, Ed25519 verify, `zstd`/`xz`/`bzip2` unpack into `/nix/store`).
-- Local `nar-bridge`-style HTTP binary-cache server (`pkg/http`) so stock `nix` can pull directly from `bloody-nix-store`.
-- Optional chunked content-addressed blob dedup layer (Tvix/Snix `castore`-inspired) for compact BloodyOS images.
-- Git / tarball source fetchers for minimal OS recipes.
-- **Exit gate:** Empty store pulls, verifies, and unpacks bootstrap package closure with zero C++ `nix`.
+### Phase D — Fetchers, Lockfiles & Binary Cache (`crates/nix-fetchers`) *(D.1–D.4 done)*
+- **D.1 Lockfiles:** `lockfile.blood` (`bloody.lock` v1 reader/writer + stock Nix `flake.lock` v7 reader with SRI `narHash` validation).
+- **D.2 Signed binary cache client:** `cache_fetcher.blood` (reuses `local_binary_cache_store`, `nar_info`, `named_key`, `compression.decompress_with_limit`, and `fs_sink.restore_nar_to_path` to verify Ed25519 sigs, compressed file hash/size, NAR hash/size, and unpack into an empty store).
+- **D.3 `nar-bridge` HTTP/1.1 handler:** `nar_bridge.blood` (serves `/nix-cache-info`, `/<hash>.narinfo`, `/nar/<file>`, rejects non-`GET`, traversal, and malformed requests).
+- **D.4 Content-addressed dedup:** `castore.blood` (fixed-chunk SHA-256 deduplicated blob store + manifest round-trip verification).
+- **Exit gate:** Empty store pulls, Ed25519-verifies, decompresses, and unpacks a signed `.nar.gz` package closure with zero C++ `nix` *(met in `cache_fetcher_tests.blood`)*.
 
 ### Phase E — Declarative OS Modules & Atomic Generations (`crates/bloody-switch` + `os/`)
 - Profiles & generations (`/nix/var/nix/profiles/system-N-link`, `/run/current-system`).

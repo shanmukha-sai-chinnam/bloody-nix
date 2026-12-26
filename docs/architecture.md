@@ -59,6 +59,13 @@ bloody-nix/
     │   ├── output_scanner.blood
     │   ├── sandbox_plan.blood
     │   └── *_tests.blood
+    ├── nix-fetchers/
+    │   ├── package.blood
+    │   ├── cache_fetcher.blood
+    │   ├── castore.blood
+    │   ├── lockfile.blood
+    │   ├── nar_bridge.blood
+    │   └── *_tests.blood
     ├── nix-expr/
     │   ├── package.blood
     │   ├── ast.blood

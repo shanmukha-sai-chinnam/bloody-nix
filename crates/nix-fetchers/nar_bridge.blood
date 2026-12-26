@@ -1,0 +1,111 @@
+namespace nix_fetchers.nar_bridge
+
+// HTTP/1.1 `nar-bridge`-style binary-cache request handler over
+// `nix_store.local_binary_cache_store.LocalBinaryCacheStore` (Phase D.3 —
+// 100% zero C FFI, pure handler ready to mount on any TCP listener).
+
+/// Minimal HTTP response produced by `handle_request`.
+@derive(Eq, Show)
+pub struct HttpResponse {
+    pub status: u16
+    pub reason: str
+    pub content_type: str
+    pub body: Vec<u8>
+}
+
+/// Formats `resp` as an HTTP/1.1 wire response (`Content-Length` exact).
+pub fn HttpResponse.to_wire(resp: HttpResponse) -> Vec<u8> {
+    let head = "HTTP/1.1 ${resp.status} ${resp.reason}\r\nContent-Type: ${resp.content_type}\r\nContent-Length: ${resp.body.len()}\r\nConnection: close\r\n\r\n"
+    let out = std.bytes.Bytes.with_capacity(head.len() + resp.body.len())
+    out.push_str(head)
+    out.push_bytes(resp.body.view_of())
+    out.into_vec()
+}
+
+priv fn response_text(status: u16, reason: str, content_type: str, text: str) -> HttpResponse {
+    HttpResponse {
+        status: status,
+        reason: reason.clone(),
+        content_type: content_type.clone(),
+        body: std.bytes.of_str(text),
+    }
+}
+
+priv fn parse_request_target(raw_request: str) -> Result<(str, str), HttpResponse> {
+    let (line, _) = nix_util.util.get_line(raw_request)
+    let trimmed = nix_util.util.trim(line, "\r")
+    let parts = nix_util.strings.tokenize_ws(trimmed)
+    if parts.len() < 3u64 || !parts[2].starts_with("HTTP/1.") {
+        return .Err(response_text(400u16, "Bad Request", "text/plain", "malformed request line\n"))
+    }
+    .Ok((parts[0].clone(), parts[1].clone()))
+}
+
+priv fn is_safe_nar_rel(path: str) -> bool {
+    if !path.starts_with("/nar/") || path.contains("..") || path.contains("\\") {
+        return false
+    }
+    let name = path[5..path.len()].clone()
+    !name.is_empty() && !name.contains("/")
+}
+
+/// Handles a single HTTP/1.1 request against `cache`:
+/// - `GET /nix-cache-info` -> `200 OK` (`StoreDir`, `WantMassQuery: 1`, `Priority: 30`)
+/// - `GET /<hash>.narinfo` -> `200 OK` (`text/x-nix-narinfo`) or `404`
+/// - `GET /nar/<file>` -> `200 OK` (`application/x-nix-archive`) or `404`
+/// - Rejects non-`GET` (`405`), malformed requests (`400`), and traversal (`400`).
+pub fn handle_request(
+    cache: nix_store.local_binary_cache_store.LocalBinaryCacheStore,
+    raw_request: str,
+) -> HttpResponse needs { std.sys.Fs } {
+    let (method, raw_target) = match parse_request_target(raw_request) {
+        .Ok(pair) => pair
+        .Err(resp) => { return resp }
+    }
+    if method != "GET" {
+        return response_text(405u16, "Method Not Allowed", "text/plain", "only GET is supported\n")
+    }
+    // Strip optional query string.
+    let target = match nix_util.split.split_prefix_to(raw_target, '?') {
+        .Some((p, _)) => p
+        .None => raw_target
+    }
+    if target.contains("..") {
+        return response_text(400u16, "Bad Request", "text/plain", "path traversal rejected\n")
+    }
+    if target == "/nix-cache-info" {
+        let body = "StoreDir: ${cache.store_cfg.store_dir}\nWantMassQuery: 1\nPriority: 30\n"
+        return response_text(200u16, "OK", "text/plain", body)
+    }
+    if target.starts_with("/") && target.ends_with(".narinfo") && !target[1..target.len()].contains("/") {
+        let rel = target[1..target.len()].clone()
+        let data = cache.get_file(rel) catch {
+            nix_store.local_binary_cache_store.BinaryCacheError.NoSuchFile { .. } => {
+                return response_text(404u16, "Not Found", "text/plain", "narinfo not found\n")
+            }
+            err => { return response_text(500u16, "Internal Server Error", "text/plain", "${err.message()}\n") }
+        }
+        return HttpResponse {
+            status: 200u16,
+            reason: "OK",
+            content_type: "text/x-nix-narinfo",
+            body: data,
+        }
+    }
+    if is_safe_nar_rel(target) {
+        let rel = target[1..target.len()].clone()
+        let data = cache.get_file(rel) catch {
+            nix_store.local_binary_cache_store.BinaryCacheError.NoSuchFile { .. } => {
+                return response_text(404u16, "Not Found", "text/plain", "nar not found\n")
+            }
+            err => { return response_text(500u16, "Internal Server Error", "text/plain", "${err.message()}\n") }
+        }
+        return HttpResponse {
+            status: 200u16,
+            reason: "OK",
+            content_type: "application/x-nix-archive",
+            body: data,
+        }
+    }
+    response_text(404u16, "Not Found", "text/plain", "not found\n")
+}

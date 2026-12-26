@@ -1,0 +1,217 @@
+namespace nix_fetchers.lockfile
+
+// Content-addressed lockfile (`bloody.lock`) and Nix `flake.lock` v7 reader
+// (Phase D.1 — 100% zero C FFI).
+
+pub const BLOODY_LOCK_VERSION: u64 = 1u64
+pub const FLAKE_LOCK_VERSION: u64 = 7u64
+
+/// Pinned external source entry in a `bloody.lock` or `flake.lock` file.
+@derive(Eq, Show)
+pub struct LockedSource {
+    pub name: str
+    pub source_type: str
+    pub url: str
+    pub owner: str
+    pub repo: str
+    pub rev: str
+    pub ref_name: str
+    pub nar_hash_sri: str
+    pub last_modified: i64
+}
+
+/// Parsed lockfile snapshot containing pinned sources sorted by name.
+@derive(Eq, Show)
+pub struct LockFile {
+    pub version: u64
+    pub root_name: str
+    pub sources: std.BTreeMap<str, LockedSource>
+}
+
+/// Errors raised while parsing or serializing lockfiles.
+@derive(Eq, Show)
+pub enum LockFileError {
+    InvalidJson { message: str }
+    UnsupportedVersion { version: i64 }
+    MissingField { field: str }
+    BadHash { raw: str }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn LockFileError.message(err: LockFileError) -> str {
+    match err {
+        .InvalidJson { message } => "invalid lockfile JSON: ${message}"
+        .UnsupportedVersion { version } => "unsupported lockfile version ${version}"
+        .MissingField { field } => "missing required lockfile field '${field}'"
+        .BadHash { raw } => "invalid narHash '${raw}' in lockfile"
+    }
+}
+
+priv fn obj_get(obj: std.json.Value, key: str) -> Option<std.json.Value> {
+    match obj {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                if keys[i] == key {
+                    return .Some(values[i].clone())
+                }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+priv fn obj_str(obj: std.json.Value, key: str) -> str {
+    match obj_get(obj, key) {
+        .Some(.Str { value }) => value
+        _ => ""
+    }
+}
+
+priv fn obj_i64(obj: std.json.Value, key: str) -> i64 {
+    match obj_get(obj, key) {
+        .Some(.Number { value }) => nix_util.util.string_to_i64(value.text) ?? 0i64
+        _ => 0i64
+    }
+}
+
+priv fn validate_opt_sri(raw: str) fails { LockFileError } {
+    if raw.is_empty() {
+        return
+    }
+    let _ = nix_util.hash.parse_sri(raw) catch {
+        _ => { fail .BadHash { raw: raw.clone() } }
+    }
+}
+
+/// Parses a stock Nix `flake.lock` (version 7) document into a `LockFile`.
+pub fn parse_flake_lock(text: str) -> LockFile fails { LockFileError } {
+    let doc = std.json.Value.parse(text) catch {
+        err => { fail .InvalidJson { message: "${err}" } }
+    }
+    let .Some(.Number { value: ver_num }) = obj_get(doc, "version") else {
+        fail .MissingField { field: "version" }
+    }
+    let ver = nix_util.util.string_to_i64(ver_num.text) ?? -1i64
+    if ver != FLAKE_LOCK_VERSION.to_i64() {
+        fail .UnsupportedVersion { version: ver }
+    }
+    let root_name = obj_str(doc, "root")
+    if root_name.is_empty() {
+        fail .MissingField { field: "root" }
+    }
+    let .Some(.Object { keys: node_keys, values: node_vals }) = obj_get(doc, "nodes") else {
+        fail .MissingField { field: "nodes" }
+    }
+
+    let sources = std.BTreeMap.new<str, LockedSource>()
+    for i in 0..node_keys.len() {
+        let name = node_keys[i]
+        let node = node_vals[i]
+        if obj_get(node, "locked") is .Some(locked) {
+            let nar_hash = obj_str(locked, "narHash")
+            validate_opt_sri(nar_hash)?
+            let src = LockedSource {
+                name: name.clone(),
+                source_type: obj_str(locked, "type"),
+                url: obj_str(locked, "url"),
+                owner: obj_str(locked, "owner"),
+                repo: obj_str(locked, "repo"),
+                rev: obj_str(locked, "rev"),
+                ref_name: obj_str(locked, "ref"),
+                nar_hash_sri: nar_hash,
+                last_modified: obj_i64(locked, "lastModified"),
+            }
+            let _ = sources.insert(name.clone(), src)
+        }
+    }
+    LockFile {
+        version: FLAKE_LOCK_VERSION,
+        root_name: root_name,
+        sources: sources,
+    }
+}
+
+/// Serializes a `LockFile` into canonical sorted `bloody.lock` JSON (version 1).
+pub fn to_bloody_lock_json(lock: LockFile) -> str {
+    let pairs = lock.sources.entries_cloned()
+    let src_keys = std.buf.new<str>()
+    let src_vals = std.buf.new<std.json.Value>()
+    for i in 0..pairs.len() {
+        let s = pairs[i].1
+        let k = std.buf.new<str>()
+        let v = std.buf.new<std.json.Value>()
+        std.buf.push(mut k, "lastModified")
+        std.buf.push(mut v, std.json.Value.from_i64(s.last_modified))
+        std.buf.push(mut k, "narHash")
+        std.buf.push(mut v, .Str { value: s.nar_hash_sri.clone() })
+        std.buf.push(mut k, "owner")
+        std.buf.push(mut v, .Str { value: s.owner.clone() })
+        std.buf.push(mut k, "ref")
+        std.buf.push(mut v, .Str { value: s.ref_name.clone() })
+        std.buf.push(mut k, "repo")
+        std.buf.push(mut v, .Str { value: s.repo.clone() })
+        std.buf.push(mut k, "rev")
+        std.buf.push(mut v, .Str { value: s.rev.clone() })
+        std.buf.push(mut k, "type")
+        std.buf.push(mut v, .Str { value: s.source_type.clone() })
+        std.buf.push(mut k, "url")
+        std.buf.push(mut v, .Str { value: s.url.clone() })
+        std.buf.push(mut src_keys, pairs[i].0.clone())
+        std.buf.push(mut src_vals, .Object { keys: k, values: v })
+    }
+    let root_keys = std.buf.new<str>()
+    let root_vals = std.buf.new<std.json.Value>()
+    std.buf.push(mut root_keys, "root")
+    std.buf.push(mut root_vals, .Str { value: lock.root_name.clone() })
+    std.buf.push(mut root_keys, "sources")
+    std.buf.push(mut root_vals, .Object { keys: src_keys, values: src_vals })
+    std.buf.push(mut root_keys, "version")
+    std.buf.push(mut root_vals, std.json.Value.from_i64(BLOODY_LOCK_VERSION.to_i64()))
+    std.json.Value.encode(.Object { keys: root_keys, values: root_vals })
+}
+
+/// Parses a `bloody.lock` JSON document (version 1).
+pub fn parse_bloody_lock(text: str) -> LockFile fails { LockFileError } {
+    let doc = std.json.Value.parse(text) catch {
+        err => { fail .InvalidJson { message: "${err}" } }
+    }
+    let .Some(.Number { value: ver_num }) = obj_get(doc, "version") else {
+        fail .MissingField { field: "version" }
+    }
+    let ver = nix_util.util.string_to_i64(ver_num.text) ?? -1i64
+    if ver != BLOODY_LOCK_VERSION.to_i64() {
+        fail .UnsupportedVersion { version: ver }
+    }
+    let root_name = obj_str(doc, "root")
+    if root_name.is_empty() {
+        fail .MissingField { field: "root" }
+    }
+    let .Some(.Object { keys: src_keys, values: src_vals }) = obj_get(doc, "sources") else {
+        fail .MissingField { field: "sources" }
+    }
+    let sources = std.BTreeMap.new<str, LockedSource>()
+    for i in 0..src_keys.len() {
+        let name = src_keys[i]
+        let s = src_vals[i]
+        let nar_hash = obj_str(s, "narHash")
+        validate_opt_sri(nar_hash)?
+        let entry = LockedSource {
+            name: name.clone(),
+            source_type: obj_str(s, "type"),
+            url: obj_str(s, "url"),
+            owner: obj_str(s, "owner"),
+            repo: obj_str(s, "repo"),
+            rev: obj_str(s, "rev"),
+            ref_name: obj_str(s, "ref"),
+            nar_hash_sri: nar_hash,
+            last_modified: obj_i64(s, "lastModified"),
+        }
+        let _ = sources.insert(name.clone(), entry)
+    }
+    LockFile {
+        version: BLOODY_LOCK_VERSION,
+        root_name: root_name,
+        sources: sources,
+    }
+}
