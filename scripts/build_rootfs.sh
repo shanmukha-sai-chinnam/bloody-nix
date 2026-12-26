@@ -167,6 +167,20 @@ if [[ -n "$COREUTILS_BIN" ]]; then
   done
 fi
 
+# Bundle essential interactive POSIX tools (grep, sed, awk, find, xargs, tar, gzip).
+for tool in grep sed awk find xargs tar gzip; do
+  if [[ -e "$BIN_DIR/$tool" || -L "$BIN_DIR/$tool" ]]; then
+    continue
+  fi
+  if command -v "$tool" >/dev/null 2>&1; then
+    TOOL_SRC="$(readlink -f "$(command -v "$tool")" || true)"
+    if [[ -n "$TOOL_SRC" && -r "$TOOL_SRC" && -x "$TOOL_SRC" ]]; then
+      cp -L "$TOOL_SRC" "$BIN_DIR/$tool"
+      chmod 0755 "$BIN_DIR/$tool"
+    fi
+  fi
+done
+
 # Bundle ELF dynamic linker (PT_INTERP) and shared libraries for every binary in /bin and /sbin.
 copy_elf_deps() {
   local bin="$1"

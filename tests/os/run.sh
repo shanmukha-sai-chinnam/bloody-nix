@@ -101,8 +101,9 @@ if command -v unshare >/dev/null 2>&1 && command -v chroot >/dev/null 2>&1 && un
   test -e "$EX/bin/sh" || { echo "FAIL: /bin/sh missing from rootfs" >&2; exit 1; }
   test -d "$EX/mnt" || { echo "FAIL: /mnt missing from rootfs" >&2; exit 1; }
   test -L "$EX/etc/fstab" || { echo "FAIL: /etc/fstab symlink missing from rootfs" >&2; exit 1; }
-  unshare -rU chroot "$EX" /bin/sh -c 'test -f /etc/fstab' || { echo "FAIL: /etc/fstab unreadable in chroot" >&2; exit 1; }
+  unshare -rU chroot "$EX" /bin/sh -c 'test -f /etc/fstab && test -f /etc/nsswitch.conf && test -f /etc/profile' || { echo "FAIL: /etc/{fstab,nsswitch.conf,profile} missing in chroot" >&2; exit 1; }
   unshare -rU chroot "$EX" /bin/sh -c 'while IFS= read -r l; do [ "$l" = "mountFsTab = false" ] && exit 0; done < /etc/wsl.conf; exit 1' || { echo "FAIL: mountFsTab = false missing in wsl.conf" >&2; exit 1; }
+  unshare -rU chroot "$EX" /bin/sh -c 'while IFS= read -r l; do [ "$l" = "generateResolvConf = true" ] && exit 0; done < /etc/wsl.conf; exit 1' || { echo "FAIL: generateResolvConf = true missing in wsl.conf" >&2; exit 1; }
   test "$(stat -c '%a' "$EX/tmp")" = "1777" || { echo "FAIL: /tmp mode is not 1777" >&2; exit 1; }
   unshare -rU chroot "$EX" /bin/sh -c 'echo chroot-sh-ok' | grep -q '^chroot-sh-ok$'
   if [[ -x "$EX/bin/mount" ]]; then
@@ -111,6 +112,11 @@ if command -v unshare >/dev/null 2>&1 && command -v chroot >/dev/null 2>&1 && un
   if [[ -x "$EX/bin/ls" ]]; then
     unshare -rU chroot "$EX" /bin/ls /bin >/dev/null
   fi
+  for tool in grep sed awk find xargs tar gzip; do
+    if [[ -x "$EX/bin/$tool" ]]; then
+      unshare -rU chroot "$EX" "/bin/$tool" --version >/dev/null
+    fi
+  done
   unshare -rU chroot "$EX" /bin/bloody-nix-hash --version >/dev/null
   unshare -rU chroot "$EX" /bin/bloody-nix-eval --json --file /share/bloody/os/targets/wsl-x86_64/config.nix >/dev/null
   unshare -rU chroot "$EX" /bin/bloody-nix-store --version >/dev/null

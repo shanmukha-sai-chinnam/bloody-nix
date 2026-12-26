@@ -63,9 +63,11 @@ pub fn render_etc_files(cfg: SystemConfig) -> std.BTreeMap<str, str> fails { Etc
     let _ = out.insert("timezone", "${cfg.timezone}\n")
     let _ = out.insert("hosts", "127.0.0.1 localhost ${cfg.hostname}\n::1 localhost ${cfg.hostname}\n")
     let _ = out.insert("fstab", "# BloodyOS fstab (managed declaratively)\n")
+    let _ = out.insert("nsswitch.conf", "passwd: files\ngroup: files\nhosts: files dns\n")
+    let _ = out.insert("profile", "export PATH=\"/bin:/sbin\"\nexport PS1='bloodyos:\\w\\$ '\n")
 
     let interop_val = if cfg.wsl_interop { "true" } else { "false" }
-    let wsl_conf = "[automount]\nenabled = true\nmountFsTab = false\n\n[interop]\nenabled = ${interop_val}\nappendWindowsPath = ${interop_val}\n\n[user]\ndefault = ${cfg.wsl_default_user}\n\n[network]\nhostname = ${cfg.hostname}\ngenerateHosts = false\n"
+    let wsl_conf = "[automount]\nenabled = true\nmountFsTab = false\n\n[interop]\nenabled = ${interop_val}\nappendWindowsPath = ${interop_val}\n\n[user]\ndefault = ${cfg.wsl_default_user}\n\n[network]\nhostname = ${cfg.hostname}\ngenerateHosts = false\ngenerateResolvConf = true\n"
     let _ = out.insert("wsl.conf", wsl_conf)
 
     let passwd = std.bytes.Bytes.new()
