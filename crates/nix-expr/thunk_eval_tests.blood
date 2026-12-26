@@ -3,6 +3,7 @@ namespace nix_expr.thunk_eval
 // Dedicated tests for `nix_expr.thunk_eval`.
 
 test "thunk_eval is genuinely lazy on unforced attrs, lists, and let bindings" {
+    provide { std.sys.SystemFs } {
     let v1 = eval_str_lazy("let bad = throw \"boom\"; ok = 42; in ok")?
     assert v1 == .Int { value: 42i64 }
 
@@ -17,9 +18,11 @@ test "thunk_eval is genuinely lazy on unforced attrs, lists, and let bindings" {
 
     let v5 = eval_str_lazy("rec { x = 1; y = x + 2; z = throw \"unused\"; }.y")?
     assert v5 == .Int { value: 3i64 }
+    }
 }
 
 test "thunk_eval catches blackhole infinite recursion and supports lazy tryEval" {
+    provide { std.sys.SystemFs } {
     let inf_ok = try {
         let _ = eval_str_lazy("let x = x; in x")?
         false
@@ -74,14 +77,16 @@ test "thunk_eval catches blackhole infinite recursion and supports lazy tryEval"
         LazyEvalError.DepthExceeded => false
     }
     assert abort_propagated
+    }
 }
 
 test "thunk_eval memoizes shared thunks and handles closures with defaults" {
+    provide { std.sys.SystemFs } {
     let ast = nix_expr.parser.parse_str("let expensive = 1 + 2 + 3; in expensive + expensive")?
     let root = ast.root
     let (vm, root_env) = new_vm(move ast)
     let root_thunk = ThunkId { id: vm.thunks.len().to_u32() }
-    vm.thunks.push(.Unevaluated { expr: root, env: root_env })
+    vm.thunks.push(.Unevaluated { ast_id: 0u32, expr: root, env: root_env })
     let val = force_deep_thunk(mut vm, root_thunk)?
     assert val == .Int { value: 12i64 }
 
@@ -90,9 +95,11 @@ test "thunk_eval memoizes shared thunks and handles closures with defaults" {
 
     let c2 = eval_str_lazy("let s = { a, b }: a + b; in s { a = 2; b = 3; }")?
     assert c2 == .Int { value: 5i64 }
+    }
 }
 
 test "thunk_eval tracks StringContext across toFile, concat, interpolation, and derivation" {
+    provide { std.sys.SystemFs } {
     assert eval_str_lazy("builtins.hasContext \"plain\"")? == .Bool { value: false }
     assert eval_str_lazy("builtins.hasContext (builtins.toFile \"a\" \"hello\")")? == .Bool { value: true }
     assert eval_str_lazy("builtins.hasContext (builtins.unsafeDiscardStringContext (builtins.toFile \"a\" \"hello\"))")? == .Bool { value: false }
@@ -105,9 +112,11 @@ test "thunk_eval tracks StringContext across toFile, concat, interpolation, and 
     // Dependent derivation uses dep.outPath (Built context) + src file (Opaque context)
     let dep_ok = eval_str_lazy("let src = builtins.toFile \"s.txt\" \"hi\"; d1 = derivation { name = \"d1\"; system = \"x86_64-linux\"; builder = \"/bin/sh\"; src = src; }; d2 = derivation { name = \"d2\"; system = \"x86_64-linux\"; builder = \"/bin/sh\"; dep = d1; }; in d1.drvPath != d2.drvPath")?
     assert dep_ok == .Bool { value: true }
+    }
 }
 
 test "thunk_eval supports full 71-builtin parity subset" {
+    provide { std.sys.SystemFs } {
     assert eval_str_lazy("builtins.foldl' builtins.add 0 (builtins.genList (x: x + 1) 5)")? == .Int { value: 15i64 }
     assert eval_str_lazy("builtins.div 10 3")? == .Int { value: 3i64 }
     assert eval_str_lazy("builtins.bitAnd 6 3")? == .Int { value: 2i64 }
@@ -118,4 +127,59 @@ test "thunk_eval supports full 71-builtin parity subset" {
     assert eval_str_lazy("builtins.replaceStrings [ \"a\" ] [ \"b\" ] \"abca\"")? == .Str { value: "bbcb" }
     assert eval_str_lazy("builtins.fromJSON (builtins.toJSON { x = 1; y = [ true null ]; })")? == .Attrs { entries: [("x", .Int { value: 1i64 }), ("y", .List { items: [.Bool { value: true }, .Null] })] }
     assert eval_str_lazy("builtins.splitVersion \"1.2.3\"")? == .List { items: [.Str { value: "1" }, .Str { value: "2" }, .Str { value: "3" }] }
+    }
+}
+
+test "thunk_eval supports import, nested closures, dir default.nix, readFile, pathExists, and readDir" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bnix-evalfs-")?
+        defer tmp.close_quiet()
+        let sub_dir = tmp.join("sub")?
+        std.sys.Fs.make_dir_all(sub_dir)?
+        let leaf_path = tmp.join("sub/leaf.nix")?
+        std.sys.Fs.write(leaf_path, std.bytes.of_str("40"))?
+        let def_path = tmp.join("sub/default.nix")?
+        std.sys.Fs.write(def_path, std.bytes.of_str("{ base = import ./leaf.nix; add = a: b: a + b; }"))?
+        let data_path = tmp.join("note.txt")?
+        std.sys.Fs.write(data_path, std.bytes.of_str("hello-fs"))?
+
+        let entry_path = tmp.join("main.nix")?
+        let entry_src = "let m = import ./sub; in { sum = m.add m.base 2; text = builtins.readFile ./note.txt; exists = builtins.pathExists ./note.txt; missing = builtins.pathExists ./nope.txt; dir = builtins.readDir ./sub; }"
+        std.sys.Fs.write(entry_path, std.bytes.of_str(entry_src))?
+
+        let got = eval_file_lazy(entry_path)?
+        assert got.attr_get("sum") == .Some(.Int { value: 42i64 })
+        assert got.attr_get("text") == .Some(.Str { value: "hello-fs" })
+        assert got.attr_get("exists") == .Some(.Bool { value: true })
+        assert got.attr_get("missing") == .Some(.Bool { value: false })
+        assert got.attr_get("dir") == .Some(.Attrs {
+            entries: [
+                ("default.nix", .Str { value: "regular" }),
+                ("leaf.nix", .Str { value: "regular" }),
+            ],
+        })
+
+        // Pure eval_str_lazy refuses FS access.
+        let denied = try {
+            let _ = eval_str_lazy("builtins.pathExists \"/\"")?
+            false
+        } catch {
+            LazyEvalError.Thrown { .. } => true
+            LazyEvalError.Parse { .. } => false
+            LazyEvalError.InfiniteRecursion { .. } => false
+            LazyEvalError.TypeError { .. } => false
+            LazyEvalError.UndefinedVar { .. } => false
+            LazyEvalError.AttrMissing { .. } => false
+            LazyEvalError.AssertionFailed { .. } => false
+            LazyEvalError.IntOverflow { .. } => false
+            LazyEvalError.DivisionByZero { .. } => false
+            LazyEvalError.Aborted { .. } => false
+            LazyEvalError.MissingArg { .. } => false
+            LazyEvalError.UnexpectedArg { .. } => false
+            LazyEvalError.IndexOutOfBounds { .. } => false
+            LazyEvalError.EmptyList => false
+            LazyEvalError.DepthExceeded => false
+        }
+        assert denied
+    }
 }

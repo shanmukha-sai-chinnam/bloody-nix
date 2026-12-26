@@ -77,6 +77,7 @@ pub enum LazyVal {
     Attrs { entries: std.BTreeMap<str, ThunkId> }
     Closure {
         param: nix_expr.ast.FormalParam
+        ast_id: u32
         body: nix_expr.ast.ExprId
         env: EnvId
     }
@@ -104,7 +105,7 @@ pub fn LazyVal.type_name(v: LazyVal) -> str {
 }
 
 priv enum ThunkState {
-    Unevaluated { expr: nix_expr.ast.ExprId, env: EnvId }
+    Unevaluated { ast_id: u32, expr: nix_expr.ast.ExprId, env: EnvId }
     BlackHole { span: nix_expr.lexer.Span }
     Evaluated { val: LazyVal }
 }
@@ -117,14 +118,64 @@ priv struct EnvFrame {
 
 pub const MAX_EVAL_DEPTH: u64 = 256u64
 
-/// Lazy evaluation virtual machine holding the parsed `Ast`, thunk heap, and env arena.
+/// Lazy evaluation virtual machine holding parsed `Ast`s, thunk heap, and env arena.
 pub struct Vm {
-    pub ast: nix_expr.ast.Ast
+    pub asts: Vec<nix_expr.ast.Ast>
+    pub ast_dirs: Vec<str>
+    priv root_env: EnvId
+    priv fs_enabled: bool
     priv thunks: Vec<ThunkState>
     priv envs: Vec<EnvFrame>
     priv drv_masked_hashes: std.BTreeMap<str, str>
+    priv import_cache: std.BTreeMap<str, LazyVal>
     pub depth: u64
     pub force_count: u64
+}
+
+priv fn vm_ast_get(vm: Vm, ast_id: u32, expr_id: nix_expr.ast.ExprId) -> nix_expr.ast.Expr {
+    vm.asts[ast_id.to_u64()].get(expr_id)
+}
+
+priv fn vm_ast_span(vm: Vm, ast_id: u32, expr_id: nix_expr.ast.ExprId) -> nix_expr.lexer.Span {
+    vm.asts[ast_id.to_u64()].span_of(expr_id)
+}
+
+priv fn path_parent_dir(p: str) -> str {
+    let bytes = std.bytes.of_str(p)
+    let bv = bytes.view_of()
+    let end = bv.len()
+    while end > 1u64 && bv[end - 1u64] == '/' {
+        end -= 1u64
+    }
+    let i = end
+    while i > 0u64 {
+        i -= 1u64
+        if bv[i] == '/' {
+            if i == 0u64 {
+                return "/"
+            }
+            return p[0..i].clone()
+        }
+    }
+    "."
+}
+
+priv fn resolve_nix_path(base_dir: str, raw: str) -> str {
+    if raw.starts_with("/") {
+        return raw.clone()
+    }
+    if base_dir.is_empty() || base_dir == "." {
+        return raw.clone()
+    }
+    let joined = if base_dir.ends_with("/") {
+        "${base_dir}${raw}"
+    } else {
+        "${base_dir}/${raw}"
+    }
+    let cp = nix_util.canon_path.parse(joined) catch {
+        nix_util.canon_path.BadCanonPath { .. } => { return joined }
+    }
+    cp.abs().clone()
 }
 
 priv fn alloc_env(
@@ -142,9 +193,9 @@ priv fn alloc_env(
     EnvId { id: idx }
 }
 
-priv fn alloc_thunk(mut vm: Vm, expr: nix_expr.ast.ExprId, env: EnvId) -> ThunkId {
+priv fn alloc_thunk(mut vm: Vm, ast_id: u32, expr: nix_expr.ast.ExprId, env: EnvId) -> ThunkId {
     let idx = vm.thunks.len().to_u32()
-    vm.thunks.push(.Unevaluated { expr: expr, env: env })
+    vm.thunks.push(.Unevaluated { ast_id: ast_id, expr: expr, env: env })
     ThunkId { id: idx }
 }
 
@@ -156,8 +207,8 @@ priv fn alloc_val(mut vm: Vm, move val: LazyVal) -> ThunkId {
 
 priv fn patch_thunk_env(mut vm: Vm, tid: ThunkId, env: EnvId) {
     let i = tid.id.to_u64()
-    if vm.thunks[i] is .Unevaluated { expr, env: _ } {
-        vm.thunks[i] = .Unevaluated { expr: expr, env: env }
+    if vm.thunks[i] is .Unevaluated { ast_id, expr, env: _ } {
+        vm.thunks[i] = .Unevaluated { ast_id: ast_id, expr: expr, env: env }
     }
 }
 
@@ -179,7 +230,7 @@ priv fn lookup_var(
     env: EnvId,
     name: str,
     span: nix_expr.lexer.Span,
-) -> ThunkId fails { LazyEvalError } {
+) -> ThunkId needs { std.sys.Fs } fails { LazyEvalError } {
     // First pass: lexical bindings (let, lambda params, rec attrs).
     let cur: Option<EnvId> = .Some(env)
     while cur is .Some(eid) {
@@ -239,14 +290,15 @@ priv fn coerce_str_with_ctx(
 
 priv fn eval_attr_name(
     mut vm: Vm,
+    ast_id: u32,
     an: nix_expr.ast.AttrName,
     env: EnvId,
     span: nix_expr.lexer.Span,
-) -> str fails { LazyEvalError } {
+) -> str needs { std.sys.Fs } fails { LazyEvalError } {
     match an {
         .Static { name } => name.clone()
         .Dynamic { expr } => {
-            let v = eval_expr(mut vm, expr, env)?
+            let v = eval_expr(mut vm, ast_id, expr, env)?
             let (s, _) = coerce_str_with_ctx(v, span)?
             s
         }
@@ -332,14 +384,15 @@ priv fn dedent_indented(s: str) -> str {
 
 priv fn eval_bindings_map(
     mut vm: Vm,
+    ast_id: u32,
     bindings: [nix_expr.ast.AttrBinding],
     env: EnvId,
-) -> std.BTreeMap<str, ThunkId> fails { LazyEvalError } {
+) -> std.BTreeMap<str, ThunkId> needs { std.sys.Fs } fails { LazyEvalError } {
     let entries = std.BTreeMap.new<str, ThunkId>()
     for i in 0..bindings.len() {
         let b = bindings[i]
-        let key = eval_attr_name(mut vm, b.path[0].clone(), env, b.span)?
-        let val_thunk = alloc_thunk(mut vm, b.value, env)
+        let key = eval_attr_name(mut vm, ast_id, b.path[0].clone(), env, b.span)?
+        let val_thunk = alloc_thunk(mut vm, ast_id, b.value, env)
         if b.path.len() == 1u64 {
             let _ = entries.insert(key, val_thunk)
         } else {
@@ -347,7 +400,7 @@ priv fn eval_bindings_map(
             let cur_thunk = val_thunk
             let j = b.path.len() - 1u64
             while j >= 1u64 {
-                let seg = eval_attr_name(mut vm, b.path[j].clone(), env, b.span)?
+                let seg = eval_attr_name(mut vm, ast_id, b.path[j].clone(), env, b.span)?
                 let inner = std.BTreeMap.new<str, ThunkId>()
                 if j == 1u64 {
                     if entries.get_cloned(key) is .Some(existing_tid) {
@@ -371,7 +424,7 @@ priv fn apply_primop(
     name: str,
     args: [ThunkId],
     span: nix_expr.lexer.Span,
-) -> LazyVal fails { LazyEvalError } {
+) -> LazyVal needs { std.sys.Fs } fails { LazyEvalError } {
     if name == "throw" {
         let v = force_whnf(mut vm, args[0])?
         let (msg, _) = coerce_str_with_ctx(v, span)?
@@ -1397,6 +1450,86 @@ priv fn apply_primop(
         }
         return .Attrs { entries: res }
     }
+    if name == "pathExists" {
+        if !vm.fs_enabled {
+            fail .Thrown { message: "filesystem access disabled in pure eval_str_lazy" }
+        }
+        let pv = force_whnf(mut vm, args[0])?
+        let (p, _) = coerce_str_with_ctx(pv, span)?
+        let ok = std.sys.Fs.exists(p) catch {
+            err => { fail .Thrown { message: "pathExists '${p}': ${err}" } }
+        }
+        return .Bool { value: ok }
+    }
+    if name == "readFile" {
+        if !vm.fs_enabled {
+            fail .Thrown { message: "filesystem access disabled in pure eval_str_lazy" }
+        }
+        let pv = force_whnf(mut vm, args[0])?
+        let (p, _) = coerce_str_with_ctx(pv, span)?
+        let content = std.sys.Fs.read_text(p) catch {
+            std.sys.IoError { .. } => { fail .Thrown { message: "cannot read file '${p}'" } }
+            std.Malformed { .. } => { fail .Thrown { message: "invalid UTF-8 in '${p}'" } }
+        }
+        return .Str { value: content, context: nix_expr.string_context.empty() }
+    }
+    if name == "readDir" {
+        if !vm.fs_enabled {
+            fail .Thrown { message: "filesystem access disabled in pure eval_str_lazy" }
+        }
+        let pv = force_whnf(mut vm, args[0])?
+        let (p, _) = coerce_str_with_ctx(pv, span)?
+        let entries = std.sys.Fs.list(p) catch {
+            err => { fail .Thrown { message: "cannot read directory '${p}': ${err}" } }
+        }
+        let out = std.BTreeMap.new<str, ThunkId>()
+        for i in 0..entries.len() {
+            let ent = entries[i]
+            let kind_s = match ent.kind {
+                .File => "regular"
+                .Dir => "directory"
+                .Symlink => "symlink"
+                .Other => "unknown"
+            }
+            let _ = out.insert(ent.name.clone(), alloc_val(mut vm, .Str { value: kind_s, context: nix_expr.string_context.empty() }))
+        }
+        return .Attrs { entries: out }
+    }
+    if name == "import" {
+        if !vm.fs_enabled {
+            fail .Thrown { message: "filesystem access disabled in pure eval_str_lazy" }
+        }
+        let pv = force_whnf(mut vm, args[0])?
+        let (raw_p, _) = coerce_str_with_ctx(pv, span)?
+        let target_p = raw_p.clone()
+        let st = std.sys.Fs.stat(target_p) catch {
+            err => { fail .Thrown { message: "cannot import '${target_p}': ${err}" } }
+        }
+        if st.kind == .Dir {
+            target_p = if target_p.ends_with("/") {
+                "${target_p}default.nix"
+            } else {
+                "${target_p}/default.nix"
+            }
+        }
+        if vm.import_cache.get_cloned(target_p) is .Some(cached) {
+            return cached
+        }
+        let src = std.sys.Fs.read_text(target_p) catch {
+            std.sys.IoError { .. } => { fail .Thrown { message: "cannot read imported file '${target_p}'" } }
+            std.Malformed { .. } => { fail .Thrown { message: "invalid UTF-8 in imported file '${target_p}'" } }
+        }
+        let child_ast = nix_expr.parser.parse_str(src) catch {
+            err => { fail .Parse { err: err } }
+        }
+        let child_root = child_ast.root
+        let child_id = vm.asts.len().to_u32()
+        vm.asts.push(child_ast)
+        vm.ast_dirs.push(path_parent_dir(target_p))
+        let val = eval_expr(mut vm, child_id, child_root, vm.root_env)?
+        let _ = vm.import_cache.insert(target_p, val.clone())
+        return val
+    }
     fail .UndefinedVar { name: name.clone(), line: span.line, col: span.col }
 }
 
@@ -1405,10 +1538,10 @@ priv fn apply_val(
     func: LazyVal,
     arg_thunk: ThunkId,
     span: nix_expr.lexer.Span,
-) -> LazyVal fails { LazyEvalError } {
+) -> LazyVal needs { std.sys.Fs } fails { LazyEvalError } {
     enter_vm(mut vm)?
     let out = match func {
-        .Closure { param, body, env } => {
+        .Closure { param, ast_id, body, env } => {
             let bindings = std.BTreeMap.new<str, ThunkId>()
             match param {
                 .Ident { name } => {
@@ -1443,7 +1576,7 @@ priv fn apply_val(
                         let tid = match entries.get_cloned(fname) {
                             .Some(existing) => existing
                             .None => match def_opt {
-                                .Some(def_expr) => alloc_thunk(mut vm, def_expr, call_env)
+                                .Some(def_expr) => alloc_thunk(mut vm, ast_id, def_expr, call_env)
                                 .None => {
                                     leave_vm(mut vm)
                                     fail .MissingArg { name: fname.clone() }
@@ -1452,13 +1585,13 @@ priv fn apply_val(
                         }
                         let _ = vm.envs[call_env.id.to_u64()].bindings.insert(fname.clone(), tid)
                     }
-                    let res = eval_expr(mut vm, body, call_env)?
+                    let res = eval_expr(mut vm, ast_id, body, call_env)?
                     leave_vm(mut vm)
                     return res
                 }
             }
             let call_env = alloc_env(mut vm, .Some(env), move bindings, .None)
-            eval_expr(mut vm, body, call_env)?
+            eval_expr(mut vm, ast_id, body, call_env)?
         }
         .PrimOp { name, arity, args } => {
             let next_args = args.clone()
@@ -1479,18 +1612,18 @@ priv fn apply_val(
 }
 
 /// Forces `tid` to weak head normal form (WHNF) with memoization and blackhole checks.
-pub fn force_whnf(mut vm: Vm, tid: ThunkId) -> LazyVal fails { LazyEvalError } {
+pub fn force_whnf(mut vm: Vm, tid: ThunkId) -> LazyVal needs { std.sys.Fs } fails { LazyEvalError } {
     let idx = tid.id.to_u64()
     match vm.thunks[idx].clone() {
         .Evaluated { val } => val
         .BlackHole { span } => {
             fail .InfiniteRecursion { line: span.line, col: span.col }
         }
-        .Unevaluated { expr, env } => {
-            let span = vm.ast.span_of(expr)
+        .Unevaluated { ast_id, expr, env } => {
+            let span = vm_ast_span(vm, ast_id, expr)
             vm.thunks[idx] = .BlackHole { span: span }
             vm.force_count += 1u64
-            let val = eval_expr(mut vm, expr, env)?
+            let val = eval_expr(mut vm, ast_id, expr, env)?
             vm.thunks[idx] = .Evaluated { val: val.clone() }
             val
         }
@@ -1499,17 +1632,25 @@ pub fn force_whnf(mut vm: Vm, tid: ThunkId) -> LazyVal fails { LazyEvalError } {
 
 priv fn eval_expr(
     mut vm: Vm,
+    ast_id: u32,
     expr_id: nix_expr.ast.ExprId,
     env: EnvId,
-) -> LazyVal fails { LazyEvalError } {
+) -> LazyVal needs { std.sys.Fs } fails { LazyEvalError } {
     enter_vm(mut vm)?
-    let span = vm.ast.span_of(expr_id)
-    let out = match vm.ast.get(expr_id) {
+    let span = vm_ast_span(vm, ast_id, expr_id)
+    let out = match vm_ast_get(vm, ast_id, expr_id) {
         .Null => .Null
         .Bool { value } => .Bool { value: value }
         .Int { value } => .Int { value: value }
         .Float { raw } => .Float { raw: raw }
-        .Path { value } => .Path { value: value }
+        .Path { value } => {
+            let resolved = if vm.fs_enabled {
+                resolve_nix_path(vm.ast_dirs[ast_id.to_u64()], value)
+            } else {
+                value
+            }
+            .Path { value: resolved }
+        }
         .SPath { value } => .Str { value: value, context: nix_expr.string_context.empty() }
         .Str { parts, indented } => {
             let buf = std.bytes.Bytes.new()
@@ -1518,7 +1659,7 @@ priv fn eval_expr(
                 match parts[i] {
                     .Lit { value } => buf.push_str(value)
                     .Interp { expr } => {
-                        let v = eval_expr(mut vm, expr, env)?
+                        let v = eval_expr(mut vm, ast_id, expr, env)?
                         let (s, sctx) = coerce_str_with_ctx(v, span)?
                         buf.push_str(s)
                         ctx.merge(sctx)
@@ -1536,18 +1677,18 @@ priv fn eval_expr(
         .List { items } => {
             let thunks = Vec.with_capacity<ThunkId>(items.len())
             for i in 0..items.len() {
-                thunks.push(alloc_thunk(mut vm, items[i], env))
+                thunks.push(alloc_thunk(mut vm, ast_id, items[i], env))
             }
             .List { items: thunks }
         }
         .Attrs { recursive, bindings } => {
             if !recursive {
-                let map = eval_bindings_map(mut vm, bindings.view_of(), env)?
+                let map = eval_bindings_map(mut vm, ast_id, bindings.view_of(), env)?
                 .Attrs { entries: map }
             } else {
                 let placeholder = std.BTreeMap.new<str, ThunkId>()
                 let rec_env = alloc_env(mut vm, .Some(env), move placeholder, .None)
-                let map = eval_bindings_map(mut vm, bindings.view_of(), rec_env)?
+                let map = eval_bindings_map(mut vm, ast_id, bindings.view_of(), rec_env)?
                 let pairs = map.entries_cloned()
                 for i in 0..pairs.len() {
                     let _ = vm.envs[rec_env.id.to_u64()].bindings.insert(pairs[i].0.clone(), pairs[i].1)
@@ -1558,23 +1699,23 @@ priv fn eval_expr(
         .Let { bindings, body } => {
             let placeholder = std.BTreeMap.new<str, ThunkId>()
             let let_env = alloc_env(mut vm, .Some(env), move placeholder, .None)
-            let map = eval_bindings_map(mut vm, bindings.view_of(), let_env)?
+            let map = eval_bindings_map(mut vm, ast_id, bindings.view_of(), let_env)?
             let pairs = map.entries_cloned()
             for i in 0..pairs.len() {
                 let _ = vm.envs[let_env.id.to_u64()].bindings.insert(pairs[i].0.clone(), pairs[i].1)
             }
-            eval_expr(mut vm, body, let_env)?
+            eval_expr(mut vm, ast_id, body, let_env)?
         }
         .With { env_expr, body } => {
-            let w_thunk = alloc_thunk(mut vm, env_expr, env)
+            let w_thunk = alloc_thunk(mut vm, ast_id, env_expr, env)
             let empty_map = std.BTreeMap.new<str, ThunkId>()
             let w_env = alloc_env(mut vm, .Some(env), move empty_map, .Some(w_thunk))
-            eval_expr(mut vm, body, w_env)?
+            eval_expr(mut vm, ast_id, body, w_env)?
         }
         .Assert { cond, body } => {
-            let cv = eval_expr(mut vm, cond, env)?
+            let cv = eval_expr(mut vm, ast_id, cond, env)?
             match cv {
-                .Bool { value: true } => eval_expr(mut vm, body, env)?
+                .Bool { value: true } => eval_expr(mut vm, ast_id, body, env)?
                 .Bool { value: false } => {
                     leave_vm(mut vm)
                     fail .AssertionFailed { line: span.line, col: span.col }
@@ -1586,26 +1727,26 @@ priv fn eval_expr(
             }
         }
         .If { cond, then_branch, else_branch } => {
-            let cv = eval_expr(mut vm, cond, env)?
+            let cv = eval_expr(mut vm, ast_id, cond, env)?
             match cv {
-                .Bool { value: true } => eval_expr(mut vm, then_branch, env)?
-                .Bool { value: false } => eval_expr(mut vm, else_branch, env)?
+                .Bool { value: true } => eval_expr(mut vm, ast_id, then_branch, env)?
+                .Bool { value: false } => eval_expr(mut vm, ast_id, else_branch, env)?
                 other => {
                     leave_vm(mut vm)
                     fail .TypeError { expected: "bool", got: other.type_name(), line: span.line, col: span.col }
                 }
             }
         }
-        .Lambda { param, body } => .Closure { param: param, body: body, env: env }
+        .Lambda { param, body } => .Closure { param: param, ast_id: ast_id, body: body, env: env }
         .App { func, arg } => {
-            let fv = eval_expr(mut vm, func, env)?
-            let arg_thunk = alloc_thunk(mut vm, arg, env)
+            let fv = eval_expr(mut vm, ast_id, func, env)?
+            let arg_thunk = alloc_thunk(mut vm, ast_id, arg, env)
             apply_val(mut vm, fv, arg_thunk, span)?
         }
         .Select { target, path, default } => {
-            let cur = eval_expr(mut vm, target, env)?
+            let cur = eval_expr(mut vm, ast_id, target, env)?
             let found = for i in 0..path.len() {
-                let seg = eval_attr_name(mut vm, path[i].clone(), env, span)?
+                let seg = eval_attr_name(mut vm, ast_id, path[i].clone(), env, span)?
                 match cur {
                     .Attrs { entries } => {
                         if entries.get_cloned(seg) is .Some(tid) {
@@ -1629,9 +1770,9 @@ priv fn eval_expr(
                 cur
             } else {
                 match default {
-                    .Some(def_expr) => eval_expr(mut vm, def_expr, env)?
+                    .Some(def_expr) => eval_expr(mut vm, ast_id, def_expr, env)?
                     .None => {
-                        let miss = eval_attr_name(mut vm, path[0].clone(), env, span)?
+                        let miss = eval_attr_name(mut vm, ast_id, path[0].clone(), env, span)?
                         leave_vm(mut vm)
                         fail .AttrMissing { name: miss, line: span.line, col: span.col }
                     }
@@ -1639,9 +1780,9 @@ priv fn eval_expr(
             }
         }
         .HasAttr { target, path } => {
-            let cur = eval_expr(mut vm, target, env)?
+            let cur = eval_expr(mut vm, ast_id, target, env)?
             let ok = for i in 0..path.len() {
-                let seg = eval_attr_name(mut vm, path[i].clone(), env, span)?
+                let seg = eval_attr_name(mut vm, ast_id, path[i].clone(), env, span)?
                 match cur {
                     .Attrs { entries } => {
                         if entries.get_cloned(seg) is .Some(tid) {
@@ -1662,7 +1803,7 @@ priv fn eval_expr(
             .Bool { value: ok }
         }
         .Unary { op, operand } => {
-            let v = eval_expr(mut vm, operand, env)?
+            let v = eval_expr(mut vm, ast_id, operand, env)?
             match op {
                 .Neg => match v {
                     .Int { value } => .Int { value: checked_i64(nix_util.checked_arithmetic.sub_i64(0i64, value), span)? }
@@ -1682,11 +1823,11 @@ priv fn eval_expr(
         }
         .Binary { op, left, right } => {
             if op == .And {
-                let lv = eval_expr(mut vm, left, env)?
+                let lv = eval_expr(mut vm, ast_id, left, env)?
                 match lv {
                     .Bool { value: false } => .Bool { value: false }
                     .Bool { value: true } => {
-                        let rv = eval_expr(mut vm, right, env)?
+                        let rv = eval_expr(mut vm, ast_id, right, env)?
                         match rv {
                             .Bool { value } => .Bool { value: value }
                             other => {
@@ -1701,11 +1842,11 @@ priv fn eval_expr(
                     }
                 }
             } else if op == .Or {
-                let lv = eval_expr(mut vm, left, env)?
+                let lv = eval_expr(mut vm, ast_id, left, env)?
                 match lv {
                     .Bool { value: true } => .Bool { value: true }
                     .Bool { value: false } => {
-                        let rv = eval_expr(mut vm, right, env)?
+                        let rv = eval_expr(mut vm, ast_id, right, env)?
                         match rv {
                             .Bool { value } => .Bool { value: value }
                             other => {
@@ -1720,11 +1861,11 @@ priv fn eval_expr(
                     }
                 }
             } else if op == .Impl {
-                let lv = eval_expr(mut vm, left, env)?
+                let lv = eval_expr(mut vm, ast_id, left, env)?
                 match lv {
                     .Bool { value: false } => .Bool { value: true }
                     .Bool { value: true } => {
-                        let rv = eval_expr(mut vm, right, env)?
+                        let rv = eval_expr(mut vm, ast_id, right, env)?
                         match rv {
                             .Bool { value } => .Bool { value: value }
                             other => {
@@ -1739,8 +1880,8 @@ priv fn eval_expr(
                     }
                 }
             } else {
-                let lv = eval_expr(mut vm, left, env)?
-                let rv = eval_expr(mut vm, right, env)?
+                let lv = eval_expr(mut vm, ast_id, left, env)?
+                let rv = eval_expr(mut vm, ast_id, right, env)?
                 match op {
                     .Add => match (lv, rv) {
                         (.Int { value: a }, .Int { value: b }) => .Int { value: checked_i64(nix_util.checked_arithmetic.add_i64(a, b), span)? }
@@ -1845,7 +1986,7 @@ priv fn eval_expr(
     out
 }
 
-priv fn lazy_eq(mut vm: Vm, a: LazyVal, b: LazyVal) -> bool fails { LazyEvalError } {
+priv fn lazy_eq(mut vm: Vm, a: LazyVal, b: LazyVal) -> bool needs { std.sys.Fs } fails { LazyEvalError } {
     match (a, b) {
         (.Null, .Null) => true
         (.Bool { value: x }, .Bool { value: y }) => x == y
@@ -1891,7 +2032,7 @@ priv fn force_deep_thunk_ctx(
     mut vm: Vm,
     tid: ThunkId,
     mut ctx: nix_expr.string_context.StringContext,
-) -> nix_expr.value.Value fails { LazyEvalError } {
+) -> nix_expr.value.Value needs { std.sys.Fs } fails { LazyEvalError } {
     let v = force_whnf(mut vm, tid)?
     match v {
         .Null => .Null
@@ -1926,12 +2067,12 @@ priv fn force_deep_thunk_ctx(
     }
 }
 
-priv fn force_deep_thunk(mut vm: Vm, tid: ThunkId) -> nix_expr.value.Value fails { LazyEvalError } {
+priv fn force_deep_thunk(mut vm: Vm, tid: ThunkId) -> nix_expr.value.Value needs { std.sys.Fs } fails { LazyEvalError } {
     let v = force_whnf(mut vm, tid)?
     force_deep_val(mut vm, move v)?
 }
 
-priv fn force_deep_val(mut vm: Vm, move v: LazyVal) -> nix_expr.value.Value fails { LazyEvalError } {
+priv fn force_deep_val(mut vm: Vm, move v: LazyVal) -> nix_expr.value.Value needs { std.sys.Fs } fails { LazyEvalError } {
     match v {
         .Null => .Null
         .Bool { value } => .Bool { value: value }
@@ -1973,7 +2114,7 @@ priv fn lazy_to_string(
     mut vm: Vm,
     tid: ThunkId,
     span: nix_expr.lexer.Span,
-) -> (str, nix_expr.string_context.StringContext) fails { LazyEvalError } {
+) -> (str, nix_expr.string_context.StringContext) needs { std.sys.Fs } fails { LazyEvalError } {
     let v = force_whnf(mut vm, tid)?
     match v {
         .Null => ("", nix_expr.string_context.empty())
@@ -2040,11 +2181,25 @@ priv fn register_primop(mut vm: Vm, mut map: std.BTreeMap<str, ThunkId>, name: s
 
 /// Creates a fresh `Vm` initialized with `builtins` and top-level aliases.
 pub fn new_vm(move ast: nix_expr.ast.Ast) -> (Vm, EnvId) {
+    new_vm_with_dir(move ast, ".", false)
+}
+
+/// Creates a fresh `Vm` with optional filesystem primop support (`import`,
+/// `readFile`, `pathExists`, `readDir`) rooted at `base_dir`.
+pub fn new_vm_with_dir(move ast: nix_expr.ast.Ast, base_dir: str, fs_enabled: bool) -> (Vm, EnvId) {
+    let asts = Vec.new<nix_expr.ast.Ast>()
+    asts.push(move ast)
+    let ast_dirs = Vec.new<str>()
+    ast_dirs.push(base_dir.clone())
     let vm = Vm {
-        ast: move ast,
+        asts: asts,
+        ast_dirs: ast_dirs,
+        root_env: EnvId { id: 0u32 },
+        fs_enabled: fs_enabled,
         thunks: Vec.new<ThunkState>(),
         envs: Vec.new<EnvFrame>(),
         drv_masked_hashes: std.BTreeMap.new<str, str>(),
+        import_cache: std.BTreeMap.new<str, LazyVal>(),
         depth: 0u64,
         force_count: 0u64,
     }
@@ -2120,6 +2275,10 @@ pub fn new_vm(move ast: nix_expr.ast.Ast) -> (Vm, EnvId) {
     register_primop(mut vm, mut builtins, "toFile", 2u64)
     register_primop(mut vm, mut builtins, "derivation", 1u64)
     register_primop(mut vm, mut builtins, "derivationStrict", 1u64)
+    register_primop(mut vm, mut builtins, "pathExists", 1u64)
+    register_primop(mut vm, mut builtins, "readFile", 1u64)
+    register_primop(mut vm, mut builtins, "readDir", 1u64)
+    register_primop(mut vm, mut builtins, "import", 1u64)
     let _ = builtins.insert("storeDir", alloc_val(mut vm, .Str { value: "/nix/store", context: nix_expr.string_context.empty() }))
 
     let root_map = std.BTreeMap.new<str, ThunkId>()
@@ -2133,17 +2292,40 @@ pub fn new_vm(move ast: nix_expr.ast.Ast) -> (Vm, EnvId) {
     register_primop(mut vm, mut root_map, "dirOf", 1u64)
     register_primop(mut vm, mut root_map, "toString", 1u64)
     register_primop(mut vm, mut root_map, "derivation", 1u64)
+    register_primop(mut vm, mut root_map, "import", 1u64)
     let root_env = alloc_env(mut vm, .None, move root_map, .None)
+    vm.root_env = root_env
     (vm, root_env)
 }
 
-/// Parses and lazily evaluates `src`, returning the deeply forced `Value`.
-pub fn eval_str_lazy(src: str) -> nix_expr.value.Value fails { LazyEvalError } {
+/// Parses and lazily evaluates `src` with filesystem primops enabled, resolving
+/// relative paths against `base_dir`.
+pub fn eval_str_lazy_fs(src: str, base_dir: str) -> nix_expr.value.Value needs { std.sys.Fs } fails { LazyEvalError } {
+    let ast = nix_expr.parser.parse_str(src) catch {
+        err => { fail .Parse { err: err } }
+    }
+    let root = ast.root
+    let (vm, root_env) = new_vm_with_dir(move ast, base_dir, true)
+    let root_thunk = alloc_thunk(mut vm, 0u32, root, root_env)
+    force_deep_thunk(mut vm, root_thunk)?
+}
+
+/// Reads, parses, and lazily evaluates a Nix file with relative `import` support.
+pub fn eval_file_lazy(path: str) -> nix_expr.value.Value needs { std.sys.Fs } fails { LazyEvalError } {
+    let src = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => { fail .Thrown { message: "cannot read '${path}'" } }
+        std.Malformed { .. } => { fail .Thrown { message: "invalid UTF-8 in '${path}'" } }
+    }
+    eval_str_lazy_fs(src, path_parent_dir(path))?
+}
+
+/// Parses and lazily evaluates `src` with filesystem primops disabled.
+pub fn eval_str_lazy(src: str) -> nix_expr.value.Value needs { std.sys.Fs } fails { LazyEvalError } {
     let ast = nix_expr.parser.parse_str(src) catch {
         err => { fail .Parse { err: err } }
     }
     let root = ast.root
     let (vm, root_env) = new_vm(move ast)
-    let root_thunk = alloc_thunk(mut vm, root, root_env)
+    let root_thunk = alloc_thunk(mut vm, 0u32, root, root_env)
     force_deep_thunk(mut vm, root_thunk)?
 }

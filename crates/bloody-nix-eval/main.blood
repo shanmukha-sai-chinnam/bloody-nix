@@ -57,32 +57,24 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys
         return 1u8
     }
 
-    let source = match expr_opt {
-        .Some(e) => e
+    let val = match expr_opt {
+        .Some(e) => nix_expr.thunk_eval.eval_str_lazy_fs(e, ".") catch {
+            err => {
+                std.sys.Stdio.eprintln("error: ${err.message()}")
+                return 1u8
+            }
+        }
         .None => match file_opt {
-            .Some(path) => {
-                std.sys.Fs.read_text(path) catch {
-                    std.sys.IoError { .. } => {
-                        std.sys.Stdio.eprintln("error: cannot read '${path}'")
-                        return 1u8
-                    }
-                    std.Malformed { .. } => {
-                        std.sys.Stdio.eprintln("error: invalid UTF-8 in '${path}'")
-                        return 1u8
-                    }
+            .Some(path) => nix_expr.thunk_eval.eval_file_lazy(path) catch {
+                err => {
+                    std.sys.Stdio.eprintln("error: ${err.message()}")
+                    return 1u8
                 }
             }
             .None => {
                 std.sys.Stdio.eprintln(usage())
                 return 1u8
             }
-        }
-    }
-
-    let val = nix_expr.thunk_eval.eval_str_lazy(source) catch {
-        err => {
-            std.sys.Stdio.eprintln("error: ${err.message()}")
-            return 1u8
         }
     }
 
