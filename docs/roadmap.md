@@ -298,6 +298,7 @@ Goal: a NixOS-feature-complete OS whose control plane runs **100% in Blood** ins
 - [x] `tests/os/run.sh` (double-build `wsl-x86_64` SHA-256 determinism, symlink/mode audit, extracted `bloody-nix-eval` vs `nix 2.35.6`, rapid `switch`/`rollback`/`boot`/`gc` chaos cycle, negative/escape checks, isolated `unshare -rU chroot` self-containment test).
 - [x] Windows-host `wsl --import BloodyOS` live boot verified (`busybox ash` as default user `bloody`, HTTPS `curl`, `ip`, self-built gen 1, mutation `rebuild -> rollback`).
 - [x] External Linux `6.18.68` `bzImage` QEMU boot smoke test verified (`-cpu max`, `rdinit=/sbin/bloody-stage1`, `control-plane: with exit code 0 -> ServiceState.Stopped`, `BloodyOS init ready (PID 1)`, live `# ` serial shell in `2.97s`).
+- [x] Blood `0.0.23` CLI & build/RSS benchmarks updated vs `nix 2.35.6` in [docs/benchmarks.md](benchmarks.md) (`eval` `0.69` vs `17.90 ms`, `hash path` `0.63` vs `17.04 ms`, `store ping` `3.76` vs `22.37 ms`).
 - [ ] Double-bootstrap self-hosting (build `bloody-nix-*` inside BloodyOS and verify identical hashes).
 
 ### Deferred

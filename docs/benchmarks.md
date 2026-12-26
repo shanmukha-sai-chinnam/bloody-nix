@@ -1,5 +1,35 @@
 # Benchmarks
 
+## Blood `0.0.23` CLI & Binary Snapshot vs `nix 2.35.6`
+
+Measured on NixOS-WSL · `blood 0.0.23 (#304e45c1)` · `nix 2.35.6` · `clang 21.1.8` (single warm-up run followed by `n = 20–50` sequential invocations; measures process startup + execution, not long-running throughput).
+
+| Workload | `nix 2.35.6` | `bloody-nix` (`--release`) | Ratio |
+|---|---:|---:|---:|
+| `eval --json --expr ...` (`50×`) | 17.90 ms/call | **0.69 ms/call** | **25.9× faster** |
+| `hash path --type sha256 --sri os/modules` (`50×`) | 17.04 ms/call | **0.63 ms/call** | **27.0× faster** |
+| `hash path --type blake3 --sri os/modules` (`50×`) | *(flag disabled by default)* | **0.59 ms/call** | — |
+| `store ping` (`20×`, live daemon RPC) | 22.37 ms/call | **3.76 ms/call** | **5.9× faster** |
+
+### Release Build Times, Peak RSS & Binary Sizes (`scripts/bench.sh`)
+
+| Binary | Size | Build (`--release`) | Peak RSS |
+|---|---:|---:|---:|
+| `bloody-nix-hash` | 376K | 2,779.7 ms | 676,508 KB |
+| `bloody-init` | 428K | — | — |
+| `bloody-nix-store` | 604K | — | — |
+| `bloody-nix-eval` | 1,021K | 3,764.4 ms | 775,028 KB |
+| `bloody-switch` | 1.2M | — | — |
+
+### BloodyOS Boot & Artifact Sizes
+
+- **WSL2 rootfs (`bloodyos-wsl-x86_64.tar.gz`):** `16M` compressed (bit-for-bit reproducible; includes 5 Blood control-plane binaries, `curl`, `ip`, CA bundle, `grep`/`sed`/`awk`/`find`/`xargs`/`tar`/`gzip`, GNU `coreutils`, `mount`, static `busybox` `ash`, and glibc runtime libs).
+- **QEMU Linux `6.18.68` (`-cpu max`):** `2.97s` from kernel boot to `BloodyOS init ready (PID 1)` and interactive `# ` serial shell.
+
+---
+
+## Historical Micro-Benchmarks (`blood 0.0.19`)
+
 Measured on **Intel Core Ultra 7 258V** · `clang 21.1.8` · `blood 0.0.19` · `OpenSSL 3.5.9` · 3 interleaved processes × 5 runs (`n = 15` samples/metric). Identical digests and checksums verified across all binaries.
 
 ## Phase 4 — SHA-256 & NAR vs `clang++ -O3` + OpenSSL 3.5.9
@@ -53,4 +83,4 @@ Both `encode` and `decode` perform **1 heap alloc (64 B) and 0 buffer copies** p
 
 ## Not Yet Benchmarked
 
-End-to-end filesystem I/O, BLAKE3 (`std.hash.Blake3`) vs C `libblake3`, Ed25519 vs OpenSSL, `bloody-nix-hash` CLI startup/throughput, store DB/daemon, Nix evaluation/GC, and `std.compress.zstd`.
+Large-tree filesystem I/O, BLAKE3 (`std.hash.Blake3`) vs C `libblake3`, Ed25519 vs OpenSSL, large `nixpkgs`-scale evaluation/GC, and `std.compress.zstd`.
