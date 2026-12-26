@@ -1,0 +1,341 @@
+namespace nix_store.nar_info_disk_cache
+
+// Zero-FFI port of `src/libstore/nar-info-disk-cache.cc` (`437` lines).
+//
+// Models Nix's `binary-cache-v8.sqlite` schema (`BinaryCaches`, `NARs`,
+// `BuildTrace`, `LastPurge`) with exact `i64` timestamp TTL semantics:
+// - `ttl_meta` governs `BinaryCaches` freshness.
+// - `ttl_positive` / `ttl_negative` govern `NARs` and `BuildTrace` lookups.
+// - `purge_expired(now)` enforces minimum retention floors (`3600`s negative,
+//   `30 * 86400`s positive) so `--refresh` cannot nuke the entire cache.
+//
+// Deferred: on-disk SQLite persistence (awaits `nix_store_os.sqlite`).
+
+/// Default purge interval matching `NarInfoDiskCacheImpl::purgeInterval` (24h).
+pub const DEFAULT_PURGE_INTERVAL: i64 = 86400i64
+
+/// Minimum negative TTL floor applied during cache purge (1h).
+pub const MIN_PURGE_NEGATIVE_TTL: i64 = 3600i64
+
+/// Minimum positive TTL floor applied during cache purge (30d).
+pub const MIN_PURGE_POSITIVE_TTL: i64 = 2592000i64
+
+/// Lookup outcome matching `NarInfoDiskCache::Outcome`.
+@derive(Copy, Eq, Show)
+pub enum Outcome {
+    Valid
+    Invalid
+    Unknown
+}
+
+/// Errors raised by `NarInfoDiskCache` operations.
+@derive(Eq, Show)
+pub enum DiskCacheError {
+    UnknownCache { uri: str }
+    HashPartMismatch { expected: str, got: str }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn DiskCacheError.message(err: DiskCacheError) -> str {
+    match err {
+        .UnknownCache { uri } => "binary cache '${uri}' is not registered in disk cache"
+        .HashPartMismatch { expected, got } => "narinfo hash part mismatch: expected '${expected}', got '${got}'"
+    }
+}
+
+/// TTL and purge settings matching Nix's `Settings` subset used by the disk cache.
+@derive(Copy, Eq, Show)
+pub struct CacheSettings {
+    pub ttl_positive: i64
+    pub ttl_negative: i64
+    pub ttl_meta: i64
+    pub purge_interval: i64
+}
+
+/// Default TTL settings (7d meta, 30d positive, 1h negative, 24h purge).
+pub fn default_settings() -> CacheSettings {
+    CacheSettings {
+        ttl_positive: 2592000i64,
+        ttl_negative: 3600i64,
+        ttl_meta: 604800i64,
+        purge_interval: DEFAULT_PURGE_INTERVAL,
+    }
+}
+
+/// Metadata row stored in `BinaryCaches`.
+@derive(Eq, Show)
+pub struct CacheEntry {
+    pub id: u64
+    pub uri: str
+    pub store_dir: str
+    pub want_mass_query: bool
+    pub priority: i64
+    pub timestamp: i64
+}
+
+/// Cached NAR row stored in `NARs`.
+@derive(Eq, Show)
+pub struct NarRow {
+    pub present: bool
+    pub info: Option<nix_store.nar_info.NarInfo>
+    pub timestamp: i64
+}
+
+/// Cached build-trace row stored in `BuildTrace`.
+@derive(Eq, Show)
+pub struct RealisationRow {
+    pub present: bool
+    pub realisation: Option<nix_store.realisation.Realisation>
+    pub timestamp: i64
+}
+
+/// In-memory zero-FFI model of `binary-cache-v8.sqlite`.
+pub struct NarInfoDiskCache {
+    pub settings: CacheSettings
+    pub next_cache_id: u64
+    pub last_purge: Option<i64>
+    pub caches: std.BTreeMap<str, CacheEntry>
+    pub nars: std.BTreeMap<str, NarRow>
+    pub build_trace: std.BTreeMap<str, RealisationRow>
+}
+
+/// Creates an empty `NarInfoDiskCache` with `settings`.
+pub fn new_cache(settings: CacheSettings) -> NarInfoDiskCache {
+    NarInfoDiskCache {
+        settings: settings,
+        next_cache_id: 1u64,
+        last_purge: .None,
+        caches: std.BTreeMap.new<str, CacheEntry>(),
+        nars: std.BTreeMap.new<str, NarRow>(),
+        build_trace: std.BTreeMap.new<str, RealisationRow>(),
+    }
+}
+
+priv fn nar_key(cache_id: u64, hash_part: str) -> str {
+    "${cache_id}:${hash_part}"
+}
+
+priv fn trace_key(
+    cache_id: u64,
+    cfg: nix_store.store_dir_config.StoreDirConfig,
+    id: nix_store.realisation.DrvOutput,
+) -> str {
+    "${cache_id}:${cfg.print_store_path(id.drv_path)}!${id.output_name}"
+}
+
+priv fn get_fresh_cache(
+    c: NarInfoDiskCache,
+    uri: str,
+    now: i64,
+) -> Option<CacheEntry> {
+    let .Some(entry) = c.caches.get_cloned(uri) else {
+        return .None
+    }
+    if entry.timestamp > now - c.settings.ttl_meta {
+        return .Some(entry)
+    }
+    .None
+}
+
+priv fn require_cache(c: NarInfoDiskCache, uri: str) -> CacheEntry fails { DiskCacheError } {
+    match c.caches.get_cloned(uri) {
+        .Some(e) => e
+        .None => { fail .UnknownCache { uri: uri.clone() } }
+    }
+}
+
+/// Registers or refreshes a binary cache row (ports `NarInfoDiskCacheImpl::createCache`).
+/// Preserves the existing `id` on URI conflict (matching `on conflict (url) do update ... returning id`).
+pub fn NarInfoDiskCache.create_cache(
+    mut c: NarInfoDiskCache,
+    uri: str,
+    store_dir: str,
+    want_mass_query: bool,
+    priority: i64,
+    now: i64,
+) -> u64 {
+    if get_fresh_cache(c, uri, now) is .Some(fresh) {
+        return fresh.id
+    }
+    let id = match c.caches.get_cloned(uri) {
+        .Some(existing) => existing.id
+        .None => {
+            let assigned = c.next_cache_id
+            c.next_cache_id += 1u64
+            assigned
+        }
+    }
+    let _ = c.caches.insert(uri.clone(), CacheEntry {
+        id: id,
+        uri: uri.clone(),
+        store_dir: store_dir.clone(),
+        want_mass_query: want_mass_query,
+        priority: priority,
+        timestamp: now,
+    })
+    id
+}
+
+/// Returns the cached `CacheEntry` if present and within `ttl_meta`
+/// (ports `NarInfoDiskCacheImpl::upToDateCacheExists`).
+pub fn NarInfoDiskCache.up_to_date_cache_exists(
+    c: NarInfoDiskCache,
+    uri: str,
+    now: i64,
+) -> Option<CacheEntry> {
+    get_fresh_cache(c, uri, now)
+}
+
+/// Inserts or replaces a positive or negative NAR entry
+/// (ports `NarInfoDiskCacheImpl::upsertNarInfo`).
+pub fn NarInfoDiskCache.upsert_nar_info(
+    mut c: NarInfoDiskCache,
+    uri: str,
+    hash_part: str,
+    info: Option<nix_store.nar_info.NarInfo>,
+    now: i64,
+) fails { DiskCacheError } {
+    let cache = require_cache(c, uri)?
+    if info is .Some(ni) {
+        let got_hash = ni.info.path.hash_part()
+        if got_hash != hash_part {
+            fail .HashPartMismatch { expected: hash_part.clone(), got: got_hash }
+        }
+        let _ = c.nars.insert(nar_key(cache.id, hash_part), NarRow {
+            present: true,
+            info: .Some(ni.clone()),
+            timestamp: now,
+        })
+    } else {
+        let _ = c.nars.insert(nar_key(cache.id, hash_part), NarRow {
+            present: false,
+            info: .None,
+            timestamp: now,
+        })
+    }
+}
+
+/// Looks up a NAR entry obeying `ttl_positive` / `ttl_negative`
+/// (ports `NarInfoDiskCacheImpl::lookupNarInfo`).
+pub fn NarInfoDiskCache.lookup_nar_info(
+    c: NarInfoDiskCache,
+    uri: str,
+    hash_part: str,
+    now: i64,
+) -> (Outcome, Option<nix_store.nar_info.NarInfo>) fails { DiskCacheError } {
+    let cache = require_cache(c, uri)?
+    let .Some(row) = c.nars.get_cloned(nar_key(cache.id, hash_part)) else {
+        return (.Unknown, .None)
+    }
+    if !row.present {
+        if row.timestamp > now - c.settings.ttl_negative {
+            return (.Invalid, .None)
+        }
+        return (.Unknown, .None)
+    }
+    if row.timestamp > now - c.settings.ttl_positive {
+        return (.Valid, row.info)
+    }
+    (.Unknown, .None)
+}
+
+/// Inserts a positive build-trace realisation (ports `upsertRealisation`).
+pub fn NarInfoDiskCache.upsert_realisation(
+    mut c: NarInfoDiskCache,
+    uri: str,
+    realisation: nix_store.realisation.Realisation,
+    now: i64,
+) fails { DiskCacheError } {
+    let cache = require_cache(c, uri)?
+    let cfg = nix_store.store_dir_config.with_store_dir(cache.store_dir)
+    let _ = c.build_trace.insert(trace_key(cache.id, cfg, realisation.id), RealisationRow {
+        present: true,
+        realisation: .Some(realisation.clone()),
+        timestamp: now,
+    })
+}
+
+/// Inserts a negative (absent) build-trace entry (ports `upsertAbsentRealisation`).
+pub fn NarInfoDiskCache.upsert_absent_realisation(
+    mut c: NarInfoDiskCache,
+    uri: str,
+    id: nix_store.realisation.DrvOutput,
+    now: i64,
+) fails { DiskCacheError } {
+    let cache = require_cache(c, uri)?
+    let cfg = nix_store.store_dir_config.with_store_dir(cache.store_dir)
+    let _ = c.build_trace.insert(trace_key(cache.id, cfg, id), RealisationRow {
+        present: false,
+        realisation: .None,
+        timestamp: now,
+    })
+}
+
+/// Looks up a build-trace entry obeying `ttl_positive` / `ttl_negative`
+/// (ports `NarInfoDiskCacheImpl::lookupRealisation`).
+pub fn NarInfoDiskCache.lookup_realisation(
+    c: NarInfoDiskCache,
+    uri: str,
+    id: nix_store.realisation.DrvOutput,
+    now: i64,
+) -> (Outcome, Option<nix_store.realisation.Realisation>) fails { DiskCacheError } {
+    let cache = require_cache(c, uri)?
+    let cfg = nix_store.store_dir_config.with_store_dir(cache.store_dir)
+    let .Some(row) = c.build_trace.get_cloned(trace_key(cache.id, cfg, id)) else {
+        return (.Unknown, .None)
+    }
+    if !row.present {
+        if row.timestamp > now - c.settings.ttl_negative {
+            return (.Invalid, .None)
+        }
+        return (.Unknown, .None)
+    }
+    if row.timestamp > now - c.settings.ttl_positive {
+        return (.Valid, row.realisation)
+    }
+    (.Unknown, .None)
+}
+
+/// Purges expired `NARs` entries when `purge_interval` has elapsed, enforcing
+/// minimum TTL floors (`3600`s negative, `30d` positive) matching upstream.
+/// Returns the number of deleted NAR rows.
+pub fn NarInfoDiskCache.purge_expired(mut c: NarInfoDiskCache, now: i64) -> u64 {
+    let should_purge = match c.last_purge {
+        .None => true
+        .Some(prev) => prev < now - c.settings.purge_interval
+    }
+    if !should_purge {
+        return 0u64
+    }
+    let neg_ttl = if c.settings.ttl_negative > MIN_PURGE_NEGATIVE_TTL {
+        c.settings.ttl_negative
+    } else {
+        MIN_PURGE_NEGATIVE_TTL
+    }
+    let pos_ttl = if c.settings.ttl_positive > MIN_PURGE_POSITIVE_TTL {
+        c.settings.ttl_positive
+    } else {
+        MIN_PURGE_POSITIVE_TTL
+    }
+    let neg_cutoff = now - neg_ttl
+    let pos_cutoff = now - pos_ttl
+    let kept = std.BTreeMap.new<str, NarRow>()
+    let deleted: u64 = 0u64
+    let ents = c.nars.entries_cloned()
+    for i in 0..ents.len() {
+        let row = ents[i].1
+        let expired = if !row.present {
+            row.timestamp < neg_cutoff
+        } else {
+            row.timestamp < pos_cutoff
+        }
+        if expired {
+            deleted += 1u64
+        } else {
+            let _ = kept.insert(ents[i].0.clone(), row.clone())
+        }
+    }
+    c.nars = kept
+    c.last_purge = .Some(now)
+    deleted
+}

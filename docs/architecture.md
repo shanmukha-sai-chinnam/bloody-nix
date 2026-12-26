@@ -91,6 +91,7 @@ bloody-nix/
     │   ├── named_key.blood
     │   ├── names.blood
     │   ├── nar_info.blood
+    │   ├── nar_info_disk_cache.blood
     │   ├── output_specs.blood
     │   ├── outputs_query.blood
     │   ├── path_info.blood

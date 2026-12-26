@@ -1,0 +1,118 @@
+namespace nix_store.nar_info_disk_cache
+
+// Tests for `nix_store.nar_info_disk_cache`.
+
+priv fn make_nar_info(
+    sp: nix_store.store_path.StorePath,
+) -> nix_store.nar_info.NarInfo {
+    nix_store.nar_info.NarInfo {
+        info: nix_store.path_info.ValidPathInfo {
+            path: sp.clone(),
+            deriver: .None,
+            nar_hash: nix_util.hash.hash_str(.SHA256, sp.to_str()),
+            references: [],
+            registration_time: 0u64,
+            nar_size: 123u64,
+            ultimate: false,
+            sigs: [],
+            ca: .None,
+        },
+        url: "nar/test.nar.xz",
+        compression: .Xz,
+        file_hash: .None,
+        file_size: 45u64,
+    }
+}
+
+test "nar_info_disk_cache handles cache creation, positive/negative NAR TTLs, and mismatch" {
+    let settings = CacheSettings {
+        ttl_positive: 1000i64,
+        ttl_negative: 100i64,
+        ttl_meta: 500i64,
+        purge_interval: DEFAULT_PURGE_INTERVAL,
+    }
+    let cache = new_cache(settings)
+    let uri = "https://cache.nixos.org"
+    let t0 = 10000i64
+
+    let id1 = cache.create_cache(uri, "/nix/store", true, 40i64, t0)
+    assert id1 == 1u64
+    // Within ttl_meta: id preserved.
+    assert cache.create_cache(uri, "/nix/store", false, 99i64, t0 + 100i64) == 1u64
+    assert cache.up_to_date_cache_exists(uri, t0 + 499i64).is_some()
+    assert cache.up_to_date_cache_exists(uri, t0 + 500i64).is_none()
+    // Expired cache refreshes timestamp while keeping same id.
+    assert cache.create_cache(uri, "/nix/store", true, 30i64, t0 + 600i64) == 1u64
+
+    let sp = nix_store.store_path.parse("00000000000000000000000000000000-pkg")?
+    let hp = sp.hash_part()
+    let ni = make_nar_info(sp)
+
+    // Unknown before insert.
+    assert cache.lookup_nar_info(uri, hp, t0)?.0 == .Unknown
+
+    // Mismatched hash part rejected.
+    let bad = try {
+        cache.upsert_nar_info(uri, "11111111111111111111111111111111", .Some(ni.clone()), t0)?
+        false
+    } catch {
+        DiskCacheError.HashPartMismatch { .. } => true
+        DiskCacheError.UnknownCache { .. } => false
+    }
+    assert bad
+
+    // Positive entry expires after ttl_positive.
+    cache.upsert_nar_info(uri, hp, .Some(ni), t0)?
+    let (out_ok, got_ok) = cache.lookup_nar_info(uri, hp, t0 + 999i64)?
+    assert out_ok == .Valid && got_ok.is_some()
+    assert cache.lookup_nar_info(uri, hp, t0 + 1000i64)?.0 == .Unknown
+
+    // Negative entry expires after ttl_negative.
+    let miss_hp = "22222222222222222222222222222222"
+    cache.upsert_nar_info(uri, miss_hp, .None, t0)?
+    assert cache.lookup_nar_info(uri, miss_hp, t0 + 99i64)?.0 == .Invalid
+    assert cache.lookup_nar_info(uri, miss_hp, t0 + 100i64)?.0 == .Unknown
+}
+
+test "nar_info_disk_cache handles BuildTrace realisations and purge retention floors" {
+    // Even with ttl_positive=0/ttl_negative=0 (--refresh), purge keeps entries within floor.
+    let settings = CacheSettings {
+        ttl_positive: 0i64,
+        ttl_negative: 0i64,
+        ttl_meta: 604800i64,
+        purge_interval: 86400i64,
+    }
+    let cache = new_cache(settings)
+    let uri = "https://cache.example"
+    let t0 = 10000000i64
+    let _ = cache.create_cache(uri, "/nix/store", true, 40i64, t0)
+
+    let drv = nix_store.store_path.parse("33333333333333333333333333333333-drv.drv")?
+    let out = nix_store.store_path.parse("44444444444444444444444444444444-out")?
+    let id = nix_store.realisation.DrvOutput { drv_path: drv.clone(), output_name: "out" }
+    let real = nix_store.realisation.Realisation {
+        id: id.clone(),
+        out_path: out.clone(),
+        signatures: [],
+        dependent_realisations: [],
+    }
+
+    let c2 = new_cache(default_settings())
+    let _ = c2.create_cache(uri, "/nix/store", true, 40i64, t0)
+    c2.upsert_realisation(uri, real, t0)?
+    assert c2.lookup_realisation(uri, id, t0 + 10i64)?.0 == .Valid
+    let miss_id = nix_store.realisation.DrvOutput { drv_path: drv, output_name: "dev" }
+    c2.upsert_absent_realisation(uri, miss_id, t0)?
+    assert c2.lookup_realisation(uri, miss_id, t0 + 10i64)?.0 == .Invalid
+    assert c2.lookup_realisation(uri, miss_id, t0 + 4000i64)?.0 == .Unknown
+
+    let sp = nix_store.store_path.parse("55555555555555555555555555555555-keep")?
+    cache.upsert_nar_info(uri, sp.hash_part(), .Some(make_nar_info(sp)), t0)?
+    cache.upsert_nar_info(uri, "66666666666666666666666666666666", .None, t0 - 5000i64)?
+
+    // Purge deletes only the negative entry older than MIN_PURGE_NEGATIVE_TTL (3600s).
+    assert cache.purge_expired(t0) == 1u64
+    assert cache.nars.len() == 1u64
+    // Calling again within purge_interval is a no-op.
+    assert cache.purge_expired(t0 + 100i64) == 0u64
+}
