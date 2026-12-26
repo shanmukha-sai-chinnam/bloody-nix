@@ -254,14 +254,27 @@ if [[ "$TARGET" == "wsl-x86_64" ]]; then
   echo "    import on Windows host: wsl --import BloodyOS C:\\BloodyOS $ARCHIVE"
 else
   ARCHIVE="$OUT_DIR/bloodyos-qemu-x86_64.tar.gz"
+  cat > "$SBIN_DIR/bloody-stage1" <<'EOF'
+#!/bin/sh
+/bin/mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
+/bin/mount -t proc proc /proc 2>/dev/null || true
+/bin/mount -t sysfs sysfs /sys 2>/dev/null || true
+/bin/mount -t tmpfs tmpfs /run 2>/dev/null || true
+/bin/mount -t tmpfs tmpfs /tmp 2>/dev/null || true
+/sbin/bloody-init --boot || true
+echo "BloodyOS QEMU stage1 complete"
+exec /bin/sh -i
+EOF
+  chmod 0755 "$SBIN_DIR/bloody-stage1"
   tar "${TAR_OPTS[@]}" -C "$ROOTFS" -cf - . | gzip -n > "$ARCHIVE"
   cat > "$OUT_DIR/qemu.args" <<'EOF'
 -machine q35
+-cpu max
 -m 1024
 -nographic
 -serial mon:stdio
 -nic user,model=virtio-net-pci
--append "console=ttyS0 init=/sbin/bloody-init"
+-append "console=ttyS0 rdinit=/sbin/bloody-stage1"
 EOF
   if command -v cpio >/dev/null 2>&1; then
     INITRD="$OUT_DIR/bloodyos-initramfs.cpio.gz"

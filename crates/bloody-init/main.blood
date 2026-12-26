@@ -9,13 +9,53 @@ namespace bloody_init
 pub const VERSION: str = "bloody-init 0.1.0 (Blood 0.0.23)"
 
 priv fn usage() -> str {
-    "usage: bloody-init --plan | --check <services.tsv> | --run <services.tsv> | --version"
+    "usage: bloody-init [--boot] | --plan | --check <services.tsv> | --run <services.tsv> | --version"
+}
+
+priv fn run_services_file(path: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("error: cannot read '${path}'")
+            return 1u8
+        }
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("error: invalid UTF-8 in '${path}'")
+            return 1u8
+        }
+    }
+    let svcs = bloody_init.supervisor.parse_services(text) catch {
+        err => {
+            std.sys.Stdio.eprintln("error: ${err.message()}")
+            return 1u8
+        }
+    }
+    for i in 0..svcs.len() {
+        let (status, next) = bloody_init.supervisor.run_service_once(svcs[i], 0u32) catch {
+            err => {
+                std.sys.Stdio.eprintln("error: ${err.message()}")
+                return 1u8
+            }
+        }
+        std.sys.Stdio.write_out("${svcs[i].name}: ${nix_util.processes.status_to_string(status)} -> ${next}\n")?
+    }
+    0u8
 }
 
 fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let args = std.os.args()
-    if args.len() == 0u64 || args[0] == "--help" || args[0] == "-h" {
+    if args.len() > 0u64 && (args[0] == "--help" || args[0] == "-h") {
         std.sys.Stdio.write_out("${usage()}\n")?
+        return 0u8
+    }
+    if args.len() == 0u64 || args[0] == "--boot" {
+        std.sys.Stdio.write_out("BloodyOS booting (${VERSION})\n")?
+        let mounts = bloody_init.supervisor.early_boot_mounts()
+        for i in 0..mounts.len() {
+            std.sys.Stdio.write_out("plan: mount -t ${mounts[i].fs_type} ${mounts[i].source} ${mounts[i].target}\n")?
+        }
+        let svc_file = "/etc/bloody/services.tsv"
+        let _ = run_services_file(svc_file)?
+        std.sys.Stdio.write_out("BloodyOS init ready (PID 1)\n")?
         return 0u8
     }
     if args[0] == "--version" || args[0] == "-V" {
@@ -30,6 +70,9 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process 
         return 0u8
     }
     if (args[0] == "--check" || args[0] == "--run") && args.len() >= 2u64 {
+        if args[0] == "--run" {
+            return run_services_file(args[1])?
+        }
         let text = std.sys.Fs.read_text(args[1]) catch {
             std.sys.IoError { .. } => {
                 std.sys.Stdio.eprintln("error: cannot read '${args[1]}'")
@@ -46,19 +89,7 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process 
                 return 1u8
             }
         }
-        if args[0] == "--check" {
-            std.sys.Stdio.write_out("ok: ${svcs.len()} service(s) valid\n")?
-            return 0u8
-        }
-        for i in 0..svcs.len() {
-            let (status, next) = bloody_init.supervisor.run_service_once(svcs[i], 0u32) catch {
-                err => {
-                    std.sys.Stdio.eprintln("error: ${err.message()}")
-                    return 1u8
-                }
-            }
-            std.sys.Stdio.write_out("${svcs[i].name}: ${nix_util.processes.status_to_string(status)} -> ${next}\n")?
-        }
+        std.sys.Stdio.write_out("ok: ${svcs.len()} service(s) valid\n")?
         return 0u8
     }
     std.sys.Stdio.eprintln(usage())

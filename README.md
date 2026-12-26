@@ -31,7 +31,7 @@
 | Phase B | Lazy evaluator (`thunk_eval`), `StringContext`, multi-output/`__structuredAttrs` drvs, `import`, floats, byte strings | Nearly complete (B.1–B.5 done; B.6 nightly/tsan left) |
 | Phase C–E | `nix-builder`, zero-FFI `nix-fetchers`, `bloody-switch` + `os/modules/` | Complete |
 | Phase F | `bloody-init`, `os/pkgs/` (`19` pkgs), `os/targets/{qemu,wsl}-x86_64`, `build_rootfs.sh` | Complete |
-| Phase G | Self-hosting harness (`tests/os/run.sh`), chroot self-containment & WSL2 rootfs | WSL2 booted; E2E passing (QEMU `bzImage` pending) |
+| Phase G | Self-hosting harness (`tests/os/run.sh`), WSL2 + QEMU Linux `6.18.68` boot | WSL2 & QEMU booted (double-bootstrap pending) |
 
 Full phase-by-phase breakdown, upstream C++ line counts, and completed/remaining items live in [docs/roadmap.md](docs/roadmap.md). Module layout lives in [docs/architecture.md](docs/architecture.md).
 

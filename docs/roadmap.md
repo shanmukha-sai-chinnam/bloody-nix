@@ -18,7 +18,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase D | Fetchers, lockfiles & signed binary cache client (`crates/nix-fetchers`, `nar-bridge`, `castore`) | Complete (zero C FFI; TCP/TLS wrapper optional) |
 | Phase E | Declarative OS modules & atomic generations (`crates/bloody-switch`, `os/modules/`) | Complete |
 | Phase F | Minimal bootable OS (`crates/bloody-init`, `os/pkgs/`, `os/targets/`, `scripts/build_rootfs.sh`) | Complete (WSL2 tarball + QEMU rootfs/initramfs) |
-| Phase G | Double-bootstrap self-hosting & chaos/sandbox test matrix (`tests/os/run.sh`) | WSL2 booted; E2E passing (QEMU `bzImage` pending) |
+| Phase G | Double-bootstrap self-hosting & chaos/sandbox test matrix (`tests/os/run.sh`) | WSL2 & QEMU booted (double-bootstrap pending) |
 
 ## Easy — Pure Logic (18 / 18 files · 3,136 C++ lines)
 
@@ -296,8 +296,9 @@ Goal: a NixOS-feature-complete OS whose control plane runs **100% in Blood** ins
 
 ### Phase G — Self-Hosting & Hardening *(in progress)*
 - [x] `tests/os/run.sh` (double-build `wsl-x86_64` SHA-256 determinism, symlink/mode audit, extracted `bloody-nix-eval` vs `nix 2.35.6`, rapid `switch`/`rollback`/`boot`/`gc` chaos cycle, negative/escape checks, isolated `unshare -rU chroot` self-containment test).
-- [x] Windows-host `wsl --import BloodyOS` live boot verified (`busybox ash` as default user `bloody`).
-- [ ] External Linux `bzImage` QEMU boot smoke test & double-bootstrap self-hosting.
+- [x] Windows-host `wsl --import BloodyOS` live boot verified (`busybox ash` as default user `bloody`, HTTPS `curl`, `ip`, self-built gen 1, mutation `rebuild -> rollback`).
+- [x] External Linux `6.18.68` `bzImage` QEMU boot smoke test verified (`-cpu max`, `rdinit=/sbin/bloody-stage1`, `control-plane: with exit code 0 -> ServiceState.Stopped`, `BloodyOS init ready (PID 1)`, live `# ` serial shell in `2.97s`).
+- [ ] Double-bootstrap self-hosting (build `bloody-nix-*` inside BloodyOS and verify identical hashes).
 
 ### Deferred
 - Non-Linux platform backends (`darwin/` `140`, `freebsd/` `125`, `windows/` `1,805`).
