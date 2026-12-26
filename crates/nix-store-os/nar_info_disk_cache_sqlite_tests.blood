@@ -1,0 +1,85 @@
+namespace nix_store_os.nar_info_disk_cache_sqlite
+
+// Tests for `nix_store_os.nar_info_disk_cache_sqlite`.
+
+priv fn write_sample(
+    db_path: str,
+    sp: nix_store.store_path.StorePath,
+    t0: i64,
+) needs { std.sys.Fs } fails { DiskCacheDbError } {
+    let d = open_rw(db_path)?
+    defer d.close()
+    d.init_schema()?
+    let cid = d.upsert_cache(nix_store.nar_info_disk_cache.CacheEntry {
+        id: 0u64,
+        uri: "https://cache.nixos.org",
+        store_dir: "/nix/store",
+        want_mass_query: true,
+        priority: 40i64,
+        timestamp: t0,
+    })?
+    let ni = nix_store.nar_info.NarInfo {
+        info: nix_store.path_info.ValidPathInfo {
+            path: sp.clone(),
+            deriver: .None,
+            nar_hash: nix_util.hash.hash_str(.SHA256, "disk-cache-nar"),
+            references: [],
+            registration_time: 0u64,
+            nar_size: 2048u64,
+            ultimate: false,
+            sigs: [],
+            ca: .None,
+        },
+        url: "nar/abc.nar.zst",
+        compression: .Zstd,
+        file_hash: .None,
+        file_size: 512u64,
+    }
+    d.upsert_nar_info(cid, sp.hash_part(), .Some(ni), t0)?
+    d.upsert_nar_info(cid, "11111111111111111111111111111111", .None, t0 - 5000i64)?
+}
+
+priv fn verify_and_purge(
+    db_path: str,
+    sp: nix_store.store_path.StorePath,
+    t0: i64,
+) needs { std.sys.Fs } fails { DiskCacheDbError } {
+    let settings = nix_store.nar_info_disk_cache.default_settings()
+    let d = open_rw(db_path)?
+    defer d.close()
+    let .Some(ce) = d.query_fresh_cache("https://cache.nixos.org", t0 + 10i64, settings.ttl_meta)? else {
+        assert false
+        return
+    }
+    assert ce.priority == 40i64
+    assert ce.want_mass_query
+    let cid = ce.id.to_i64()
+
+    let (out, got_opt) = d.lookup_nar_info(cid, sp.hash_part(), t0 + 10i64, settings)?
+    assert out == .Valid
+    let .Some(got) = got_opt else {
+        assert false
+        return
+    }
+    assert got.url == "nar/abc.nar.zst"
+    assert got.compression == .Zstd
+    assert got.file_size == 512u64
+    assert got.info.nar_size == 2048u64
+
+    // Purge deletes only the expired negative entry (older than 3600s floor).
+    let deleted = d.purge_expired(t0, settings)?
+    assert deleted == 1i64
+    assert d.purge_expired(t0 + 60i64, settings)? == 0i64
+}
+
+test "nar_info_disk_cache_sqlite persists BinaryCaches/NARs/LastPurge to disk via bsqlite" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bnix-diskcache-")?
+        defer tmp.close_quiet()
+        let db_path = tmp.join("binary-cache-v8.sqlite")?
+        let sp = nix_store.store_path.parse("00000000000000000000000000000000-cached")?
+        let t0 = 10000000i64
+        write_sample(db_path, sp, t0)?
+        verify_and_purge(db_path, sp, t0)?
+    }
+}

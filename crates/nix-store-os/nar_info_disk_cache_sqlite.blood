@@ -1,0 +1,390 @@
+namespace nix_store_os.nar_info_disk_cache_sqlite
+
+// Pure-Blood on-disk persistence for Nix's `binary-cache-v8.sqlite` powered by `bsqlite`
+// (zero C FFI, zero libsqlite3).
+//
+// Exact table schema matches `upstream/nix/src/libstore/nar-info-disk-cache.cc`:
+// `BinaryCaches`, `NARs`, `BuildTrace`, and `LastPurge`. Reuses TTL constants and
+// `Outcome` enum from `nix_store.nar_info_disk_cache`.
+
+/// Exact copy of `nar-info-disk-cache.cc`'s SQL schema.
+pub const DISK_CACHE_SCHEMA_SQL: str = "create table if not exists BinaryCaches (id integer primary key autoincrement not null, url text unique not null, timestamp integer not null, storeDir text not null, wantMassQuery integer not null, priority integer not null); create table if not exists NARs (cache integer not null, hashPart text not null, namePart text, url text, compression text, fileHash text, fileSize integer, narHash text, narSize integer, refs text, deriver text, sigs text, ca text, timestamp integer not null, present integer not null, primary key (cache, hashPart), foreign key (cache) references BinaryCaches(id) on delete cascade); create table if not exists BuildTrace (cache integer not null, drvPath text not null, outputName text not null, outputPath text, sigs text, timestamp integer not null, primary key (cache, drvPath, outputName), foreign key (cache) references BinaryCaches(id) on delete cascade); create table if not exists LastPurge (dummy text primary key, value integer);"
+
+/// Errors raised by `DiskCacheDb` operations.
+@derive(Eq, Show)
+pub enum DiskCacheDbError {
+    Sql { op: str, err: bsqlite.Error }
+    CorruptColumn { col: str }
+    HashPartMismatch { expected: str, got: str }
+    StorePath { err: nix_store.store_path.StorePathError }
+    BadHash { err: nix_util.hash.BadHash }
+    PathInfo { err: nix_store.path_info.PathInfoError }
+    ContentAddress { err: nix_store.content_address.ContentAddressError }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn DiskCacheDbError.message(err: DiskCacheDbError) -> str {
+    match err {
+        .Sql { op, err: e } => "SQLite disk-cache error during ${op}: ${e}"
+        .CorruptColumn { col } => "corrupt column '${col}' in binary-cache-v8.sqlite"
+        .HashPartMismatch { expected, got } => "narinfo hash part mismatch: expected '${expected}', got '${got}'"
+        .StorePath { err: e } => e.message()
+        .BadHash { err: e } => "invalid hash in disk cache: ${e}"
+        .PathInfo { err: e } => e.message()
+        .ContentAddress { err: e } => e.message()
+    }
+}
+
+/// Linear handle to an on-disk `binary-cache-v8.sqlite` database.
+pub linear struct DiskCacheDb {
+    priv db: bsqlite.Database
+}
+
+/// Opens or creates a `binary-cache-v8.sqlite` database read-write.
+pub fn open_rw(path: str) -> DiskCacheDb needs { std.sys.Fs } fails { DiskCacheDbError } {
+    let db = bsqlite.Database.open_rw(path) catch {
+        err => { fail .Sql { op: "open_rw", err: err } }
+    }
+    DiskCacheDb { db: move db }
+}
+
+/// Opens an existing `binary-cache-v8.sqlite` database read-only.
+pub fn open_ro(path: str) -> DiskCacheDb needs { std.sys.Fs } fails { DiskCacheDbError } {
+    let db = bsqlite.Database.open(path) catch {
+        err => { fail .Sql { op: "open_ro", err: err } }
+    }
+    DiskCacheDb { db: move db }
+}
+
+/// Closes the underlying `bsqlite.Database` cleanly.
+pub fn DiskCacheDb.close(move d: DiskCacheDb) needs { std.sys.Fs } {
+    match move d {
+        DiskCacheDb { db } => {
+            db.close()
+        }
+    }
+}
+
+/// Initializes all 4 `binary-cache-v8.sqlite` tables.
+pub fn DiskCacheDb.init_schema(mut d: DiskCacheDb) needs { std.sys.Fs } fails { DiskCacheDbError } {
+    let _ = d.db.exec(DISK_CACHE_SCHEMA_SQL) catch {
+        err => { fail .Sql { op: "init_schema", err: err } }
+    }
+}
+
+priv fn cell_str(rs: bsqlite.RowSet, row: u64, col: u64, col_name: str) -> str fails { DiskCacheDbError } {
+    let .Some(v) = rs.cell(row, col) else {
+        fail .CorruptColumn { col: col_name.clone() }
+    }
+    match v.as_str() {
+        .Some(t) => t.clone()
+        .None => { fail .CorruptColumn { col: col_name.clone() } }
+    }
+}
+
+priv fn cell_opt_str(rs: bsqlite.RowSet, row: u64, col: u64) -> Option<str> {
+    match rs.cell(row, col) {
+        .Some(v) => v.as_str()
+        .None => .None
+    }
+}
+
+priv fn cell_i64(rs: bsqlite.RowSet, row: u64, col: u64, col_name: str) -> i64 fails { DiskCacheDbError } {
+    let .Some(v) = rs.cell(row, col) else {
+        fail .CorruptColumn { col: col_name.clone() }
+    }
+    match v.as_i64() {
+        .Some(n) => n
+        .None => { fail .CorruptColumn { col: col_name.clone() } }
+    }
+}
+
+priv fn cell_opt_i64(rs: bsqlite.RowSet, row: u64, col: u64) -> Option<i64> {
+    match rs.cell(row, col) {
+        .Some(v) => v.as_i64()
+        .None => .None
+    }
+}
+
+/// Inserts or refreshes a `BinaryCaches` row and returns its stable integer `id`.
+pub fn DiskCacheDb.upsert_cache(
+    mut d: DiskCacheDb,
+    entry: nix_store.nar_info_disk_cache.CacheEntry,
+) -> i64 needs { std.sys.Fs } fails { DiskCacheDbError } {
+    let params = [
+        bsqlite.OwnedVal.text(entry.uri),
+        bsqlite.OwnedVal.Int(entry.timestamp),
+        bsqlite.OwnedVal.text(entry.store_dir),
+        bsqlite.OwnedVal.Int(if entry.want_mass_query { 1i64 } else { 0i64 }),
+        bsqlite.OwnedVal.Int(entry.priority),
+    ]
+    let _ = d.db.exec_params(
+        "insert into BinaryCaches(url, timestamp, storeDir, wantMassQuery, priority) values (?1, ?2, ?3, ?4, ?5) on conflict(url) do update set timestamp = ?2, storeDir = ?3, wantMassQuery = ?4, priority = ?5;",
+        params,
+    ) catch {
+        err => { fail .Sql { op: "upsert_cache", err: err } }
+    }
+    let qparams = [bsqlite.OwnedVal.text(entry.uri)]
+    let rs = d.db.query_params("select id from BinaryCaches where url = ?1;", qparams) catch {
+        err => { fail .Sql { op: "lookup_cache_id", err: err } }
+    }
+    cell_i64(rs, 0u64, 0u64, "id")?
+}
+
+/// Returns a fresh `BinaryCaches` entry if `timestamp > now - ttl_meta`.
+pub fn DiskCacheDb.query_fresh_cache(
+    mut d: DiskCacheDb,
+    uri: str,
+    now: i64,
+    ttl_meta: i64,
+) -> Option<nix_store.nar_info_disk_cache.CacheEntry> needs { std.sys.Fs } fails { DiskCacheDbError } {
+    let params = [bsqlite.OwnedVal.text(uri), bsqlite.OwnedVal.Int(now - ttl_meta)]
+    let rs = d.db.query_params(
+        "select id, storeDir, wantMassQuery, priority, timestamp from BinaryCaches where url = ?1 and timestamp > ?2;",
+        params,
+    ) catch {
+        err => { fail .Sql { op: "query_fresh_cache", err: err } }
+    }
+    if rs.is_empty() {
+        return .None
+    }
+    let cid = cell_i64(rs, 0u64, 0u64, "id")?
+    let store_dir = cell_str(rs, 0u64, 1u64, "storeDir")?
+    let wmq = cell_i64(rs, 0u64, 2u64, "wantMassQuery")? != 0i64
+    let prio = cell_i64(rs, 0u64, 3u64, "priority")?
+    let ts = cell_i64(rs, 0u64, 4u64, "timestamp")?
+    .Some(nix_store.nar_info_disk_cache.CacheEntry {
+        id: if cid >= 0i64 { cid.to_u64() } else { 0u64 },
+        uri: uri.clone(),
+        store_dir: store_dir,
+        want_mass_query: wmq,
+        priority: prio,
+        timestamp: ts,
+    })
+}
+
+/// Persists a positive or negative `NARs` row for `(cache_id, hash_part)`.
+pub fn DiskCacheDb.upsert_nar_info(
+    mut d: DiskCacheDb,
+    cache_id: i64,
+    hash_part: str,
+    info: Option<nix_store.nar_info.NarInfo>,
+    now: i64,
+) needs { std.sys.Fs } fails { DiskCacheDbError } {
+    let .Some(ni) = info else {
+        let mparams = [
+            bsqlite.OwnedVal.Int(cache_id),
+            bsqlite.OwnedVal.text(hash_part),
+            bsqlite.OwnedVal.Int(now),
+        ]
+        let _ = d.db.exec_params(
+            "insert or replace into NARs(cache, hashPart, timestamp, present) values (?1, ?2, ?3, 0);",
+            mparams,
+        ) catch {
+            err => { fail .Sql { op: "upsert_missing_nar", err: err } }
+        }
+        return
+    }
+    let got_hp = ni.info.path.hash_part()
+    if got_hp != hash_part {
+        fail .HashPartMismatch { expected: hash_part.clone(), got: got_hp }
+    }
+    let file_hash_val = match ni.file_hash {
+        .Some(fh) => bsqlite.OwnedVal.text(fh.to_str(.Nix32, true))
+        .None => bsqlite.OwnedVal.Null
+    }
+    let ref_strs = ni.info.short_refs()
+    let deriver_val = match ni.info.deriver {
+        .Some(dp) => bsqlite.OwnedVal.text(dp.to_str())
+        .None => bsqlite.OwnedVal.Null
+    }
+    let sig_strs = Vec.with_capacity<str>(ni.info.sigs.len())
+    for i in 0..ni.info.sigs.len() {
+        sig_strs.push(ni.info.sigs[i].format())
+    }
+    let ca_val = match ni.info.ca {
+        .Some(ca) => bsqlite.OwnedVal.text(ca.render())
+        .None => bsqlite.OwnedVal.Null
+    }
+    let params = [
+        bsqlite.OwnedVal.Int(cache_id),
+        bsqlite.OwnedVal.text(hash_part),
+        bsqlite.OwnedVal.text(ni.info.path.name()),
+        bsqlite.OwnedVal.text(ni.url),
+        bsqlite.OwnedVal.text(nix_util.compression_algo.show_algo(ni.compression)),
+        file_hash_val,
+        bsqlite.OwnedVal.Int(ni.file_size.to_i64()),
+        bsqlite.OwnedVal.text(ni.info.nar_hash.to_str(.Nix32, true)),
+        bsqlite.OwnedVal.Int(ni.info.nar_size.to_i64()),
+        bsqlite.OwnedVal.text(nix_util.strings.concat_sep(" ", ref_strs.view_of())),
+        deriver_val,
+        bsqlite.OwnedVal.text(nix_util.strings.concat_sep(" ", sig_strs.view_of())),
+        ca_val,
+        bsqlite.OwnedVal.Int(now),
+    ]
+    let _ = d.db.exec_params(
+        "insert or replace into NARs(cache, hashPart, namePart, url, compression, fileHash, fileSize, narHash, narSize, refs, deriver, sigs, ca, timestamp, present) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 1);",
+        params,
+    ) catch {
+        err => { fail .Sql { op: "upsert_nar_info", err: err } }
+    }
+}
+
+/// Looks up a `NARs` row respecting `settings.ttl_negative` / `settings.ttl_positive`.
+pub fn DiskCacheDb.lookup_nar_info(
+    mut d: DiskCacheDb,
+    cache_id: i64,
+    hash_part: str,
+    now: i64,
+    settings: nix_store.nar_info_disk_cache.CacheSettings,
+) -> (nix_store.nar_info_disk_cache.Outcome, Option<nix_store.nar_info.NarInfo>) needs { std.sys.Fs } fails { DiskCacheDbError } {
+    let params = [
+        bsqlite.OwnedVal.Int(cache_id),
+        bsqlite.OwnedVal.text(hash_part),
+        bsqlite.OwnedVal.Int(now - settings.ttl_negative),
+        bsqlite.OwnedVal.Int(now - settings.ttl_positive),
+    ]
+    let rs = d.db.query_params(
+        "select present, namePart, url, compression, fileHash, fileSize, narHash, narSize, refs, deriver, sigs, ca from NARs where cache = ?1 and hashPart = ?2 and ((present = 0 and timestamp > ?3) or (present = 1 and timestamp > ?4));",
+        params,
+    ) catch {
+        err => { fail .Sql { op: "lookup_nar_info", err: err } }
+    }
+    if rs.is_empty() {
+        return (.Unknown, .None)
+    }
+    if cell_i64(rs, 0u64, 0u64, "present")? == 0i64 {
+        return (.Invalid, .None)
+    }
+    let name_part = cell_str(rs, 0u64, 1u64, "namePart")?
+    let sp = nix_store.store_path.parse("${hash_part}-${name_part}") catch {
+        err => { fail .StorePath { err: err } }
+    }
+    let url = cell_opt_str(rs, 0u64, 2u64) ?? ""
+    let comp_s = cell_opt_str(rs, 0u64, 3u64) ?? "none"
+    let compression = nix_util.compression_algo.parse(comp_s, false) catch {
+        nix_util.compression_algo.UnknownCompressionMethod { method: _, suggestions: _ } => .None
+    }
+    let file_hash: Option<nix_util.hash.Hash> = match cell_opt_str(rs, 0u64, 4u64) {
+        .Some(fhs) => {
+            if fhs.is_empty() {
+                .None
+            } else {
+                .Some(nix_util.hash.parse_any(fhs, .Some(.SHA256)) catch {
+                    err => { fail .BadHash { err: err } }
+                })
+            }
+        }
+        .None => .None
+    }
+    let file_size_i = cell_opt_i64(rs, 0u64, 5u64) ?? 0i64
+    let nar_hash_s = cell_str(rs, 0u64, 6u64, "narHash")?
+    let nar_hash = nix_util.hash.parse_any(nar_hash_s, .Some(.SHA256)) catch {
+        err => { fail .BadHash { err: err } }
+    }
+    let nar_size_i = cell_opt_i64(rs, 0u64, 7u64) ?? 0i64
+    let refs = Vec.new<nix_store.store_path.StorePath>()
+    if cell_opt_str(rs, 0u64, 8u64) is .Some(raw_refs) {
+        let rparts = nix_util.strings.tokenize_ws(raw_refs)
+        for i in 0..rparts.len() {
+            refs.push(nix_store.store_path.parse(rparts[i]) catch {
+                err => { fail .StorePath { err: err } }
+            })
+        }
+    }
+    let deriver: Option<nix_store.store_path.StorePath> = match cell_opt_str(rs, 0u64, 9u64) {
+        .Some(ds) => {
+            if ds.is_empty() {
+                .None
+            } else {
+                .Some(nix_store.store_path.parse(ds) catch {
+                    err => { fail .StorePath { err: err } }
+                })
+            }
+        }
+        .None => .None
+    }
+    let sigs = Vec.new<nix_store.path_info.NamedSignature>()
+    if cell_opt_str(rs, 0u64, 10u64) is .Some(raw_sigs) {
+        let sparts = nix_util.strings.tokenize_ws(raw_sigs)
+        for j in 0..sparts.len() {
+            sigs.push(nix_store.path_info.parse_named_signature(sparts[j]) catch {
+                err => { fail .PathInfo { err: err } }
+            })
+        }
+    }
+    let ca: Option<nix_store.content_address.ContentAddress> = match cell_opt_str(rs, 0u64, 11u64) {
+        .Some(cs) => {
+            if cs.is_empty() {
+                .None
+            } else {
+                .Some(nix_store.content_address.parse(cs) catch {
+                    err => { fail .ContentAddress { err: err } }
+                })
+            }
+        }
+        .None => .None
+    }
+    (.Valid, .Some(nix_store.nar_info.NarInfo {
+        info: nix_store.path_info.ValidPathInfo {
+            path: sp,
+            deriver: deriver,
+            nar_hash: nar_hash,
+            references: refs,
+            registration_time: 0u64,
+            nar_size: if nar_size_i >= 0i64 { nar_size_i.to_u64() } else { 0u64 },
+            ultimate: false,
+            sigs: sigs,
+            ca: ca,
+        },
+        url: url,
+        compression: compression,
+        file_hash: file_hash,
+        file_size: if file_size_i >= 0i64 { file_size_i.to_u64() } else { 0u64 },
+    }))
+}
+
+/// Purges expired `NARs` rows enforcing the minimum retention floors from
+/// `nix_store.nar_info_disk_cache` when `purge_interval` has elapsed.
+pub fn DiskCacheDb.purge_expired(
+    mut d: DiskCacheDb,
+    now: i64,
+    settings: nix_store.nar_info_disk_cache.CacheSettings,
+) -> i64 needs { std.sys.Fs } fails { DiskCacheDbError } {
+    let lp_rs = d.db.query("select value from LastPurge where dummy = '';") catch {
+        err => { fail .Sql { op: "query_last_purge", err: err } }
+    }
+    let should_purge = if lp_rs.is_empty() {
+        true
+    } else {
+        (cell_opt_i64(lp_rs, 0u64, 0u64) ?? 0i64) < now - settings.purge_interval
+    }
+    if !should_purge {
+        return 0i64
+    }
+    let neg_ttl = if settings.ttl_negative > nix_store.nar_info_disk_cache.MIN_PURGE_NEGATIVE_TTL {
+        settings.ttl_negative
+    } else {
+        nix_store.nar_info_disk_cache.MIN_PURGE_NEGATIVE_TTL
+    }
+    let pos_ttl = if settings.ttl_positive > nix_store.nar_info_disk_cache.MIN_PURGE_POSITIVE_TTL {
+        settings.ttl_positive
+    } else {
+        nix_store.nar_info_disk_cache.MIN_PURGE_POSITIVE_TTL
+    }
+    let dparams = [bsqlite.OwnedVal.Int(now - neg_ttl), bsqlite.OwnedVal.Int(now - pos_ttl)]
+    let deleted = d.db.exec_params(
+        "delete from NARs where ((present = 0 and timestamp < ?1) or (present = 1 and timestamp < ?2));",
+        dparams,
+    ) catch {
+        err => { fail .Sql { op: "purge_nars", err: err } }
+    }
+    let u_params = [bsqlite.OwnedVal.Int(now)]
+    let _ = d.db.exec_params(
+        "insert or replace into LastPurge(dummy, value) values ('', ?1);",
+        u_params,
+    ) catch {
+        err => { fail .Sql { op: "update_last_purge", err: err } }
+    }
+    deleted
+}
