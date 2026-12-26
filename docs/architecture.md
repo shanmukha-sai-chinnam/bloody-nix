@@ -86,6 +86,7 @@ bloody-nix/
     │   ├── local_binary_cache_store.blood
     │   ├── local_fs_store.blood
     │   ├── local_gc.blood
+    │   ├── local_overlay_store.blood
     │   ├── machines.blood
     │   ├── make_content_addressed.blood
     │   ├── named_key.blood

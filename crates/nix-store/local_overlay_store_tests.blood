@@ -1,0 +1,106 @@
+namespace nix_store.local_overlay_store
+
+// Tests for `nix_store.local_overlay_store`.
+
+priv fn make_info(
+    sp: nix_store.store_path.StorePath,
+    refs: Vec<nix_store.store_path.StorePath>,
+) -> nix_store.path_info.ValidPathInfo {
+    nix_store.path_info.ValidPathInfo {
+        path: sp.clone(),
+        deriver: .None,
+        nar_hash: nix_util.hash.hash_str(.SHA256, sp.to_str()),
+        references: refs.clone(),
+        registration_time: 0u64,
+        nar_size: 10u64,
+        ultimate: false,
+        sigs: [],
+        ca: .None,
+    }
+}
+
+test "local_overlay_store verify_overlay_mount checks last stacked mount and exact options" {
+    let cfg = nix_store.store_dir_config.default_config()
+    let expected = OverlayStoreConfig {
+        store_cfg: cfg.clone(),
+        real_store_dir: "/nix/store",
+        upper_layer: "/rw/upper",
+        lower_real_store_dir: "/ro/store",
+    }
+    let mounts = "tmpfs /tmp tmpfs rw 0 0\noverlay /nix/store overlay rw,lowerdir=/old,upperdir=/old-u 0 0\noverlay /nix/store overlay rw,lowerdir=/ro/store,upperdir=/rw/upper,workdir=/rw/work 0 0\n"
+    verify_overlay_mount(mounts, expected)?
+
+    // Rejects stale lower mount when overridden by stacked mount.
+    let stale_cfg = OverlayStoreConfig {
+        store_cfg: cfg.clone(),
+        real_store_dir: "/nix/store",
+        upper_layer: "/old-u",
+        lower_real_store_dir: "/old",
+    }
+    let stale = try {
+        verify_overlay_mount(mounts, stale_cfg)?
+        false
+    } catch {
+        OverlayStoreError.MountMismatch { .. } => true
+        OverlayStoreError.MissingUpperLayer { .. } => false
+        OverlayStoreError.StoreDb { .. } => false
+    }
+    assert stale
+
+    // Rejects prefix collisions (/ro/store vs /ro/stor).
+    let prefix_cfg = OverlayStoreConfig {
+        store_cfg: cfg,
+        real_store_dir: "/nix/store",
+        upper_layer: "/rw/upper",
+        lower_real_store_dir: "/ro/stor",
+    }
+    let prefix = try {
+        verify_overlay_mount(mounts, prefix_cfg)?
+        false
+    } catch {
+        OverlayStoreError.MountMismatch { .. } => true
+        OverlayStoreError.MissingUpperLayer { .. } => false
+        OverlayStoreError.StoreDb { .. } => false
+    }
+    assert prefix
+}
+
+test "local_overlay_store syncs lower closures, merges queries, and avoids whiteouts" {
+    let cfg = nix_store.store_dir_config.default_config()
+    let upper = nix_store.store_db.new_db(cfg)
+    let lower = nix_store.store_db.new_db(cfg)
+
+    let dep = nix_store.store_path.parse("00000000000000000000000000000000-dep")?
+    let pkg = nix_store.store_path.parse("11111111111111111111111111111111-pkg")?
+    let only_upper = nix_store.store_path.parse("22222222222222222222222222222222-upper")?
+
+    lower.register_path(make_info(dep, []))?
+    lower.register_path(make_info(pkg, [dep.clone()]))?
+    upper.register_path(make_info(only_upper, []))?
+
+    let ocfg = OverlayStoreConfig {
+        store_cfg: cfg.clone(),
+        real_store_dir: "/nix/store",
+        upper_layer: "/rw/upper",
+        lower_real_store_dir: "/ro/store",
+    }
+    let store = new_store(ocfg, upper, lower)?
+    assert to_upper_path(ocfg, pkg) == "/rw/upper/11111111111111111111111111111111-pkg"
+
+    // Query falls back to lower without mutating upper.
+    assert store.query_path_from_hash_part(pkg.hash_part()) == .Some(pkg.clone())
+    assert !store.upper.is_valid(pkg)
+
+    // is_valid_and_sync copies pkg + dep closure into upper.
+    assert store.is_valid_and_sync(pkg)?
+    assert store.upper.is_valid(pkg)
+    assert store.upper.is_valid(dep)
+
+    // Merged referrers include pkg; optimise_duplicates detects both synced paths.
+    assert store.query_referrers(dep) == [cfg.print_store_path(pkg)]
+    assert store.plan_delete_action(only_upper) == .DeleteViaOverlay
+    assert !store.remount_required
+    assert store.plan_delete_action(pkg) == .DeleteUpperNoWhiteout
+    assert store.remount_required
+    assert store.optimise_duplicates().len() == 2u64
+}

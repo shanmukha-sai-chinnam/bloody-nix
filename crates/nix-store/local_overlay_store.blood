@@ -1,0 +1,327 @@
+namespace nix_store.local_overlay_store
+
+// Zero-FFI port of `src/libstore/local-overlay-store.cc` (`303` lines).
+//
+// Models Nix's layered overlay store (`upper` writable `StoreDb` over a
+// read-only `lower` `StoreDb`), including:
+// - Linear `O(N)` `/proc/self/mounts` overlay mount verification (picking the
+//   last stacked match and verifying exact `lowerdir=` / `upperdir=` options).
+// - Transitive closure sync from `lower` into `upper` on `is_valid_and_sync`
+//   (guarding self-references and reference cycles).
+// - Upper-first fallback queries (`query_path_info`, `query_realisation`,
+//   `query_path_from_hash_part`), merged `query_referrers` / `query_valid_derivers`,
+//   and upper-only `query_gc_referrers`.
+// - Whiteout-avoiding deletion plan (`DeleteUpperNoWhiteout` sets `remount_required`)
+//   and `optimise_duplicates` plan.
+//
+// Deferred: `remount-hook` subprocess execution and filesystem `deletePath` calls
+// (handled by `nix_store_os` / `nix_util.file_system`).
+
+/// Errors raised by `LocalOverlayStore` configuration and mount validation.
+@derive(Eq, Show)
+pub enum OverlayStoreError {
+    MissingUpperLayer { real_store_dir: str }
+    MountMismatch { real_store_dir: str, expected_lower: str, expected_upper: str, actual: str }
+    StoreDb { err: nix_store.store_db.StoreDbError }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn OverlayStoreError.message(err: OverlayStoreError) -> str {
+    match err {
+        .MissingUpperLayer { real_store_dir } => "overlay store at ${real_store_dir} requires the 'upper-layer' setting"
+        .MountMismatch { real_store_dir, .. } => "overlay filesystem ${real_store_dir} mounted incorrectly"
+        .StoreDb { err: e } => e.message()
+    }
+}
+
+/// Deletion strategy for `deleteStorePath` (prevents overlayfs whiteout files).
+@derive(Copy, Eq, Show)
+pub enum DeleteAction {
+    DeleteUpperNoWhiteout
+    DeleteViaOverlay
+    Absent
+}
+
+/// Configuration for a layered local overlay store.
+@derive(Eq, Show)
+pub struct OverlayStoreConfig {
+    pub store_cfg: nix_store.store_dir_config.StoreDirConfig
+    pub real_store_dir: str
+    pub upper_layer: str
+    pub lower_real_store_dir: str
+}
+
+/// Computes `<upper_layer>/<store-path-basename>` (ports `LocalOverlayStoreConfig::toUpperPath`).
+pub fn to_upper_path(cfg: OverlayStoreConfig, sp: nix_store.store_path.StorePath) -> str {
+    nix_util.fs_nar.join_path(cfg.upper_layer, sp.to_str())
+}
+
+priv fn split_space_fields(line: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let bytes = std.bytes.of_str(line)
+    let bv = bytes.view_of()
+    let i: u64 = 0u64
+    while i < bv.len() {
+        while i < bv.len() && (bv[i] == ' ' || bv[i] == '\t') {
+            i += 1u64
+        }
+        let start = i
+        while i < bv.len() && bv[i] != ' ' && bv[i] != '\t' {
+            i += 1u64
+        }
+        if i > start {
+            out.push(line[start..i].clone())
+        }
+    }
+    out
+}
+
+priv fn has_mount_option(opts: str, key: str, expected_value: str) -> bool {
+    let target = "${key}=${expected_value}"
+    let bytes = std.bytes.of_str(opts)
+    let bv = bytes.view_of()
+    let start: u64 = 0u64
+    for i in 0..=bv.len() {
+        if i == bv.len() || bv[i] == ',' {
+            if opts[start..i] == target {
+                return true
+            }
+            start = i + 1u64
+        }
+    }
+    false
+}
+
+/// Verifies `/proc/self/mounts` text contains an `overlay` mount at `real_store_dir`
+/// whose **last** stacked entry specifies exact `lowerdir` and `upperdir` options
+/// (ports the mount verification in `LocalOverlayStore::LocalOverlayStore`).
+pub fn verify_overlay_mount(
+    mounts_text: str,
+    cfg: OverlayStoreConfig,
+) fails { OverlayStoreError } {
+    let last_match = ""
+    let last_opts = ""
+    let rest = mounts_text.clone()
+    while !rest.is_empty() {
+        let (line, next) = nix_util.util.get_line(rest)
+        rest = next
+        if line.is_empty() {
+            continue
+        }
+        let fields = split_space_fields(line)
+        if fields.len() >= 4u64 && fields[0] == "overlay" && fields[1] == cfg.real_store_dir {
+            last_match = line.clone()
+            last_opts = fields[3].clone()
+        }
+    }
+    if last_match.is_empty()
+        || !has_mount_option(last_opts, "lowerdir", cfg.lower_real_store_dir)
+        || !has_mount_option(last_opts, "upperdir", cfg.upper_layer)
+    {
+        fail .MountMismatch {
+            real_store_dir: cfg.real_store_dir.clone(),
+            expected_lower: cfg.lower_real_store_dir.clone(),
+            expected_upper: cfg.upper_layer.clone(),
+            actual: last_match,
+        }
+    }
+}
+
+/// Two-layer store combining a writable `upper` `StoreDb` with a read-only `lower` `StoreDb`.
+pub struct LocalOverlayStore {
+    pub config: OverlayStoreConfig
+    pub upper: nix_store.store_db.StoreDb
+    pub lower: nix_store.store_db.StoreDb
+    pub remount_required: bool
+}
+
+/// Creates a `LocalOverlayStore` after validating `upper_layer` is non-empty.
+pub fn new_store(
+    config: OverlayStoreConfig,
+    upper: nix_store.store_db.StoreDb,
+    lower: nix_store.store_db.StoreDb,
+) -> LocalOverlayStore fails { OverlayStoreError } {
+    if config.upper_layer.is_empty() {
+        fail .MissingUpperLayer { real_store_dir: config.real_store_dir.clone() }
+    }
+    LocalOverlayStore {
+        config: config.clone(),
+        upper: upper.clone(),
+        lower: lower.clone(),
+        remount_required: false,
+    }
+}
+
+priv fn sync_from_lower_rec(
+    mut s: LocalOverlayStore,
+    sp: nix_store.store_path.StorePath,
+    mut visited: std.BTreeMap<str, bool>,
+) -> bool fails { OverlayStoreError } {
+    if s.upper.is_valid(sp) {
+        return true
+    }
+    let key = sp.to_str()
+    if visited.contains(key) {
+        return false
+    }
+    let _ = visited.insert(key, true)
+    let .Some(info) = s.lower.query_path_info(sp) else {
+        return false
+    }
+    for i in 0..info.references.len() {
+        let r = info.references[i]
+        if r != sp {
+            let _ = sync_from_lower_rec(mut s, r, mut visited)?
+        }
+    }
+    s.upper.register_path(info) catch {
+        err => { fail .StoreDb { err: err } }
+    }
+    true
+}
+
+/// Checks validity in `upper`, syncing the full reference closure from `lower`
+/// if found there (ports `LocalOverlayStore::isValidPathUncached`).
+pub fn LocalOverlayStore.is_valid_and_sync(
+    mut s: LocalOverlayStore,
+    sp: nix_store.store_path.StorePath,
+) -> bool fails { OverlayStoreError } {
+    let visited = std.BTreeMap.new<str, bool>()
+    sync_from_lower_rec(mut s, sp, mut visited)?
+}
+
+/// Queries `ValidPathInfo` from `upper`, falling back to `lower`
+/// (ports `LocalOverlayStore::queryPathInfoUncached`).
+pub fn LocalOverlayStore.query_path_info(
+    s: LocalOverlayStore,
+    sp: nix_store.store_path.StorePath,
+) -> Option<nix_store.path_info.ValidPathInfo> {
+    if s.upper.query_path_info(sp) is .Some(info) {
+        return .Some(info)
+    }
+    s.lower.query_path_info(sp)
+}
+
+/// Queries a `Realisation` from `upper`, falling back to `lower`
+/// (ports `LocalOverlayStore::queryRealisationUncached`).
+pub fn LocalOverlayStore.query_realisation(
+    s: LocalOverlayStore,
+    id: nix_store.realisation.DrvOutput,
+) -> Option<nix_store.realisation.Realisation> {
+    if s.upper.query_realisation(id) is .Some(r) {
+        return .Some(r)
+    }
+    s.lower.query_realisation(id)
+}
+
+/// Registers a derivation output, first mirroring any existing lower-layer entry
+/// (ports `LocalOverlayStore::registerDrvOutputUnchecked`).
+pub fn LocalOverlayStore.register_drv_output(
+    mut s: LocalOverlayStore,
+    info: nix_store.realisation.Realisation,
+) {
+    if s.lower.query_realisation(info.id) is .Some(lower_r) {
+        s.upper.register_realisation(lower_r)
+    }
+    s.upper.register_realisation(info)
+}
+
+priv fn dedup_sorted(a: Vec<str>, b: Vec<str>) -> Vec<str> {
+    let merged = std.BTreeMap.new<str, bool>()
+    for i in 0..a.len() {
+        let _ = merged.insert(a[i].clone(), true)
+    }
+    for j in 0..b.len() {
+        let _ = merged.insert(b[j].clone(), true)
+    }
+    let ents = merged.entries_cloned()
+    let out = Vec.with_capacity<str>(ents.len())
+    for k in 0..ents.len() {
+        out.push(ents[k].0.clone())
+    }
+    out
+}
+
+/// Returns the sorted union of referrers across `upper` and `lower`
+/// (ports `LocalOverlayStore::queryReferrers`).
+pub fn LocalOverlayStore.query_referrers(
+    s: LocalOverlayStore,
+    sp: nix_store.store_path.StorePath,
+) -> Vec<str> {
+    dedup_sorted(s.upper.query_referrers(sp), s.lower.query_referrers(sp))
+}
+
+/// Returns referrers in `upper` only (ports `LocalOverlayStore::queryGCReferrers`).
+pub fn LocalOverlayStore.query_gc_referrers(
+    s: LocalOverlayStore,
+    sp: nix_store.store_path.StorePath,
+) -> Vec<str> {
+    s.upper.query_referrers(sp)
+}
+
+/// Returns the sorted union of valid derivers across `upper` and `lower`
+/// (ports `LocalOverlayStore::queryValidDerivers`).
+pub fn LocalOverlayStore.query_valid_derivers(
+    s: LocalOverlayStore,
+    sp: nix_store.store_path.StorePath,
+) -> Vec<str> {
+    dedup_sorted(s.upper.query_valid_derivers(sp), s.lower.query_valid_derivers(sp))
+}
+
+priv fn find_by_hash_part(
+    db: nix_store.store_db.StoreDb,
+    hash_part: str,
+) -> Option<nix_store.store_path.StorePath> {
+    let ents = db.paths.entries_cloned()
+    for i in 0..ents.len() {
+        if ents[i].1.path.hash_part() == hash_part {
+            return .Some(ents[i].1.path.clone())
+        }
+    }
+    .None
+}
+
+/// Resolves a store path by hash part in `upper`, falling back to `lower`
+/// (ports `LocalOverlayStore::queryPathFromHashPart`).
+pub fn LocalOverlayStore.query_path_from_hash_part(
+    s: LocalOverlayStore,
+    hash_part: str,
+) -> Option<nix_store.store_path.StorePath> {
+    if find_by_hash_part(s.upper, hash_part) is .Some(sp) {
+        return .Some(sp)
+    }
+    find_by_hash_part(s.lower, hash_part)
+}
+
+/// Chooses the whiteout-free deletion action for `sp` when deleting from `upper`
+/// (ports `LocalOverlayStore::deleteStorePath`).
+pub fn LocalOverlayStore.plan_delete_action(
+    mut s: LocalOverlayStore,
+    sp: nix_store.store_path.StorePath,
+) -> DeleteAction {
+    if !s.upper.is_valid(sp) {
+        return .Absent
+    }
+    if s.lower.is_valid(sp) {
+        s.remount_required = true
+        return .DeleteUpperNoWhiteout
+    }
+    .DeleteViaOverlay
+}
+
+/// Identifies upper-layer paths duplicated in `lower` for deduplication
+/// (ports `LocalOverlayStore::optimiseStore`). Sets `remount_required` if any exist.
+pub fn LocalOverlayStore.optimise_duplicates(
+    mut s: LocalOverlayStore,
+) -> Vec<nix_store.store_path.StorePath> {
+    let dupes = Vec.new<nix_store.store_path.StorePath>()
+    let ents = s.upper.paths.entries_cloned()
+    for i in 0..ents.len() {
+        let sp = ents[i].1.path
+        if s.lower.is_valid(sp) {
+            dupes.push(sp.clone())
+            s.remount_required = true
+        }
+    }
+    dupes
+}
