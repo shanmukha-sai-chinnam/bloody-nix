@@ -78,6 +78,40 @@ def check_workspace_in_agents(root):
     ]
 
 
+def check_architecture_tree(root):
+    arch_path = os.path.join(root, "docs/architecture.md")
+    with open(arch_path, encoding="utf-8") as f:
+        arch_text = f.read()
+    errors = []
+    for _name, rel in CRATES:
+        d = os.path.join(root, rel)
+        for path in sorted(glob.glob(os.path.join(d, "*.blood"))):
+            base = os.path.basename(path)
+            if base in ("lib.blood", "package.blood") or base.endswith("_tests.blood"):
+                continue
+            if base not in arch_text:
+                errors.append(f"docs/architecture.md: missing module '{rel}/{base}'")
+    return errors
+
+
+def check_cli_subcommands(root):
+    errors = []
+    readme_text = open(os.path.join(root, "README.md"), encoding="utf-8").read()
+    roadmap_text = open(os.path.join(root, "docs/roadmap.md"), encoding="utf-8").read()
+    for cli_main in sorted(glob.glob(os.path.join(root, "crates/bloody-nix-*/main.blood"))):
+        cli_name = os.path.basename(os.path.dirname(cli_main))
+        src = open(cli_main, encoding="utf-8").read()
+        cmds = sorted(set(re.findall(r'if cmd == "([a-z][a-z0-9-]*)"', src)))
+        for c in cmds:
+            if c in ("help", "version"):
+                continue
+            if c not in readme_text:
+                errors.append(f"README.md: missing CLI subcommand '{c}' from {cli_name}")
+            if c not in roadmap_text:
+                errors.append(f"docs/roadmap.md: missing CLI subcommand '{c}' from {cli_name}")
+    return errors
+
+
 def replace_exact(path, replacements, write):
     with open(path, encoding="utf-8") as f:
         orig = f.read()
@@ -271,6 +305,8 @@ def main():
         write,
     )
     errors += check_workspace_in_agents(root)
+    errors += check_architecture_tree(root)
+    errors += check_cli_subcommands(root)
 
     if errors:
         for e in errors:

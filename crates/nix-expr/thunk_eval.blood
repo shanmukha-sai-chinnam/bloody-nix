@@ -147,17 +147,7 @@ priv fn path_parent_dir(p: str) -> str {
     while end > 1u64 && bv[end - 1u64] == '/' {
         end -= 1u64
     }
-    let i = end
-    while i > 0u64 {
-        i -= 1u64
-        if bv[i] == '/' {
-            if i == 0u64 {
-                return "/"
-            }
-            return p[0..i].clone()
-        }
-    }
-    "."
+    nix_util.file_system.dir_of(p[0..end]) ?? "."
 }
 
 priv fn resolve_nix_path(base_dir: str, raw: str) -> str {

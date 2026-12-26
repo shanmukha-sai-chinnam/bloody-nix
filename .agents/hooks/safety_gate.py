@@ -57,23 +57,21 @@ def main():
             emit({"decision": "ask", "reason": reason})
             return
 
-    # Hard zero-drift gate on every `git push`: verify live counts, builtins, fixtures, and AGENTS.md.
-    if re.search(r"\bgit\s+push\b", cmd):
+    # Hard zero-drift + zero-duplication gate on `git commit` and `git push`.
+    if re.search(r"\bgit\s+(commit|push)\b", cmd):
         repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
         sync_script = os.path.join(repo_root, "scripts", "sync_stats.py")
+        audit_script = os.path.join(repo_root, "scripts", "coverage_audit.sh")
+        checks = []
         if os.path.isfile(sync_script):
-            res = subprocess.run(
-                ["python3", "-B", sync_script, "--check"],
-                cwd=repo_root,
-                capture_output=True,
-                text=True,
-            )
+            checks.append((["python3", "-B", sync_script, "--check"], "Doc/stat/tree/CLI drift detected. Run `python3 -B ./scripts/sync_stats.py --write` and fix missing docs."))
+        if os.path.isfile(audit_script):
+            checks.append((["bash", audit_script], "Coverage/smell/duplication audit failed."))
+        for argv, prefix in checks:
+            res = subprocess.run(argv, cwd=repo_root, capture_output=True, text=True)
             if res.returncode != 0:
                 detail = (res.stderr or res.stdout).strip().replace("\n", " | ")
-                emit({
-                    "decision": "deny",
-                    "reason": f"Doc/stat drift detected before git push. Run `python3 -B ./scripts/sync_stats.py --write` first. Details: {detail}",
-                })
+                emit({"decision": "deny", "reason": f"{prefix} Details: {detail}"})
                 return
 
     emit({"decision": "allow"})

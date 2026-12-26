@@ -64,3 +64,42 @@ if [[ "$smells" -gt 0 || "$asserts" -gt 0 || "$dup_cell" -gt 0 ]]; then
   echo "error: smell/duplication gate failed" >&2
   exit 1
 fi
+
+# Detect large duplicated `priv fn` names within the same crate (ignore tests & thin wrappers).
+python3 - <<'PY'
+import glob, os, re, sys
+crates = ["crates/nix-util", "crates/nix-util-os", "crates/nix-store", "crates/nix-store-os", "crates/nix-expr"]
+fn_re = re.compile(r"^priv fn ([a-z_][a-z0-9_]*)\b")
+dups = []
+for crate in crates:
+    seen = {}
+    for path in sorted(glob.glob(os.path.join(crate, "*.blood"))):
+        # Skip tests and the retained strict reference oracle (`eval_core.blood`).
+        if path.endswith("_tests.blood") or os.path.basename(path) == "eval_core.blood":
+            continue
+        lines = open(path, encoding="utf-8").read().splitlines()
+        for i, line in enumerate(lines):
+            m = fn_re.match(line)
+            if not m:
+                continue
+            name = m.group(1)
+            # `write_value` in print_ambiguous vs value_to_xml serialize different formats (text vs XML).
+            if name == "write_value" and crate == "crates/nix-expr":
+                continue
+            # Measure rough body size until closing brace at col 0.
+            end = i + 1
+            while end < len(lines) and lines[end] != "}":
+                end += 1
+            body_len = end - i
+            if body_len >= 12:
+                seen.setdefault(name, []).append((os.path.basename(path), body_len))
+    for name, locs in sorted(seen.items()):
+        files = sorted({f for f, _ in locs})
+        if len(files) >= 2:
+            dups.append(f"  duplicate priv fn '{name}' in {crate}: {', '.join(files)}")
+if dups:
+    print("error: duplicated large private helpers detected:", file=sys.stderr)
+    for d in dups:
+        print(d, file=sys.stderr)
+    sys.exit(1)
+PY

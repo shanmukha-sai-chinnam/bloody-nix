@@ -121,17 +121,7 @@ pub fn LocalBinaryCacheStore.get_file(
 }
 
 priv fn parent_dir(path: str) -> str {
-    let bytes = std.bytes.of_str(path)
-    let bv = bytes.view_of()
-    let i = bv.len()
-    while i > 0u64 {
-        i -= 1u64
-        if bv[i] == '/' {
-            if i == 0u64 { return "/" }
-            return path[0..i].clone()
-        }
-    }
-    ""
+    nix_util.file_system.dir_of(path) ?? ""
 }
 
 priv fn remove_tmp_best_effort(path: str) -> bool needs { std.sys.Fs } {

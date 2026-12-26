@@ -27,17 +27,7 @@ pub fn IndirectRootError.message(err: IndirectRootError) -> str {
 }
 
 priv fn parent_dir(path: str) -> str {
-    let bytes = std.bytes.of_str(path)
-    let bv = bytes.view_of()
-    let i = bv.len()
-    while i > 0u64 {
-        i -= 1u64
-        if bv[i] == '/' {
-            if i == 0u64 { return "/" }
-            return path[0..i].clone()
-        }
-    }
-    ""
+    nix_util.file_system.dir_of(path) ?? ""
 }
 
 /// Returns `true` if `path` is equal to `store.store_dir` or strictly beneath it.

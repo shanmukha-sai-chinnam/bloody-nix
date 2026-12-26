@@ -47,6 +47,24 @@ pub fn FsError.message(err: FsError) -> str {
 
 /// Returns the final path component after the last `/`, stripping trailing slashes
 /// (ports `nix::baseNameOf`). Returns `""` for `""`, `"/"`, `"//"`, etc.
+/// Returns the parent directory of `path` (up to the last `'/'`), `"/"` for root
+/// children, or `None` when `path` contains no `'/'`.
+pub fn dir_of(path: str) -> Option<str> {
+    let bytes = std.bytes.of_str(path)
+    let bv = bytes.view_of()
+    let i = bv.len()
+    while i > 0u64 {
+        i -= 1u64
+        if bv[i] == '/' {
+            if i == 0u64 {
+                return .Some("/")
+            }
+            return .Some(path[0..i].clone())
+        }
+    }
+    .None
+}
+
 pub fn base_name_of(path: str) -> str {
     if path.is_empty() {
         return ""

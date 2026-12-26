@@ -155,6 +155,7 @@ bloody-nix/
     ├── base16.blood
     ├── base64.blood
     ├── base_nix32.blood
+    ├── bump_memory_resource.blood
     ├── caching_source_accessor.blood
     ├── canon_path.blood
     ├── cgroup.blood
@@ -218,6 +219,7 @@ bloody-nix/
     ├── table.blood
     ├── tarfile.blood
     ├── terminal.blood
+    ├── thread_pool.blood
     ├── topo_sort.blood
     ├── union_source_accessor.blood
     ├── unix_domain_socket.blood

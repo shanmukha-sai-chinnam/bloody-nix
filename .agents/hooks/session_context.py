@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
-"""SessionStart hook for bloody-nix: injects live repo snapshot and cached Blood release check."""
+"""SessionStart hook for bloody-nix: injects live repo truth, drift status,
+top unchecked roadmap items, and cached Blood release check.
+"""
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -53,6 +56,38 @@ def check_latest_blood(installed_ver):
     return ""
 
 
+def live_truth(root):
+    try:
+        res = subprocess.run(
+            ["python3", "-B", os.path.join(root, "scripts", "sync_stats.py"), "--check"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            timeout=4,
+        )
+        if res.returncode == 0:
+            return res.stdout.strip()
+        drift = (res.stderr or res.stdout).strip().splitlines()[0]
+        return f"DRIFT_DETECTED ({drift})"
+    except Exception:
+        return "stats unavailable"
+
+
+def next_roadmap_items(root, limit=3):
+    path = os.path.join(root, "docs", "roadmap.md")
+    if not os.path.isfile(path):
+        return []
+    items = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            m = re.match(r"^\s*-\s+\[ \]\s+(.+)$", line)
+            if m:
+                items.append(m.group(1).strip())
+                if len(items) >= limit:
+                    break
+    return items
+
+
 def main():
     try:
         payload = json.load(sys.stdin)
@@ -65,21 +100,17 @@ def main():
 
     head = sh("git rev-parse --short HEAD", root) or "unknown"
     dirty = "dirty" if sh("git status --porcelain", root) else "clean"
-    util_m = sh("find crates/nix-util -maxdepth 1 -type f -name '*.blood' ! -name '*_tests.blood' ! -name 'lib.blood' ! -name 'package.blood' 2>/dev/null | wc -l", root) or "?"
-    util_os_m = sh("find crates/nix-util-os -maxdepth 1 -type f -name '*.blood' ! -name '*_tests.blood' ! -name 'lib.blood' ! -name 'package.blood' 2>/dev/null | wc -l", root) or "?"
-    store_m = sh("find crates/nix-store -maxdepth 1 -type f -name '*.blood' ! -name '*_tests.blood' ! -name 'lib.blood' ! -name 'package.blood' 2>/dev/null | wc -l", root) or "?"
-    store_os_m = sh("find crates/nix-store-os -maxdepth 1 -type f -name '*.blood' ! -name '*_tests.blood' ! -name 'lib.blood' ! -name 'package.blood' 2>/dev/null | wc -l", root) or "?"
-    expr_m = sh("find crates/nix-expr -maxdepth 1 -type f -name '*.blood' ! -name '*_tests.blood' ! -name 'lib.blood' ! -name 'package.blood' 2>/dev/null | wc -l", root) or "?"
-    tests = sh("grep -rn '^test \"' crates/*/*_tests.blood 2>/dev/null | wc -l", root) or "?"
     blood_ver = sh('PATH="$HOME/.blood/bin:$PATH" blood --version', root) or "blood not on PATH"
     update_note = check_latest_blood(blood_ver)
+    truth = live_truth(root)
+    next_items = next_roadmap_items(root, limit=3)
+    next_str = " | ".join(next_items) if next_items else "none"
 
     msg = (
-        f"bloody-nix context: HEAD={head} ({dirty}), "
-        f"crates=(nix_util:{util_m}, nix_util_os:{util_os_m}, nix_store:{store_m}, nix_store_os:{store_os_m}, nix_expr:{expr_m}), "
-        f"{tests} tests, toolchain={blood_ver}.{update_note} "
-        "Fast loop: ./scripts/check.sh --fast. Full gate: ./scripts/check.sh --sanitizers. Sync docs: python3 ./scripts/sync_stats.py --write. "
-        "Skills in .agents/skills/ (e2e-port-workflow, plan-and-search, port-nix-module, debug-blood, upgrade-blood, bloody-nix-audit, release-and-pages)."
+        f"bloody-nix context: HEAD={head} ({dirty}), {truth}, toolchain={blood_ver}.{update_note} "
+        f"Next [ ] roadmap items: {next_str}. "
+        "Gates enforced on commit/push (sync_stats.py --check + coverage_audit.sh + .githooks/pre-push). "
+        "Fast loop: ./scripts/check.sh --fast. Full gate: ./scripts/check.sh --sanitizers."
     )
     sys.stdout.write(json.dumps({
         "injectSteps": [

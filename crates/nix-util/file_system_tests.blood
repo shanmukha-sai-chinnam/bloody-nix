@@ -11,6 +11,9 @@ test "base_name_of matches upstream cases" {
     assert base_name_of("/dir//") == "dir"
     assert base_name_of("//") == ""
     assert base_name_of("solo") == "solo"
+    assert dir_of("/a/b/c") == .Some("/a/b")
+    assert dir_of("/top") == .Some("/")
+    assert dir_of("solo").is_none()
 }
 
 test "is_in_dir and is_dir_or_in_dir match upstream cases" {
