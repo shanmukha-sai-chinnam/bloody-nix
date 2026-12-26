@@ -1,0 +1,33 @@
+name: Bug report
+description: Report a parity divergence, crash, build failure, or BloodyOS bug
+labels: [bug]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Clear description of the bug or divergence vs Nix.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction
+      description: Input expression, CLI command, or config that reproduces the issue.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs observed output
+      description: Include `nix 2.35.6` / RFC output when relevant.
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Commit SHA & toolchain
+      placeholder: "e.g. 3a758e4, blood 0.0.23, NixOS-WSL / Ubuntu"
+    validations:
+      required: true

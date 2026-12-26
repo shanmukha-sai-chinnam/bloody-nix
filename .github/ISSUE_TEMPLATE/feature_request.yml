@@ -1,0 +1,17 @@
+name: Feature / port request
+description: Suggest an upstream Nix module, builtin, or BloodyOS capability
+labels: [enhancement]
+body:
+  - type: textarea
+    id: scope
+    attributes:
+      label: Upstream module or feature
+      description: Reference `NixOS/nix` file(s) or BloodyOS target behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Why is this needed?
+    validations:
+      required: true

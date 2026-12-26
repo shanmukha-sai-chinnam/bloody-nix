@@ -22,8 +22,16 @@ bloody-nix/
 ├── scripts/
 │   ├── check.sh
 │   ├── test_suite.sh
+│   ├── test_qemu.sh
+│   ├── test_hooks.py
 │   ├── build_rootfs.sh
 │   ├── release_artifacts.sh
+│   ├── sync_stats.py
+│   ├── coverage_audit.sh
+│   ├── debug_diff.py
+│   ├── diff_fuzz.py
+│   ├── upgrade_blood.sh
+│   ├── cleanup.sh
 │   └── bench.sh
 ├── spec/
 │   ├── syntax.md

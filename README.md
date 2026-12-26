@@ -59,7 +59,7 @@ See [Getting Started](docs/getting-started.md) for the full CLI list, WSL2 smoke
 - [Roadmap](docs/roadmap.md) — phase breakdown, upstream C++ inventory, and remaining work
 - [Architecture](docs/architecture.md) — layout, conventions, and intentional C++ differences
 - [Specs](spec/syntax.md) — Nix syntax/builtins and [store path / NAR / `.drv` rules](spec/store-paths.md)
-- [Testing](tests/README.md) · [Benchmarks](docs/benchmarks.md) · [AGENTS.md](AGENTS.md)
+- [Testing](tests/README.md) · [Benchmarks](docs/benchmarks.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [AGENTS.md](AGENTS.md)
 
 ## License
 
