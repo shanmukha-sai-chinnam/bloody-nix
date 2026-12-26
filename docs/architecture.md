@@ -142,7 +142,9 @@ bloody-nix/
     │   ├── package.blood
     │   ├── cgroup_os.blood
     │   ├── current_process_os.blood
+    │   ├── file_descriptor_os.blood
     │   ├── file_system_at.blood
+    │   ├── file_system_os.blood
     │   ├── linux_namespaces.blood
     │   ├── signals_os.blood
     │   ├── stream_descriptor.blood

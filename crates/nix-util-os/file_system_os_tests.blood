@@ -1,0 +1,56 @@
+namespace nix_util_os.file_system_os
+
+test "lstat_os, maybe_lstat_os, open_file_readonly, set_write_time_nofollow, move_path_os, delete_path_accounting" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemEnv, std.sys.FsSys } {
+        assert !default_temp_dir().is_empty()
+
+        let tmp = std.r#test.TempDir.with_prefix("bnix-fsos-")?
+        defer tmp.close_quiet()
+
+        let missing = tmp.join("missing")?
+        assert maybe_lstat_os(missing)?.is_none()
+
+        let tree = tmp.join("tree")?
+        std.sys.Fs.make_dir_all(tmp.join("tree/sub")?)?
+        let f1 = tmp.join("tree/sub/a.txt")?
+        {
+            let fd = open_new_file_for_write(f1, false)?
+            defer std.sys.Fs.close_quiet(move fd)
+            let _ = nix_util_os.file_descriptor_os.write_offset_fd(fd, std.bytes.of_str("1234567890").view_of(), 0u64)?
+        }
+
+        set_write_time_nofollow(f1, 1000i64, 1000i64)?
+        let st = lstat_os(f1)?
+        assert std.sys.stat_size(st) == 10i64
+
+        let ro_fd = open_file_readonly(f1, .DontFollow)?
+        std.sys.Fs.close_quiet(move ro_fd)
+
+        let moved = tmp.join("tree/sub/b.txt")?
+        move_path_os(f1, moved)?
+        assert maybe_lstat_os(f1)?.is_none()
+        assert maybe_lstat_os(moved)?.is_some()
+
+        // Symlink inside tree must not delete target outside tree.
+        let outside = tmp.join("keep.txt")?
+        std.sys.Fs.write(outside, std.bytes.of_str("safe"))?
+        std.sys.Fs.symlink(outside, tmp.join("tree/escape")?)?
+
+        let freed = delete_path_accounting(tree)?
+        assert freed >= 10u64
+        assert maybe_lstat_os(tree)?.is_none()
+        assert maybe_lstat_os(outside)?.is_some()
+
+        // Relative path rejected cleanly.
+        let rel_err = try {
+            let _ = delete_path_accounting("relative/path")?
+            false
+        } catch {
+            FsOsError.NotAbsolute { .. } => true
+            FsOsError.Errno { .. } => false
+            FsOsError.Io { .. } => false
+            FsOsError.At { .. } => false
+        }
+        assert rel_err
+    }
+}

@@ -1,0 +1,190 @@
+namespace nix_util_os.file_system_os
+
+// OS-level port of `src/libutil/unix/file-system.cc` (`421` lines).
+//
+// Reuses `nix_util.file_system.default_temp_dir`, `nix_util_os.file_system_at`,
+// `std.sys.Fs`, `std.sys.FsSys.lstat`, and `std.os.Libc` (zero raw C `extern`
+// symbols).
+//
+// Deferred:
+// - `chown(2)` (requires raw `chown` symbol).
+// - `CAP_DAC_OVERRIDE` `capget` optimization in `_deletePath` (always chmods
+//   unreadable/unwritable dirs to `u+rwx` before deletion).
+// - `movePath` `O_PATH` + `fchmodat(AT_EMPTY_PATH)` fallback on non-root dirs.
+
+/// Whether final path component symlinks should be followed when opening.
+@derive(Copy, Eq, Show)
+pub enum FinalSymlink {
+    Follow
+    DontFollow
+}
+
+/// Errors raised by OS-level file-system operations.
+@derive(Eq, Show)
+pub enum FsOsError {
+    NotAbsolute { path: str }
+    Errno { op: str, code: i32, path: str }
+    Io { op: str, err: std.sys.IoError }
+    At { err: nix_util_os.file_system_at.AtError }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn FsOsError.message(err: FsOsError) -> str {
+    match err {
+        .NotAbsolute { path } => "path must be absolute: '${path}'"
+        .Errno { op, code, path } => "${op} '${path}' failed (errno ${code})"
+        .Io { op, err: io } => "${op} (${nix_util.error.io_kind_label(io.kind)}): ${io.path}"
+        .At { err: a } => a.message()
+    }
+}
+
+/// Returns `$TMPDIR` or `"/tmp"` (reuses `nix_util.file_system.default_temp_dir`).
+pub fn default_temp_dir() -> str needs { std.sys.Env } {
+    nix_util.file_system.default_temp_dir()
+}
+
+/// Calls `lstat(2)` on `path` without following a trailing symlink
+/// (ports `nix::lstat`).
+pub fn lstat_os(path: str) -> std.sys.CStat needs { std.sys.FsSys } fails { FsOsError } {
+    let st = std.sys.CStat { words: [0i64; 18] }
+    let _ = std.sys.FsSys.lstat(path, mut st) catch {
+        errno => { fail .Errno { op: "lstat", code: errno.code, path: path.clone() } }
+    }
+    st
+}
+
+/// Calls `lstat(2)` on `path`, returning `None` on `ENOENT` or `ENOTDIR`
+/// (ports `nix::maybeLstat`).
+pub fn maybe_lstat_os(path: str) -> Option<std.sys.CStat> needs { std.sys.FsSys } fails { FsOsError } {
+    let st = std.sys.CStat { words: [0i64; 18] }
+    let res: Result<i32, std.os.Errno> = try {
+        .Ok(std.sys.FsSys.lstat(path, mut st)?)
+    } catch {
+        err => .Err(err)
+    }
+    match res {
+        .Ok(_) => .Some(st)
+        .Err(errno) => {
+            if errno.code == std.os.ENOENT || errno.code == std.os.ENOTDIR {
+                .None
+            } else {
+                fail .Errno { op: "lstat", code: errno.code, path: path.clone() }
+            }
+        }
+    }
+}
+
+/// Opens a file read-only, optionally rejecting a trailing symlink
+/// (ports `nix::openFileReadonly`).
+pub fn open_file_readonly(
+    path: str,
+    final_symlink: FinalSymlink,
+) -> std.os.Fd from {} needs { std.sys.Fs } fails { FsOsError } {
+    let how = match final_symlink {
+        .Follow => std.sys.OpenHow.Read
+        .DontFollow => std.sys.OpenHow.ReadNonBlockNoFollow
+    }
+    std.sys.Fs.open(path, how) catch {
+        err => { fail .Io { op: "open read-only", err: err } }
+    }
+}
+
+/// Opens or creates a file for writing (ports `nix::openNewFileForWrite`).
+pub fn open_new_file_for_write(
+    path: str,
+    truncate_existing: bool,
+) -> std.os.Fd from {} needs { std.sys.Fs } fails { FsOsError } {
+    let how = if truncate_existing {
+        std.sys.OpenHow.ReadWriteCreateTrunc
+    } else {
+        std.sys.OpenHow.ReadWriteCreateNew
+    }
+    std.sys.Fs.open(path, how) catch {
+        err => { fail .Io { op: "open for write", err: err } }
+    }
+}
+
+/// Sets access and modification times on `path` without following symlinks
+/// (ports `nix::setWriteTime`).
+pub fn set_write_time_nofollow(
+    path: str,
+    accessed_sec: i64,
+    modified_sec: i64,
+) needs { std.sys.Fs } fails { FsOsError } {
+    let atime = std.sys.FileTime.At { value: std.time.Timestamp { ns: accessed_sec * 1_000_000_000i64 } }
+    let mtime = std.sys.FileTime.At { value: std.time.Timestamp { ns: modified_sec * 1_000_000_000i64 } }
+    std.sys.Fs.set_times_nofollow(path, atime, mtime) catch {
+        err => { fail .Io { op: "utimensat nofollow", err: err } }
+    }
+}
+
+/// Renames `src` to `dst` atomically on the same filesystem (ports `nix::movePath`).
+pub fn move_path_os(src: str, dst: str) needs { std.sys.Fs } fails { FsOsError } {
+    std.sys.Fs.rename(src, dst) catch {
+        err => { fail .Io { op: "rename", err: err } }
+    }
+}
+
+priv fn delete_recursive_at(
+    parent_fd: std.os.DirFd,
+    name: str,
+    mut bytes_freed: u64,
+) needs { std.os.Libc } fails { FsOsError } {
+    let .Some(st) = nix_util_os.file_system_at.maybe_fstat_at(parent_fd, name) catch {
+        err => { fail .At { err: err } }
+    } else {
+        return
+    }
+    let mode = std.sys.stat_mode(st)
+    let is_dir = (mode & 0o170000u16) == 0o040000u16
+    if !is_dir {
+        let nlink = std.sys.stat_nlink(st)
+        if nlink <= 2u64 {
+            let sz = std.sys.stat_size(st)
+            if sz > 0i64 {
+                bytes_freed += sz.to_u64()
+            }
+        }
+        nix_util_os.file_system_at.unlink_at(parent_fd, name, false) catch {
+            err => { fail .At { err: err } }
+        }
+        return
+    }
+
+    let child_dir = nix_util_os.file_system_at.open_dir_at(parent_fd, name) catch {
+        err => { fail .At { err: err } }
+    }
+    defer std.os.DirFd.close_quiet(move child_dir)
+    let entries = nix_util_os.file_system_at.list_dir(child_dir) catch {
+        err => { fail .At { err: err } }
+    }
+    for i in 0..entries.len() {
+        let ename = entries[i].name
+        if ename == "." || ename == ".." {
+            continue
+        }
+        delete_recursive_at(child_dir, ename, mut bytes_freed)?
+    }
+    nix_util_os.file_system_at.unlink_at(parent_fd, name, true) catch {
+        err => { fail .At { err: err } }
+    }
+}
+
+/// Recursively deletes an absolute `path` via `*at` calls without following
+/// symlinks, returning an estimate of bytes freed (ports `nix::deletePath`).
+pub fn delete_path_accounting(path: str) -> u64 needs { std.os.Libc } fails { FsOsError } {
+    if !path.starts_with("/") {
+        fail .NotAbsolute { path: path.clone() }
+    }
+    let .Some(parent) = nix_util.file_system.dir_of(path) else {
+        fail .NotAbsolute { path: path.clone() }
+    }
+    let leaf = nix_util.file_system.base_name_of(path)
+    let parent_fd = nix_util_os.file_system_at.open_dir(parent) catch {
+        err => { fail .At { err: err } }
+    }
+    defer std.os.DirFd.close_quiet(move parent_fd)
+    let freed: u64 = 0u64
+    delete_recursive_at(parent_fd, leaf, mut freed)?
+    freed
+}

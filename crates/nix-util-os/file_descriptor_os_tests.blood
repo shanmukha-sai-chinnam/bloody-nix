@@ -1,0 +1,44 @@
+namespace nix_util_os.file_descriptor_os
+
+test "open_null_fd, descriptor_to_path, list_open_fds_above, pread/pwrite/lseek/fsync/copy_file_range" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemEnv } {
+        assert descriptor_to_path(STDIN_FILENO) == "<stdin>"
+        assert descriptor_to_path(STDOUT_FILENO) == "<stdout>"
+        assert descriptor_to_path(STDERR_FILENO) == "<stderr>"
+        assert descriptor_to_path(99999i32) == "<fd 99999>"
+
+        let null_fd = open_null_fd()?
+        std.sys.Fs.close_quiet(move null_fd)
+
+        let open_fds = list_open_fds_above(STDERR_FILENO)?
+        assert open_fds.len() >= 0u64
+
+        let tmp = std.r#test.TempDir.with_prefix("bnix-fdos-")?
+        defer tmp.close_quiet()
+        let src_path = tmp.join("src.bin")?
+        let dst_path = tmp.join("dst.bin")?
+        std.sys.Fs.write(src_path, std.bytes.of_str("bloody-fd-data"))?
+
+        let src_fd = std.sys.Fs.open(src_path, .Read)?
+        defer std.sys.Fs.close_quiet(move src_fd)
+        assert get_file_size(src_fd)? == 14u64
+
+        let buf = [0u8; 6]
+        let n = read_offset_fd(src_fd, 7u64, mut buf)?
+        assert n == 6u64
+        assert std.text.from_utf8_slice(buf[0..6])? == "fd-dat"
+
+        let cur = seek_fd(src_fd, 0i64, 0i32)?
+        assert cur == 0u64
+        let dst_fd = std.sys.Fs.open(dst_path, .ReadWriteCreateTrunc)?
+        defer std.sys.Fs.close_quiet(move dst_fd)
+        let copied = copy_file_range_all(src_fd, dst_fd)?
+        if copied is .Some(bytes) {
+            assert bytes == 14u64
+        }
+        let wrote = write_offset_fd(dst_fd, std.bytes.of_str("!").view_of(), 14u64)?
+        assert wrote == 1u64
+        sync_descriptor(dst_fd)?
+        assert get_file_size(dst_fd)? == 15u64
+    }
+}

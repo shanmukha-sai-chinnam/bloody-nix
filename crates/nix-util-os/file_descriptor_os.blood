@@ -1,0 +1,144 @@
+namespace nix_util_os.file_descriptor_os
+
+// OS-level port of `src/libutil/unix/file-descriptor.cc` (`357` lines).
+//
+// Zero raw C `extern` symbols: wraps Blood's `std.os.Fd.{read, pread, pwrite,
+// fstat, lseek}`, `std.os.copy_file_range_all`, `std.sys.Fs.{open, sync,
+// read_link, list}`, and `std.os.Libc`.
+//
+// Deferred (require raw `fcntl`/`pipe2`/`close_range` C symbols beyond `std.os`):
+// - `dupDescriptor` (`F_DUPFD_CLOEXEC`), `closeOnExec` (`FD_CLOEXEC`),
+//   `Pipe::create` / `unix::SelfPipe`, and `close_range(2)` syscall (safe
+//   `/proc/self/fd/` listing helper `list_open_fds_above` provided here).
+
+pub const STDIN_FILENO: i32 = 0i32
+pub const STDOUT_FILENO: i32 = 1i32
+pub const STDERR_FILENO: i32 = 2i32
+
+/// Errors raised by OS-level descriptor operations.
+@derive(Eq, Show)
+pub enum FdOsError {
+    Errno { op: str, code: i32 }
+    Io { op: str, err: std.sys.IoError }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn FdOsError.message(err: FdOsError) -> str {
+    match err {
+        .Errno { op, code } => "${op} failed (errno ${code})"
+        .Io { op, err: io } => "${op} (${nix_util.error.io_kind_label(io.kind)}): ${io.path}"
+    }
+}
+
+/// Returns the byte length of the regular file backing `fd`
+/// (ports `nix::getFileSize`).
+pub fn get_file_size(fd: std.os.Fd) -> u64 needs { std.os.Libc } fails { FdOsError } {
+    let st = std.os.Fd.fstat(fd) catch {
+        err => { fail .Errno { op: "fstat", code: err.code } }
+    }
+    let sz = std.sys.stat_size(st)
+    if sz < 0i64 { 0u64 } else { sz.to_u64() }
+}
+
+/// Reads up to `buf.len()` bytes from `fd` (ports `nix::read`).
+pub fn read_fd(fd: std.os.Fd, mut buf: [u8]) -> u64 needs { std.os.Libc } fails { FdOsError } {
+    std.os.Fd.read(fd, mut buf) catch {
+        err => { fail .Errno { op: "read", code: err.code } }
+    }
+}
+
+/// Reads up to `buf.len()` bytes from `fd` at `offset` without moving the cursor
+/// (ports `nix::readOffset`).
+pub fn read_offset_fd(
+    fd: std.os.Fd,
+    offset: u64,
+    mut buf: [u8],
+) -> u64 needs { std.os.Libc } fails { FdOsError } {
+    std.os.Fd.pread(fd, mut buf, offset) catch {
+        err => { fail .Errno { op: "pread", code: err.code } }
+    }
+}
+
+/// Writes `buf` to `fd` at `offset` without moving the cursor.
+pub fn write_offset_fd(
+    fd: std.os.Fd,
+    buf: [u8],
+    offset: u64,
+) -> u64 needs { std.os.Libc } fails { FdOsError } {
+    std.os.Fd.pwrite(fd, buf, offset) catch {
+        err => { fail .Errno { op: "pwrite", code: err.code } }
+    }
+}
+
+/// Repositions the file offset of `fd` (ports `nix::seek`).
+pub fn seek_fd(
+    fd: std.os.Fd,
+    offset: i64,
+    whence: i32,
+) -> u64 needs { std.os.Libc } fails { FdOsError } {
+    std.os.Fd.lseek(fd, offset, whence) catch {
+        err => { fail .Errno { op: "lseek", code: err.code } }
+    }
+}
+
+/// Flushes file data and metadata for `fd` (ports `nix::syncDescriptor`).
+pub fn sync_descriptor(fd: std.os.Fd) needs { std.sys.Fs } fails { FdOsError } {
+    std.sys.Fs.sync(fd, .Stable) catch {
+        err => { fail .Io { op: "fsync", err: err } }
+    }
+}
+
+/// Opens `/dev/null` read-write with close-on-exec (ports `nix::openNullFD`).
+pub fn open_null_fd() -> std.os.Fd from {} needs { std.sys.Fs } fails { FdOsError } {
+    std.sys.Fs.open("/dev/null", .ReadWrite) catch {
+        err => { fail .Io { op: "opening '/dev/null'", err: err } }
+    }
+}
+
+/// Resolves a numeric file descriptor to its display path via `/proc/self/fd/<fd>`
+/// (ports `nix::descriptorToPath` from `unix/file-system.cc`).
+pub fn descriptor_to_path(raw_fd: i32) -> str needs { std.sys.Fs } {
+    if raw_fd == STDIN_FILENO {
+        return "<stdin>"
+    }
+    if raw_fd == STDOUT_FILENO {
+        return "<stdout>"
+    }
+    if raw_fd == STDERR_FILENO {
+        return "<stderr>"
+    }
+    let link = "/proc/self/fd/${raw_fd}"
+    let target = std.sys.Fs.read_link(link) catch {
+        std.sys.IoError { .. } => { return "<fd ${raw_fd}>" }
+    }
+    target
+}
+
+/// Lists numeric open file descriptors strictly greater than `min_fd` via
+/// `/proc/self/fd/` without closing during iteration (matching `unix::closeExtraFDs`).
+pub fn list_open_fds_above(min_fd: i32) -> Vec<i32> needs { std.sys.Fs } fails { FdOsError } {
+    let entries = std.sys.Fs.list("/proc/self/fd") catch {
+        err => { fail .Io { op: "list /proc/self/fd", err: err } }
+    }
+    let out = Vec.new<i32>()
+    for i in 0..entries.len() {
+        if nix_util.util.string_to_i64(entries[i].name) is .Some(n) {
+            if n > min_fd.to_i64() && n <= i32.MAX.to_i64() {
+                out.push(n.to_i32())
+            }
+        }
+    }
+    out
+}
+
+/// Attempts an in-kernel `copy_file_range(2)` copy from `src_fd` to `dst_fd`,
+/// returning `None` when unsupported on the underlying filesystem
+/// (ports `nix::tryCopyFdRangeFast`).
+pub fn copy_file_range_all(
+    src_fd: std.os.Fd,
+    dst_fd: std.os.Fd,
+) -> Option<u64> needs { std.os.Libc } fails { FdOsError } {
+    std.os.copy_file_range_all(src_fd, dst_fd) catch {
+        err => { fail .Errno { op: "copy_file_range", code: err.code } }
+    }
+}
