@@ -59,18 +59,20 @@ blood build bloody_init.main --release -o "$SBIN_DIR/bloody-init"
 # Copy declarative OS modules & target manifest evaluated by bloody-nix-eval.
 cp -r "$ROOT_DIR/os/modules" "$ROOT_DIR/os/pkgs" "$ROOT_DIR/os/targets" "$ROOTFS/share/bloody/os/"
 
-# Render initial system generation via bloody-switch and validate service table via bloody-init.
-SYS_GEN1="$ROOTFS/nix/store/00000000000000000000000000000000-bloodyos-system-0.1"
-"$BIN_DIR/bloody-switch" init-etc "$SYS_GEN1" "$HOSTNAME"
-printf 'control-plane\t/bin/bloody-switch list-generations\tnever\t0\n' > "$ROOTFS/etc/bloody/services.tsv"
-"$SBIN_DIR/bloody-init" --check "$ROOTFS/etc/bloody/services.tsv"
-
-# Populate /etc files directly from generation 1 (relative symlinks inside rootfs).
-"$BIN_DIR/bloody-switch" switch \
+# Render initial system generation declaratively via bloody-switch rebuild itself,
+# and validate the service table via bloody-init.
+TARGET_CFG="$ROOTFS/share/bloody/os/targets/$TARGET/config.nix"
+REBUILD_OUT="$("$BIN_DIR/bloody-switch" rebuild \
+  --store "$ROOTFS/nix/store" \
   --profile "$ROOTFS/nix/var/nix/profiles/system" \
   --current "$ROOTFS/run/current-system" \
   --etc "$ROOTFS/etc" \
-  "$SYS_GEN1"
+  "$TARGET_CFG")"
+echo "$REBUILD_OUT"
+SYS_GEN1="$(printf '%s\n' "$REBUILD_OUT" | sed -n 's/.*(\(.*\))/\1/p')"
+test -n "$SYS_GEN1" && test -d "$SYS_GEN1" || { echo "error: could not determine gen1 path from: $REBUILD_OUT" >&2; exit 1; }
+printf 'control-plane\t/bin/bloody-switch list-generations\tnever\t0\n' > "$ROOTFS/etc/bloody/services.tsv"
+"$SBIN_DIR/bloody-init" --check "$ROOTFS/etc/bloody/services.tsv"
 # Rewrite host-prefixed symlinks produced during staging into rootfs-relative absolute links.
 python3 -B - "$ROOTFS" "$SYS_GEN1" <<'PY'
 import os, pathlib, sys
@@ -167,8 +169,8 @@ if [[ -n "$COREUTILS_BIN" ]]; then
   done
 fi
 
-# Bundle essential interactive POSIX tools (grep, sed, awk, find, xargs, tar, gzip).
-for tool in grep sed awk find xargs tar gzip; do
+# Bundle essential interactive POSIX tools plus curl (HTTPS) and ip (networking).
+for tool in grep sed awk find xargs tar gzip curl ip; do
   if [[ -e "$BIN_DIR/$tool" || -L "$BIN_DIR/$tool" ]]; then
     continue
   fi
@@ -210,6 +212,30 @@ copy_elf_deps() {
 for b in "$BIN_DIR"/* "$SBIN_DIR"/*; do
   [[ -f "$b" && ! -L "$b" ]] || continue
   copy_elf_deps "$b"
+done
+
+# Bundle glibc NSS modules (for DNS resolution via /etc/nsswitch.conf) matching
+# every glibc store path already pulled in by copy_elf_deps.
+for gdir in "$ROOTFS"/nix/store/*-glibc-*/lib; do
+  [[ -d "$gdir" ]] || continue
+  host_gdir="${gdir#"$ROOTFS"}"
+  for nss in libnss_dns.so.2 libnss_files.so.2 libresolv.so.2; do
+    if [[ -e "$host_gdir/$nss" && ! -e "$gdir/$nss" ]]; then
+      cp -L "$host_gdir/$nss" "$gdir/$nss"
+      chmod 0755 "$gdir/$nss"
+    fi
+  done
+done
+
+# Bundle TLS root CA certificates so curl HTTPS works inside BloodyOS.
+for ca in /etc/ssl/certs/ca-bundle.crt /etc/ssl/certs/ca-certificates.crt; do
+  if [[ -r "$ca" ]]; then
+    mkdir -p "$ROOTFS/etc/ssl/certs"
+    cp -L "$ca" "$ROOTFS/etc/ssl/certs/ca-bundle.crt"
+    chmod 0644 "$ROOTFS/etc/ssl/certs/ca-bundle.crt"
+    ln -sfn ca-bundle.crt "$ROOTFS/etc/ssl/certs/ca-certificates.crt"
+    break
+  fi
 done
 
 # Ensure non-root users (e.g., default WSL user 'bloody') can read /etc, gen1, and /share,

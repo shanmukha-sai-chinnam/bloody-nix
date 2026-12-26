@@ -87,7 +87,7 @@ jobs:
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/release/* dist/os/* --clobber
+            echo "release $TAG already exists; skipping upload to avoid overwriting pre-verified assets"
           else
             gh release create "$TAG" dist/release/* dist/os/* --title "bloody-nix $TAG" --generate-notes
           fi

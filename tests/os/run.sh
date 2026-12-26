@@ -39,7 +39,8 @@ echo "==> 2. Archive symlink & permission audit"
 LIST="$(tar -tvzf "$ARCHIVE")"
 BAD_LINKS="$(printf '%s\n' "$LIST" | grep -E ' -> .*/tmp/' || true)"
 test -z "$BAD_LINKS" || { echo "FAIL: /tmp symlink leak: $BAD_LINKS" >&2; exit 1; }
-printf '%s\n' "$LIST" | grep -E '\./nix/store/00000000000000000000000000000000-bloodyos-system-0\.1/etc/(hostname|wsl\.conf|passwd|group)$' | grep -qv '^-rw-r--r--' && { echo "FAIL: bad /etc mode" >&2; exit 1; } || true
+printf '%s\n' "$LIST" | grep -E '\./nix/store/[0-9a-z]{32}-bloodyos-system-0\.1/etc/(hostname|wsl\.conf|passwd|group)$' | grep -qv '^-rw-r--r--' && { echo "FAIL: bad /etc mode" >&2; exit 1; } || true
+printf '%s\n' "$LIST" | grep -qE '^-rw-r--r--.*\./nix/store/[0-9a-z]{32}-bloodyos-system-0\.1/etc/hostname$' || { echo "FAIL: missing hashed gen1 /etc/hostname" >&2; exit 1; }
 printf '%s\n' "$LIST" | grep -q '^-rw-r--r--.*\./etc/bloody/services\.tsv$' || { echo "FAIL: services.tsv not 0644" >&2; exit 1; }
 echo "ok: zero symlink leaks, store /etc + services.tsv are 0644"
 
@@ -112,11 +113,17 @@ if command -v unshare >/dev/null 2>&1 && command -v chroot >/dev/null 2>&1 && un
   if [[ -x "$EX/bin/ls" ]]; then
     unshare -rU chroot "$EX" /bin/ls /bin >/dev/null
   fi
-  for tool in grep sed awk find xargs tar gzip; do
+  for tool in grep sed awk find xargs tar gzip curl; do
     if [[ -x "$EX/bin/$tool" ]]; then
       unshare -rU chroot "$EX" "/bin/$tool" --version >/dev/null
     fi
   done
+  if [[ -x "$EX/bin/ip" ]]; then
+    unshare -rU chroot "$EX" /bin/ip -V >/dev/null
+  fi
+  if [[ -f "$EX/etc/ssl/certs/ca-bundle.crt" ]]; then
+    unshare -rU chroot "$EX" /bin/grep -q '^export SSL_CERT_FILE=' /etc/profile
+  fi
   unshare -rU chroot "$EX" /bin/bloody-nix-hash --version >/dev/null
   unshare -rU chroot "$EX" /bin/bloody-nix-eval --json --file /share/bloody/os/targets/wsl-x86_64/config.nix >/dev/null
   unshare -rU chroot "$EX" /bin/bloody-nix-store --version >/dev/null
@@ -126,9 +133,19 @@ if command -v unshare >/dev/null 2>&1 && command -v chroot >/dev/null 2>&1 && un
   unshare -rmU bash -c "mount --bind /dev/null '$EX/dev/null' && chroot '$EX' /sbin/bloody-init --run /etc/bloody/services.tsv" | grep -q 'ServiceState.Stopped'
   rm -f "$EX/dev/null"
   unshare -rU chroot "$EX" /bin/bloody-switch rebuild --dry-run /share/bloody/os/targets/wsl-x86_64/config.nix | grep -q '^dry-run: /nix/store/.*-bloodyos-system-0.1 '
-  unshare -rU chroot "$EX" /bin/bloody-switch rebuild --store /tmp/s --profile /tmp/p/system --current /tmp/cur --etc /tmp/etc /share/bloody/os/targets/wsl-x86_64/config.nix | grep -q '^rebuilt and switched to generation 1 '
-  unshare -rU chroot "$EX" /bin/sh -c 'test "$(cat /tmp/etc/hostname)" = "bloodyos" && rm -rf /tmp/s /tmp/p /tmp/cur /tmp/etc'
-  echo "ok: self-contained chroot passed (/bin/sh + tools + all 5 Blood binaries + rebuild + services.tsv)"
+  unshare -rU chroot "$EX" /bin/sh -eu -c '
+    cp -r /share/bloody/os /tmp/os-mut
+    bloody-switch rebuild --store /tmp/s --profile /tmp/p/system --current /tmp/cur --etc /tmp/etc /tmp/os-mut/targets/wsl-x86_64/config.nix | grep -q "^rebuilt and switched to generation 1 "
+    test "$(cat /tmp/etc/hostname)" = "bloodyos"
+    sed -i "s/\"bloodyos\"/\"bloodyos-v2\"/" /tmp/os-mut/modules/system.nix
+    bloody-switch rebuild --store /tmp/s --profile /tmp/p/system --current /tmp/cur --etc /tmp/etc /tmp/os-mut/targets/wsl-x86_64/config.nix | grep -q "^rebuilt and switched to generation 2 "
+    test "$(cat /tmp/etc/hostname)" = "bloodyos-v2"
+    bloody-switch rollback --profile /tmp/p/system --current /tmp/cur --etc /tmp/etc | grep -q "^rolled back to generation 1$"
+    test "$(cat /tmp/etc/hostname)" = "bloodyos"
+    bloody-switch gc --profile /tmp/p/system --keep 1 >/dev/null
+    rm -rf /tmp/os-mut /tmp/s /tmp/p /tmp/cur /tmp/etc
+  '
+  echo "ok: self-contained chroot passed (/bin/sh + tools + curl/ip/CA + rebuild mutation/rollback/gc)"
 else
   echo "skip: unshare -rmU chroot unavailable in this environment"
 fi
