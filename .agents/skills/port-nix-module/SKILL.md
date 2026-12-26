@@ -43,4 +43,4 @@ Follow every step in order. Do not skip reading upstream files or updating docs.
 6. **Verify and update docs**
    - Run `./scripts/check.sh` (must exit 0 with `0 lint findings`).
    - If touching CLI code, build and test the binary: `blood build bloody_nix_hash.main --release -o /tmp/bloody-nix-hash`.
-   - Update `README.md`, `docs/roadmap.md` (with C++ line counts), `docs/architecture.md`, and `docs/index.html` stats if counts changed.
+   - Update `README.md`, `docs/roadmap.md` (with C++ line counts), and `docs/architecture.md` stats if counts changed.

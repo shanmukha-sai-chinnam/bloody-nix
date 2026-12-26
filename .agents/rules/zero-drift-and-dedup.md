@@ -8,7 +8,7 @@ Before committing or pushing any change to `bloody-nix`:
 
 1. **Doc & spec sync (enforced automatically by `PreToolUse` hook + CI):**
    - Run `python3 -B ./scripts/sync_stats.py --write` whenever modules, tests, builtins, fixtures, fuzz tests, or `workspace.blood` crates change.
-   - Confirm `python3 -B ./scripts/sync_stats.py --check` passes across `README.md`, `SECURITY.md`, `AGENTS.md`, `spec/syntax.md`, `docs/index.html`, `docs/roadmap.md`, and `tests/README.md`.
+   - Confirm `python3 -B ./scripts/sync_stats.py --check` passes across `README.md`, `SECURITY.md`, `AGENTS.md`, `spec/syntax.md`, `docs/roadmap.md`, and `tests/README.md`.
    - When changing CLI subcommands, evaluator capabilities, or module layout, update `spec/syntax.md`, `spec/store-paths.md`, and `docs/architecture.md` in the same commit.
 
 2. **No duplicated helpers:**
@@ -17,4 +17,4 @@ Before committing or pushing any change to `bloody-nix`:
 
 3. **Keep `git status` clean and verify every push:**
    - Run `./scripts/check.sh` (and `--sanitizers` for memory/wire/evaluator changes) before pushing.
-   - Confirm `ci.yml` (and `pages.yml` when `docs/**` changed) succeed on GitHub Actions.
+   - Confirm `ci.yml` succeeds on GitHub Actions.

@@ -128,22 +128,10 @@ check_scripts_and_docs() {
     python3 ./scripts/sync_stats.py --check
     python3 -B ./scripts/test_hooks.py
     python3 - <<'PY'
-import re, xml.etree.ElementTree as ET
+import xml.etree.ElementTree as ET
 ET.parse("docs/assets/bloody-nix-logo.svg")
-html = open("docs/index.html", encoding="utf-8").read()
-scripts = re.findall(r"<script[^>]*>(.*?)</script>", html, re.S)
-assert scripts, "docs/index.html missing inline script"
-print(f"docs assets ok: SVG valid, {len(scripts)} script block(s)")
+print("docs assets ok: SVG valid")
 PY
-    if command -v node >/dev/null 2>&1; then
-      python3 - "$TMP_CLI/bnix_ci_pages.js" <<'PY'
-import re, sys
-html = open("docs/index.html", encoding="utf-8").read()
-open(sys.argv[1], "w", encoding="utf-8").write("\n".join(re.findall(r"<script[^>]*>(.*?)</script>", html, re.S)))
-PY
-      node --check "$TMP_CLI/bnix_ci_pages.js"
-      echo "inline JS ok"
-    fi
   fi
 }
 run_stage "scripts, docs & asset checks" check_scripts_and_docs

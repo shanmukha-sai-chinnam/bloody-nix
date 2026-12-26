@@ -17,8 +17,7 @@ bloody-nix/
 │       ├── port-nix-module/SKILL.md
 │       └── release-and-pages/SKILL.md
 ├── .github/workflows/
-│   ├── ci.yml
-│   └── pages.yml
+│   └── ci.yml
 ├── scripts/
 │   ├── check.sh
 │   ├── test_suite.sh
@@ -36,8 +35,6 @@ bloody-nix/
 │   ├── eval/
 │   └── store/
 ├── docs/
-│   ├── .nojekyll
-│   ├── index.html
 │   ├── assets/bloody-nix-logo.svg
 │   ├── architecture.md
 │   ├── benchmarks.md

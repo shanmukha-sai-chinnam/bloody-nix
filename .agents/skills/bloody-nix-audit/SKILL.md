@@ -46,4 +46,4 @@ Run every check below and fix all real bugs discovered (with regression tests).
    - Remove `/tmp/bnh_audit` and temp dirs on exit.
 
 6. **Doc consistency**
-   - Confirm module count, test count, and C++ line counts match across `README.md`, `docs/roadmap.md`, `docs/architecture.md`, and `docs/index.html`.
+   - Confirm module count, test count, and C++ line counts match across `README.md`, `docs/roadmap.md`, and `docs/architecture.md`.

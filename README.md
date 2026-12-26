@@ -13,9 +13,6 @@
   <a href="https://github.com/shanmukha-sai-chinnam/bloody-nix/actions/workflows/ci.yml">
     <img src="https://github.com/shanmukha-sai-chinnam/bloody-nix/actions/workflows/ci.yml/badge.svg" alt="CI" />
   </a>
-  <a href="https://shanmukha-sai-chinnam.github.io/bloody-nix/">
-    <img src="https://img.shields.io/badge/demo-bloody--nix-9e0014?style=flat" alt="Live Page" />
-  </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/license-LGPL--2.1--or--later-4c1?style=flat" alt="License" />
   </a>

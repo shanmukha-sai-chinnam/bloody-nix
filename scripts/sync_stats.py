@@ -274,37 +274,6 @@ def main():
         write,
     )
     errors += replace_exact(
-        os.path.join(root, "docs/index.html"),
-        [
-            (
-                "og:description",
-                r'\d+ modules across \d+ crates \(nix_util, nix_util_os, nix_store, nix_store_os, nix_expr, nix_builder(?:, nix_fetchers)?\), \d+/\d+ tests passing\.',
-                f"{total_m} modules across {crate_n} crates (nix_util, nix_util_os, nix_store, nix_store_os, nix_expr, nix_builder, nix_fetchers), {total_t}/{total_t} tests passing.",
-            ),
-            (
-                "drawer modules",
-                r"<strong>\d+</strong><span>Modules Ported</span>",
-                f"<strong>{total_m}</strong><span>Modules Ported</span>",
-            ),
-            (
-                "drawer tests",
-                r"<strong>\d+/\d+</strong><span>Tests Passing</span>",
-                f"<strong>{total_t}/{total_t}</strong><span>Tests Passing</span>",
-            ),
-            (
-                "badge modules",
-                r"<b>\d+</b> modules",
-                f"<b>{total_m}</b> modules",
-            ),
-            (
-                "badge tests",
-                r"<b>\d+ / \d+</b> tests passing",
-                f"<b>{total_t} / {total_t}</b> tests passing",
-            ),
-        ],
-        write,
-    )
-    errors += replace_exact(
         os.path.join(root, "tests/README.md"),
         [
             (

@@ -3,7 +3,6 @@
 Incremental port of [Nix](https://github.com/NixOS/nix) (C++) to [Blood](https://github.com/anomalyco/blood).
 
 - **Repository:** `https://github.com/shanmukha-sai-chinnam/bloody-nix` (`main`)
-- **Live page:** `https://shanmukha-sai-chinnam.github.io/bloody-nix/`
 - **Workspace:** `workspace.blood` (`crates/nix-util`, `crates/nix-util-os`, `crates/nix-store`, `crates/nix-store-os`, `crates/nix-expr`, `crates/nix-builder`, `crates/nix-fetchers`, `crates/bloody-nix-hash`, `crates/bloody-nix-eval`, `crates/bloody-nix-store`, `crates/bloody-switch`, `crates/bloody-init`)
 - **Reference C++ checkout (git-ignored):** `upstream/nix` at commit `1e58ec10a440517a3ff81decac8d501f369ac3d6` (sparse: `src/libutil`, `src/libutil-tests`, `src/libstore`, `src/libexpr`)
 - **Toolchain:** Blood `0.0.23` (`~/.blood/bin/blood`), Nix `2.35.6`, Clang `21.1.8`, glibc `2.44`, binutils `2.46` (`ld.bfd`)
@@ -44,7 +43,7 @@ Keep doc counts synced automatically with `python3 ./scripts/sync_stats.py --wri
 ## Scripts (`scripts/`)
 
 - `./scripts/check.sh [--fast] [--sanitizers] [--skip-cli] [--filter PAT]` — timed gate (`--fast` ~2s warm; full runs check, lint, VM/native/sanitizers, CLI smoke, `test_suite.sh`, `bash -n`, `py_compile`, `sync_stats.py --check`, docs, audit)
-- `./scripts/sync_stats.py [--check | --write]` — validates or updates module/test/builtin/fixture/tree/CLI parity across `README.md`, `SECURITY.md`, `AGENTS.md`, `spec/syntax.md`, `docs/architecture.md`, `docs/index.html`, `docs/roadmap.md`, and `tests/README.md`
+- `./scripts/sync_stats.py [--check | --write]` — validates or updates module/test/builtin/fixture/tree/CLI parity across `README.md`, `SECURITY.md`, `AGENTS.md`, `spec/syntax.md`, `docs/architecture.md`, `docs/roadmap.md`, and `tests/README.md`
 - `./scripts/test_suite.sh [--fuzz]` — golden, negative-span, store, `lib/*.nix`, `tests/lang/`, `tests/integration/run.sh`, `scripts/diff_fuzz.py`, VM fuzz lane
 - `./scripts/debug_diff.py` / `./scripts/diff_fuzz.py` — minimize and fuzz expression parity against `nix 2.35.6`
 - `./scripts/coverage_audit.sh` — crate/module/test/fixture counts, upstream `.cc` inventory, untested modules, smell & duplicate-helper scan
@@ -65,7 +64,7 @@ Keep doc counts synced automatically with `python3 ./scripts/sync_stats.py --wri
    - Use `std.bytes.Bytes.with_capacity` + `push_bytes` instead of byte-by-byte or `O(N²)` copy loops.
    - No `empty_catch_swallow` or `silent_catch`; propagate with `?` or return an explicit fallback/error.
 5. **Tests & parity:** port upstream tests plus empty, boundary, invalid-input, trailing-byte, and `nix 2.35.6` / `git` / RFC cross-checks.
-6. **Docs:** update `README.md`, `docs/roadmap.md` (with C++ line counts), `docs/architecture.md`, and `docs/index.html` stats when counts change.
+6. **Docs:** update `README.md`, `docs/roadmap.md` (with C++ line counts), and `docs/architecture.md` stats when counts change.
 
 ## Blood 0.0.23 Gotchas
 
