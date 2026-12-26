@@ -711,10 +711,8 @@ priv fn parse_atom(mut s: State) -> nix_expr.ast.ExprId fails { ParseError } {
     }
 }
 
-/// Dedents a Nix indented (`''...''`) string matching upstream `stripIndentation`.
-pub fn dedent_indented(s: str) -> str {
-    let bytes = std.bytes.of_str(s)
-    let bv = bytes.view_of()
+/// Dedents a Nix indented (`''...''`) byte sequence matching upstream `stripIndentation`.
+pub fn dedent_indented_bytes(bv: [u8]) -> Vec<u8> {
     let n = bv.len()
     let has_nl = for k in 0..n {
         if bv[k] == '\n' {
@@ -724,7 +722,9 @@ pub fn dedent_indented(s: str) -> str {
         false
     }
     if !has_nl {
-        return s.clone()
+        let copy = std.bytes.Bytes.with_capacity(n)
+        copy.push_bytes(bv)
+        return copy.into_vec()
     }
     let start: u64 = 0u64
     let first_eol: u64 = 0u64
@@ -786,7 +786,14 @@ pub fn dedent_indented(s: str) -> str {
             p_idx = eol
         }
     }
-    out.into_str_lossy()
+    out.into_vec()
+}
+
+/// Dedents a Nix indented (`''...''`) string matching upstream `stripIndentation`.
+pub fn dedent_indented(s: str) -> str {
+    let bytes = std.bytes.of_str(s)
+    let dedented = dedent_indented_bytes(bytes.view_of())
+    std.text.from_utf8_lossy(dedented.view_of())
 }
 
 /// Parses a Nix expression string into a complete arena-indexed `Ast`.

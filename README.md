@@ -26,7 +26,7 @@
 | Phase | Scope | Status |
 |---|---|---|
 | Phase 1–5 | `libutil` easy/medium, CI, SHA-256/NAR, benchmarks, `bloody-nix-hash` | Complete |
-| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`3`) · `nix_store` (`44`) · `nix_store_os` (`8`) · `nix_expr` (`23`) · `bloody-nix-eval` | 158 modules · 379 / 379 tests |
+| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`3`) · `nix_store` (`44`) · `nix_store_os` (`8`) · `nix_expr` (`23`) · `bloody-nix-eval` | 158 modules · 380 / 380 tests |
 | Phase A | Store engine, pure-Blood `bsqlite` DBs, GC & live `nix-daemon` RPC | Nearly complete (A.1/A.3/A.4 done; A.2 syscalls left) |
 | Phase B | Lazy evaluator (`thunk_eval`), `StringContext`, multi-output/`__structuredAttrs` drvs, `import`, floats | Nearly complete (B.1–B.5 done; B.6 matrix left) |
 | Phase C–G | Sandboxed `nix-builder`, `nix-fetchers`, `bloody-switch`, `bloody-init`, BloodyOS bootstrap | Planned |

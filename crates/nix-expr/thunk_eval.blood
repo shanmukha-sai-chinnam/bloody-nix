@@ -8,7 +8,8 @@ namespace nix_expr.thunk_eval
 // - Memoized `ThunkId` slots (`Unevaluated -> BlackHole -> Evaluated`) with
 //   instant `InfiniteRecursion` detection on blackholes.
 // - Full `nix_expr.string_context.StringContext` carried on every `LazyVal.Str`.
-// - Real lazy `builtins.tryEval` (catches normal eval errors, propagates `abort`).
+// - Real lazy `builtins.tryEval` (catches `Thrown` and `AssertionFailed`; propagates `abort`/recursion/type errors).
+// - Byte-oriented `LazyVal.Str` (`Vec<u8>`) preserving arbitrary non-NUL bytes.
 // - Lazy list elements and attribute-set bindings (unforced `throw` never fails).
 
 /// Handle to a memoized thunk inside `Vm.thunks`.
@@ -71,7 +72,7 @@ pub enum LazyVal {
     Bool { value: bool }
     Int { value: i64 }
     Float { raw: str }
-    Str { value: str, context: nix_expr.string_context.StringContext }
+    Str { bytes: Vec<u8>, context: nix_expr.string_context.StringContext }
     Path { value: str }
     List { items: Vec<ThunkId> }
     Attrs { entries: std.BTreeMap<str, ThunkId> }
@@ -320,15 +321,86 @@ priv fn checked_i64(
     }
 }
 
+priv fn str_to_bytes(s: str) -> Vec<u8> {
+    std.bytes.of_str(s)
+}
+
+priv fn mk_str(s: str, ctx: nix_expr.string_context.StringContext) -> LazyVal {
+    .Str { bytes: str_to_bytes(s), context: ctx.clone() }
+}
+
+priv fn mk_str_plain(s: str) -> LazyVal {
+    .Str { bytes: str_to_bytes(s), context: nix_expr.string_context.empty() }
+}
+
+priv fn slice_to_vec(xs: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(xs.len())
+    b.push_bytes(xs)
+    b.into_vec()
+}
+
+priv fn concat_byte_vecs(a: [u8], b: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(a.len() + b.len())
+    out.push_bytes(a)
+    out.push_bytes(b)
+    out.into_vec()
+}
+
+priv fn bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn bytes_cmp(a: [u8], b: [u8]) -> i64 {
+    let min_len = if a.len() < b.len() { a.len() } else { b.len() }
+    for i in 0..min_len {
+        if a[i] < b[i] {
+            return -1i64
+        }
+        if a[i] > b[i] {
+            return 1i64
+        }
+    }
+    if a.len() < b.len() {
+        -1i64
+    } else if a.len() > b.len() {
+        1i64
+    } else {
+        0i64
+    }
+}
+
+priv fn require_utf8(bytes: [u8], what: str) -> str fails { LazyEvalError } {
+    std.text.from_utf8_slice(bytes) catch {
+        std.Malformed { .. } => { fail .Thrown { message: "${what} contains invalid UTF-8" } }
+    }
+}
+
+priv fn coerce_bytes_with_ctx(
+    v: LazyVal,
+    span: nix_expr.lexer.Span,
+) -> (Vec<u8>, nix_expr.string_context.StringContext) fails { LazyEvalError } {
+    match v {
+        .Str { bytes, context } => (bytes.clone(), context.clone())
+        .Path { value } => (str_to_bytes(value), nix_expr.string_context.empty())
+        other => { fail .TypeError { expected: "string", got: other.type_name(), line: span.line, col: span.col } }
+    }
+}
+
 priv fn coerce_str_with_ctx(
     v: LazyVal,
     span: nix_expr.lexer.Span,
 ) -> (str, nix_expr.string_context.StringContext) fails { LazyEvalError } {
-    match v {
-        .Str { value, context } => (value.clone(), context.clone())
-        .Path { value } => (value.clone(), nix_expr.string_context.empty())
-        other => { fail .TypeError { expected: "string", got: other.type_name(), line: span.line, col: span.col } }
-    }
+    let (bytes, ctx) = coerce_bytes_with_ctx(v, span)?
+    let s = require_utf8(bytes.view_of(), "string")?
+    (s, ctx)
 }
 
 priv fn eval_attr_name(
@@ -438,7 +510,7 @@ priv fn apply_primop(
     }
     if name == "typeOf" {
         let v = force_whnf(mut vm, args[0])?
-        return .Str { value: v.type_name(), context: nix_expr.string_context.empty() }
+        return mk_str_plain(v.type_name())
     }
     if name == "isNull" {
         let v = force_whnf(mut vm, args[0])?
@@ -520,7 +592,7 @@ priv fn apply_primop(
                 let pairs = entries.entries_cloned()
                 let out = Vec.with_capacity<ThunkId>(pairs.len())
                 for i in 0..pairs.len() {
-                    out.push(alloc_val(mut vm, .Str { value: pairs[i].0.clone(), context: nix_expr.string_context.empty() }))
+                    out.push(alloc_val(mut vm, mk_str_plain(pairs[i].0)))
                 }
                 return .List { items: out }
             }
@@ -565,22 +637,22 @@ priv fn apply_primop(
     }
     if name == "hasContext" {
         match force_whnf(mut vm, args[0])? {
-            .Str { value: _, context } => { return .Bool { value: !context.is_empty() } }
+            .Str { bytes: _, context } => { return .Bool { value: !context.is_empty() } }
             other => { fail .TypeError { expected: "string", got: other.type_name(), line: span.line, col: span.col } }
         }
     }
     if name == "unsafeDiscardStringContext" {
         match force_whnf(mut vm, args[0])? {
-            .Str { value, context: _ } => {
-                return .Str { value: value.clone(), context: nix_expr.string_context.empty() }
+            .Str { bytes, context: _ } => {
+                return .Str { bytes: bytes.clone(), context: nix_expr.string_context.empty() }
             }
             other => { fail .TypeError { expected: "string", got: other.type_name(), line: span.line, col: span.col } }
         }
     }
     if name == "stringLength" {
         let v = force_whnf(mut vm, args[0])?
-        let (s, _) = coerce_str_with_ctx(v, span)?
-        return .Int { value: s.len().to_i64() }
+        let (b, _) = coerce_bytes_with_ctx(v, span)?
+        return .Int { value: b.len().to_i64() }
     }
     if name == "substring" {
         let sv_start = force_whnf(mut vm, args[0])?
@@ -592,15 +664,16 @@ priv fn apply_primop(
         let .Int { value: len_i } = sv_len else {
             fail .TypeError { expected: "int", got: sv_len.type_name(), line: span.line, col: span.col }
         }
-        let (s, ctx) = coerce_str_with_ctx(sv_str, span)?
-        let n = s.len()
+        let (b, ctx) = coerce_bytes_with_ctx(sv_str, span)?
+        let n = b.len()
         let start = if start_i < 0i64 { 0u64 } else { start_i.to_u64() }
         if start >= n || len_i == 0i64 {
-            return .Str { value: "", context: ctx }
+            return .Str { bytes: Vec.new<u8>(), context: ctx }
         }
         let avail = n - start
         let take = if len_i < 0i64 || len_i.to_u64() > avail { avail } else { len_i.to_u64() }
-        return .Str { value: s[start..start + take].clone(), context: ctx }
+        let bv = b.view_of()
+        return .Str { bytes: slice_to_vec(bv[start..start + take]), context: ctx }
     }
     if name == "map" {
         let fval = force_whnf(mut vm, args[0])?
@@ -640,8 +713,8 @@ priv fn apply_primop(
         }
     }
     if name == "toString" {
-        let (s, ctx) = lazy_to_string(mut vm, args[0], span)?
-        return .Str { value: s, context: ctx }
+        let (b, ctx) = lazy_to_string_bytes(mut vm, args[0], span)?
+        return .Str { bytes: b, context: ctx }
     }
     if name == "addErrorContext" {
         let _ = force_whnf(mut vm, args[0])?
@@ -688,7 +761,7 @@ priv fn apply_primop(
         let bv = force_whnf(mut vm, args[1])?
         match (av, bv) {
             (.Int { value: a }, .Int { value: b }) => { return .Bool { value: a < b } }
-            (.Str { value: a, .. }, .Str { value: b, .. }) => { return .Bool { value: a < b } }
+            (.Str { bytes: a, .. }, .Str { bytes: b, .. }) => { return .Bool { value: bytes_cmp(a.view_of(), b.view_of()) < 0i64 } }
             (l, r) => { fail .TypeError { expected: "int or string", got: "${l.type_name()} and ${r.type_name()}", line: span.line, col: span.col } }
         }
     }
@@ -860,7 +933,7 @@ priv fn apply_primop(
         let out = std.BTreeMap.new<str, ThunkId>()
         let pairs = entries.entries_cloned()
         for i in 0..pairs.len() {
-            let ktid = alloc_val(mut vm, .Str { value: pairs[i].0.clone(), context: nix_expr.string_context.empty() })
+            let ktid = alloc_val(mut vm, mk_str_plain(pairs[i].0))
             let step1 = apply_val(mut vm, fval, ktid, span)?
             let applied = apply_val(mut vm, step1, pairs[i].1, span)?
             let _ = out.insert(pairs[i].0.clone(), alloc_val(mut vm, applied))
@@ -921,7 +994,7 @@ priv fn apply_primop(
         let out = std.BTreeMap.new<str, ThunkId>()
         let c_pairs = collected.entries_cloned()
         for m in 0..c_pairs.len() {
-            let ktid = alloc_val(mut vm, .Str { value: c_pairs[m].0.clone(), context: nix_expr.string_context.empty() })
+            let ktid = alloc_val(mut vm, mk_str_plain(c_pairs[m].0))
             let vtid = alloc_val(mut vm, .List { items: c_pairs[m].1.clone() })
             let step1 = apply_val(mut vm, fval, ktid, span)?
             let applied = apply_val(mut vm, step1, vtid, span)?
@@ -957,18 +1030,19 @@ priv fn apply_primop(
     if name == "concatStringsSep" {
         let sepv = force_whnf(mut vm, args[0])?
         let lv = force_whnf(mut vm, args[1])?
-        let (sep, ctx) = coerce_str_with_ctx(sepv, span)?
+        let (sep, ctx) = coerce_bytes_with_ctx(sepv, span)?
+        let sep_v = sep.view_of()
         let .List { items } = lv else { fail .TypeError { expected: "list", got: lv.type_name(), line: span.line, col: span.col } }
         let out = std.bytes.Bytes.new()
         for i in 0..items.len() {
             if i > 0u64 {
-                out.push_str(sep)
+                out.push_bytes(sep_v)
             }
-            let (s, sctx) = lazy_to_string(mut vm, items[i], span)?
-            out.push_str(s)
+            let (s, sctx) = lazy_to_string_bytes(mut vm, items[i], span)?
+            out.push_bytes(s.view_of())
             ctx.merge(sctx)
         }
-        return .Str { value: out.into_str_lossy(), context: ctx }
+        return .Str { bytes: out.into_vec(), context: ctx }
     }
     if name == "replaceStrings" {
         let fv = force_whnf(mut vm, args[0])?
@@ -979,27 +1053,26 @@ priv fn apply_primop(
         if from_items.len() != to_items.len() {
             fail .Thrown { message: "'from' and 'to' arguments to 'replaceStrings' have different lengths" }
         }
-        let (s, ctx) = coerce_str_with_ctx(sv, span)?
-        let from_s = Vec.with_capacity<str>(from_items.len())
-        let to_s = Vec.with_capacity<str>(to_items.len())
+        let (sb, ctx) = coerce_bytes_with_ctx(sv, span)?
+        let bytes = sb.view_of()
+        let from_b = Vec.with_capacity<Vec<u8>>(from_items.len())
+        let to_b = Vec.with_capacity<Vec<u8>>(to_items.len())
         for k in 0..from_items.len() {
             let fiv = force_whnf(mut vm, from_items[k])?
             let tiv = force_whnf(mut vm, to_items[k])?
-            let (fs, _) = coerce_str_with_ctx(fiv, span)?
-            let (ts, tctx) = coerce_str_with_ctx(tiv, span)?
+            let (fb, _) = coerce_bytes_with_ctx(fiv, span)?
+            let (tb, tctx) = coerce_bytes_with_ctx(tiv, span)?
             ctx.merge(tctx)
-            from_s.push(fs)
-            to_s.push(ts)
+            from_b.push(fb)
+            to_b.push(tb)
         }
-        let sb = std.bytes.of_str(s)
-        let bytes = sb.view_of()
         let out = std.bytes.Bytes.new()
         let pos: u64 = 0u64
         while pos <= bytes.len() {
-            let matched_idx: Option<u64> = for m in 0..from_s.len() {
-                let pat = from_s[m]
+            let matched_idx: Option<u64> = for m in 0..from_b.len() {
+                let pat = from_b[m].view_of()
                 let plen = pat.len()
-                if plen == 0u64 || (plen <= bytes.len() - pos && s[pos..pos + plen].clone() == pat) {
+                if plen == 0u64 || (plen <= bytes.len() - pos && bytes_eq(bytes[pos..pos + plen], pat)) {
                     break .Some(m)
                 }
             } else {
@@ -1007,8 +1080,8 @@ priv fn apply_primop(
             }
             match matched_idx {
                 .Some(m) => {
-                    out.push_str(to_s[m])
-                    let plen = from_s[m].len()
+                    out.push_bytes(to_b[m].view_of())
+                    let plen = from_b[m].len()
                     if plen == 0u64 {
                         if pos < bytes.len() {
                             out.push_byte(bytes[pos])
@@ -1026,15 +1099,11 @@ priv fn apply_primop(
                 }
             }
         }
-        let rendered = std.text.from_utf8_slice(out.view_of()) catch {
-            std.Malformed { .. } => { fail .Thrown { message: "replaceStrings produced invalid UTF-8" } }
-        }
-        return .Str { value: rendered, context: ctx }
+        return .Str { bytes: out.into_vec(), context: ctx }
     }
     if name == "baseNameOf" {
-        let (s, ctx) = lazy_to_string(mut vm, args[0], span)?
-        let bytes = std.bytes.of_str(s)
-        let bv = bytes.view_of()
+        let (sb, ctx) = lazy_to_string_bytes(mut vm, args[0], span)?
+        let bv = sb.view_of()
         let end = bv.len()
         while end > 1u64 && bv[end - 1u64] == '/' {
             end -= 1u64
@@ -1043,12 +1112,11 @@ priv fn apply_primop(
         while start > 0u64 && bv[start - 1u64] != '/' {
             start -= 1u64
         }
-        return .Str { value: s[start..end].clone(), context: ctx }
+        return .Str { bytes: slice_to_vec(bv[start..end]), context: ctx }
     }
     if name == "dirOf" {
-        let (s, ctx) = lazy_to_string(mut vm, args[0], span)?
-        let bytes = std.bytes.of_str(s)
-        let bv = bytes.view_of()
+        let (sb, ctx) = lazy_to_string_bytes(mut vm, args[0], span)?
+        let bv = sb.view_of()
         let end = bv.len()
         while end > 1u64 && bv[end - 1u64] == '/' {
             end -= 1u64
@@ -1063,12 +1131,12 @@ priv fn apply_primop(
             }
         }
         let .Some(pos) = slash_opt else {
-            return .Str { value: ".", context: ctx }
+            return mk_str(".", ctx)
         }
         if pos == 0u64 {
-            return .Str { value: "/", context: ctx }
+            return mk_str("/", ctx)
         }
-        return .Str { value: s[0..pos].clone(), context: ctx }
+        return .Str { bytes: slice_to_vec(bv[0..pos]), context: ctx }
     }
     if name == "compareVersions" {
         let v1 = force_whnf(mut vm, args[0])?
@@ -1082,8 +1150,8 @@ priv fn apply_primop(
         let (s, _) = coerce_str_with_ctx(v, span)?
         let dn = nix_store.names.parse_drv_name(s)
         let out = std.BTreeMap.new<str, ThunkId>()
-        let _ = out.insert("name", alloc_val(mut vm, .Str { value: dn.name, context: nix_expr.string_context.empty() }))
-        let _ = out.insert("version", alloc_val(mut vm, .Str { value: dn.version, context: nix_expr.string_context.empty() }))
+        let _ = out.insert("name", alloc_val(mut vm, mk_str_plain(dn.name)))
+        let _ = out.insert("version", alloc_val(mut vm, mk_str_plain(dn.version)))
         return .Attrs { entries: out }
     }
     if name == "splitVersion" {
@@ -1092,7 +1160,7 @@ priv fn apply_primop(
         let parts = nix_store.names.split_version(s)
         let out = Vec.with_capacity<ThunkId>(parts.len())
         for i in 0..parts.len() {
-            out.push(alloc_val(mut vm, .Str { value: parts[i].clone(), context: nix_expr.string_context.empty() }))
+            out.push(alloc_val(mut vm, mk_str_plain(parts[i])))
         }
         return .List { items: out }
     }
@@ -1100,18 +1168,18 @@ priv fn apply_primop(
         let av = force_whnf(mut vm, args[0])?
         let sv = force_whnf(mut vm, args[1])?
         let (algo_s, _) = coerce_str_with_ctx(av, span)?
-        let (data_s, _) = coerce_str_with_ctx(sv, span)?
+        let (data_b, _) = coerce_bytes_with_ctx(sv, span)?
         let algo = nix_util.hash.parse_hash_algo(algo_s) catch {
             err => { fail .Thrown { message: "${err}" } }
         }
-        let h = nix_util.hash.hash_str(algo, data_s)
-        return .Str { value: h.to_str(.Base16, false), context: nix_expr.string_context.empty() }
+        let h = nix_util.hash.hash_bytes(algo, data_b.view_of())
+        return mk_str_plain(h.to_str(.Base16, false))
     }
     if name == "placeholder" {
         let ov = force_whnf(mut vm, args[0])?
         let (out_name, _) = coerce_str_with_ctx(ov, span)?
         let h = nix_util.hash.hash_str(.SHA256, "nix-output:${out_name}").to_str(.Nix32, false)
-        return .Str { value: "/${h}", context: nix_expr.string_context.empty() }
+        return mk_str_plain("/${h}")
     }
     if name == "functionArgs" {
         let fv = force_whnf(mut vm, args[0])?
@@ -1131,8 +1199,8 @@ priv fn apply_primop(
         }
     }
     if name == "toJSON" {
-        let val = force_deep_thunk(mut vm, args[0])?
-        return .Str { value: nix_expr.json_value.to_json_str(val), context: nix_expr.string_context.empty() }
+        let val = force_deep_thunk_strict(mut vm, args[0], true)?
+        return mk_str_plain(nix_expr.json_value.to_json_str(val))
     }
     if name == "fromJSON" {
         let sv = force_whnf(mut vm, args[0])?
@@ -1147,15 +1215,15 @@ priv fn apply_primop(
         let xml = nix_expr.value_to_xml.to_xml(val) catch {
             err => { fail .Thrown { message: "${err}" } }
         }
-        return .Str { value: xml, context: nix_expr.string_context.empty() }
+        return mk_str_plain(xml)
     }
     if name == "toFile" {
         let nv = force_whnf(mut vm, args[0])?
         let cv = force_whnf(mut vm, args[1])?
         let (fname, _) = coerce_str_with_ctx(nv, span)?
-        let (content, src_ctx) = coerce_str_with_ctx(cv, span)?
+        let (content_b, src_ctx) = coerce_bytes_with_ctx(cv, span)?
         let store = nix_store.store_dir_config.default_config()
-        let h = nix_util.hash.hash_str(.SHA256, content)
+        let h = nix_util.hash.hash_bytes(.SHA256, content_b.view_of())
         let ca = nix_store.content_address.ContentAddressWithReferences.Text {
             hash: h,
             references: Vec.new<nix_store.store_path.StorePath>(),
@@ -1165,7 +1233,7 @@ priv fn apply_primop(
         }
         let out_ctx = src_ctx.clone()
         out_ctx.insert(.Opaque { path: sp.clone() })
-        return .Str { value: store.print_store_path(sp), context: out_ctx }
+        return mk_str(store.print_store_path(sp), out_ctx)
     }
     if name == "derivation" || name == "derivationStrict" {
         let is_strict = name == "derivationStrict"
@@ -1364,7 +1432,7 @@ priv fn apply_primop(
 
         if is_strict {
             let strict_res = std.BTreeMap.new<str, ThunkId>()
-            let _ = strict_res.insert("drvPath", alloc_val(mut vm, .Str { value: drv_path_str, context: drv_ctx }))
+            let _ = strict_res.insert("drvPath", alloc_val(mut vm, mk_str(drv_path_str, drv_ctx)))
             for si in 0..output_names.len() {
                 let oname = output_names[si]
                 let op_str = out_path_map.get_cloned(oname) ?? ""
@@ -1375,7 +1443,7 @@ priv fn apply_primop(
                         chain: [oname.clone()],
                     },
                 })
-                let _ = strict_res.insert(oname.clone(), alloc_val(mut vm, .Str { value: op_str, context: octx }))
+                let _ = strict_res.insert(oname.clone(), alloc_val(mut vm, mk_str(op_str, octx)))
             }
             return .Attrs { entries: strict_res }
         }
@@ -1391,17 +1459,17 @@ priv fn apply_primop(
         })
 
         let res = entries.clone()
-        let _ = res.insert("type", alloc_val(mut vm, .Str { value: "derivation", context: nix_expr.string_context.empty() }))
-        let _ = res.insert("name", alloc_val(mut vm, .Str { value: drv_name.clone(), context: nix_expr.string_context.empty() }))
-        let _ = res.insert("system", alloc_val(mut vm, .Str { value: platform.clone(), context: nix_expr.string_context.empty() }))
-        let _ = res.insert("builder", alloc_val(mut vm, .Str { value: builder.clone(), context: bctx.clone() }))
-        let _ = res.insert("outputName", alloc_val(mut vm, .Str { value: first_out.clone(), context: nix_expr.string_context.empty() }))
-        let _ = res.insert("outPath", alloc_val(mut vm, .Str { value: first_out_path, context: first_out_ctx }))
-        let _ = res.insert("drvPath", alloc_val(mut vm, .Str { value: drv_path_str.clone(), context: drv_ctx.clone() }))
+        let _ = res.insert("type", alloc_val(mut vm, mk_str_plain("derivation")))
+        let _ = res.insert("name", alloc_val(mut vm, mk_str_plain(drv_name)))
+        let _ = res.insert("system", alloc_val(mut vm, mk_str_plain(platform)))
+        let _ = res.insert("builder", alloc_val(mut vm, mk_str(builder, bctx)))
+        let _ = res.insert("outputName", alloc_val(mut vm, mk_str_plain(first_out)))
+        let _ = res.insert("outPath", alloc_val(mut vm, mk_str(first_out_path, first_out_ctx)))
+        let _ = res.insert("drvPath", alloc_val(mut vm, mk_str(drv_path_str, drv_ctx)))
         if has_outputs_attr {
             let outs_tids = Vec.with_capacity<ThunkId>(output_names.len())
             for li in 0..output_names.len() {
-                outs_tids.push(alloc_val(mut vm, .Str { value: output_names[li].clone(), context: nix_expr.string_context.empty() }))
+                outs_tids.push(alloc_val(mut vm, mk_str_plain(output_names[li])))
             }
             let _ = res.insert("outputs", alloc_val(mut vm, .List { items: outs_tids }))
         }
@@ -1418,8 +1486,8 @@ priv fn apply_primop(
                 },
             })
             let o_set = out_entries_base.clone()
-            let _ = o_set.insert("outputName", alloc_val(mut vm, .Str { value: oname.clone(), context: nix_expr.string_context.empty() }))
-            let _ = o_set.insert("outPath", alloc_val(mut vm, .Str { value: op_str, context: octx }))
+            let _ = o_set.insert("outputName", alloc_val(mut vm, mk_str_plain(oname)))
+            let _ = o_set.insert("outPath", alloc_val(mut vm, mk_str(op_str, octx)))
             let _ = res.insert(oname.clone(), alloc_val(mut vm, .Attrs { entries: o_set }))
         }
         return .Attrs { entries: res }
@@ -1441,11 +1509,13 @@ priv fn apply_primop(
         }
         let pv = force_whnf(mut vm, args[0])?
         let (p, _) = coerce_str_with_ctx(pv, span)?
-        let content = std.sys.Fs.read_text(p) catch {
+        let raw = std.sys.Fs.read(p) catch {
             std.sys.IoError { .. } => { fail .Thrown { message: "cannot read file '${p}'" } }
-            std.Malformed { .. } => { fail .Thrown { message: "invalid UTF-8 in '${p}'" } }
         }
-        return .Str { value: content, context: nix_expr.string_context.empty() }
+        if nix_util.strings.contains_byte(raw.view_of(), 0u8) {
+            fail .Thrown { message: "file '${p}' cannot be represented as Nix string because it contains null bytes" }
+        }
+        return .Str { bytes: raw, context: nix_expr.string_context.empty() }
     }
     if name == "readDir" {
         if !vm.fs_enabled {
@@ -1465,7 +1535,7 @@ priv fn apply_primop(
                 .Symlink => "symlink"
                 .Other => "unknown"
             }
-            let _ = out.insert(ent.name.clone(), alloc_val(mut vm, .Str { value: kind_s, context: nix_expr.string_context.empty() }))
+            let _ = out.insert(ent.name.clone(), alloc_val(mut vm, mk_str_plain(kind_s)))
         }
         return .Attrs { entries: out }
     }
@@ -1625,7 +1695,7 @@ priv fn eval_expr(
             }
             .Path { value: resolved }
         }
-        .SPath { value } => .Str { value: value, context: nix_expr.string_context.empty() }
+        .SPath { value } => mk_str_plain(value)
         .Str { parts, indented } => {
             let buf = std.bytes.Bytes.new()
             let ctx = nix_expr.string_context.empty()
@@ -1634,15 +1704,15 @@ priv fn eval_expr(
                     .Lit { value } => buf.push_str(value)
                     .Interp { expr } => {
                         let v = eval_expr(mut vm, ast_id, expr, env)?
-                        let (s, sctx) = coerce_str_with_ctx(v, span)?
-                        buf.push_str(s)
+                        let (sb, sctx) = coerce_bytes_with_ctx(v, span)?
+                        buf.push_bytes(sb.view_of())
                         ctx.merge(sctx)
                     }
                 }
             }
-            let rendered = buf.into_str_lossy()
-            let final_s = if indented { dedent_indented(rendered) } else { rendered }
-            .Str { value: final_s, context: ctx }
+            let rendered = buf.into_vec()
+            let final_b = if indented { nix_expr.parser.dedent_indented_bytes(rendered.view_of()) } else { rendered }
+            .Str { bytes: final_b, context: ctx }
         }
         .Var { name } => {
             let tid = lookup_var(mut vm, env, name, span)?
@@ -1863,10 +1933,10 @@ priv fn eval_expr(
                         (.Float { raw: a }, .Float { raw: b }) => .Float { raw: fmt_nix_f64(parse_nix_f64(a, span)? + parse_nix_f64(b, span)?) }
                         (.Float { raw: a }, .Int { value: b }) => .Float { raw: fmt_nix_f64(parse_nix_f64(a, span)? + b.to_f64()) }
                         (.Int { value: a }, .Float { raw: b }) => .Float { raw: fmt_nix_f64(a.to_f64() + parse_nix_f64(b, span)?) }
-                        (.Str { value: a, context: ca }, .Str { value: b, context: cb }) => {
+                        (.Str { bytes: a, context: ca }, .Str { bytes: b, context: cb }) => {
                             let merged = ca.clone()
                             merged.merge(cb)
-                            .Str { value: "${a}${b}", context: merged }
+                            .Str { bytes: concat_byte_vecs(a.view_of(), b.view_of()), context: merged }
                         }
                         (l, r) => {
                             leave_vm(mut vm)
@@ -1927,7 +1997,7 @@ priv fn eval_expr(
                     .Neq => .Bool { value: !lazy_eq(mut vm, lv, rv)? }
                     .Lt => match (lv, rv) {
                         (.Int { value: a }, .Int { value: b }) => .Bool { value: a < b }
-                        (.Str { value: a, .. }, .Str { value: b, .. }) => .Bool { value: a < b }
+                        (.Str { bytes: a, .. }, .Str { bytes: b, .. }) => .Bool { value: bytes_cmp(a.view_of(), b.view_of()) < 0i64 }
                         (l, r) => match (val_as_f64(l, span)?, val_as_f64(r, span)?) {
                             (.Some(a), .Some(b)) => .Bool { value: a < b }
                             _ => {
@@ -1938,7 +2008,7 @@ priv fn eval_expr(
                     }
                     .Leq => match (lv, rv) {
                         (.Int { value: a }, .Int { value: b }) => .Bool { value: a <= b }
-                        (.Str { value: a, .. }, .Str { value: b, .. }) => .Bool { value: a <= b }
+                        (.Str { bytes: a, .. }, .Str { bytes: b, .. }) => .Bool { value: bytes_cmp(a.view_of(), b.view_of()) <= 0i64 }
                         (l, r) => match (val_as_f64(l, span)?, val_as_f64(r, span)?) {
                             (.Some(a), .Some(b)) => .Bool { value: a <= b }
                             _ => {
@@ -1949,7 +2019,7 @@ priv fn eval_expr(
                     }
                     .Gt => match (lv, rv) {
                         (.Int { value: a }, .Int { value: b }) => .Bool { value: a > b }
-                        (.Str { value: a, .. }, .Str { value: b, .. }) => .Bool { value: a > b }
+                        (.Str { bytes: a, .. }, .Str { bytes: b, .. }) => .Bool { value: bytes_cmp(a.view_of(), b.view_of()) > 0i64 }
                         (l, r) => match (val_as_f64(l, span)?, val_as_f64(r, span)?) {
                             (.Some(a), .Some(b)) => .Bool { value: a > b }
                             _ => {
@@ -1960,7 +2030,7 @@ priv fn eval_expr(
                     }
                     .Geq => match (lv, rv) {
                         (.Int { value: a }, .Int { value: b }) => .Bool { value: a >= b }
-                        (.Str { value: a, .. }, .Str { value: b, .. }) => .Bool { value: a >= b }
+                        (.Str { bytes: a, .. }, .Str { bytes: b, .. }) => .Bool { value: bytes_cmp(a.view_of(), b.view_of()) >= 0i64 }
                         (l, r) => match (val_as_f64(l, span)?, val_as_f64(r, span)?) {
                             (.Some(a), .Some(b)) => .Bool { value: a >= b }
                             _ => {
@@ -2023,7 +2093,7 @@ priv fn lazy_eq(mut vm: Vm, a: LazyVal, b: LazyVal) -> bool needs { std.sys.Fs }
             let fx = std.num.parse_f64(x) catch { std.Malformed { .. } => { return false } }
             fx == y.to_f64()
         }
-        (.Str { value: x, .. }, .Str { value: y, .. }) => x == y
+        (.Str { bytes: x, .. }, .Str { bytes: y, .. }) => bytes_eq(x.view_of(), y.view_of())
         (.Path { value: x }, .Path { value: y }) => x == y
         (.List { items: xs }, .List { items: ys }) => {
             if xs.len() != ys.len() {
@@ -2070,9 +2140,10 @@ priv fn force_deep_thunk_ctx(
         .Bool { value } => .Bool { value: value }
         .Int { value } => .Int { value: value }
         .Float { raw } => .Float { raw: raw }
-        .Str { value, context } => {
+        .Str { bytes, context } => {
             ctx.merge(context)
-            .Str { value: value }
+            let s = require_utf8(bytes.view_of(), "JSON serialization error: string")?
+            .Str { value: s }
         }
         .Path { value } => .Path { value: value }
         .List { items } => {
@@ -2099,22 +2170,33 @@ priv fn force_deep_thunk_ctx(
 }
 
 priv fn force_deep_thunk(mut vm: Vm, tid: ThunkId) -> nix_expr.value.Value needs { std.sys.Fs } fails { LazyEvalError } {
-    let v = force_whnf(mut vm, tid)?
-    force_deep_val(mut vm, move v)?
+    force_deep_thunk_strict(mut vm, tid, false)?
 }
 
-priv fn force_deep_val(mut vm: Vm, move v: LazyVal) -> nix_expr.value.Value needs { std.sys.Fs } fails { LazyEvalError } {
+priv fn force_deep_thunk_strict(mut vm: Vm, tid: ThunkId, strict_utf8: bool) -> nix_expr.value.Value needs { std.sys.Fs } fails { LazyEvalError } {
+    let v = force_whnf(mut vm, tid)?
+    force_deep_val(mut vm, move v, strict_utf8)?
+}
+
+priv fn force_deep_val(mut vm: Vm, move v: LazyVal, strict_utf8: bool) -> nix_expr.value.Value needs { std.sys.Fs } fails { LazyEvalError } {
     match v {
         .Null => .Null
         .Bool { value } => .Bool { value: value }
         .Int { value } => .Int { value: value }
         .Float { raw } => .Float { raw: raw }
-        .Str { value, .. } => .Str { value: value }
+        .Str { bytes, .. } => {
+            let s = if strict_utf8 {
+                require_utf8(bytes.view_of(), "JSON serialization error: string")?
+            } else {
+                std.text.from_utf8_lossy(bytes.view_of())
+            }
+            .Str { value: s }
+        }
         .Path { value } => .Path { value: value }
         .List { items } => {
             let out = Vec.with_capacity<nix_expr.value.Value>(items.len())
             for i in 0..items.len() {
-                out.push(force_deep_thunk(mut vm, items[i])?)
+                out.push(force_deep_thunk_strict(mut vm, items[i], strict_utf8)?)
             }
             .List { items: out }
         }
@@ -2122,7 +2204,7 @@ priv fn force_deep_val(mut vm: Vm, move v: LazyVal) -> nix_expr.value.Value need
             let pairs = entries.entries_cloned()
             let out = Vec.with_capacity<(str, nix_expr.value.Value)>(pairs.len())
             for i in 0..pairs.len() {
-                out.push((pairs[i].0.clone(), force_deep_thunk(mut vm, pairs[i].1)?))
+                out.push((pairs[i].0.clone(), force_deep_thunk_strict(mut vm, pairs[i].1, strict_utf8)?))
             }
             .Attrs { entries: out }
         }
@@ -2141,19 +2223,19 @@ priv fn force_deep_val(mut vm: Vm, move v: LazyVal) -> nix_expr.value.Value need
     }
 }
 
-priv fn lazy_to_string(
+priv fn lazy_to_string_bytes(
     mut vm: Vm,
     tid: ThunkId,
     span: nix_expr.lexer.Span,
-) -> (str, nix_expr.string_context.StringContext) needs { std.sys.Fs } fails { LazyEvalError } {
+) -> (Vec<u8>, nix_expr.string_context.StringContext) needs { std.sys.Fs } fails { LazyEvalError } {
     let v = force_whnf(mut vm, tid)?
     match v {
-        .Null => ("", nix_expr.string_context.empty())
-        .Bool { value } => (if value { "1" } else { "" }, nix_expr.string_context.empty())
-        .Int { value } => ("${value}", nix_expr.string_context.empty())
-        .Float { raw } => (raw.clone(), nix_expr.string_context.empty())
-        .Str { value, context } => (value.clone(), context.clone())
-        .Path { value } => (value.clone(), nix_expr.string_context.empty())
+        .Null => (Vec.new<u8>(), nix_expr.string_context.empty())
+        .Bool { value } => (str_to_bytes(if value { "1" } else { "" }), nix_expr.string_context.empty())
+        .Int { value } => (str_to_bytes("${value}"), nix_expr.string_context.empty())
+        .Float { raw } => (str_to_bytes(raw), nix_expr.string_context.empty())
+        .Str { bytes, context } => (bytes.clone(), context.clone())
+        .Path { value } => (str_to_bytes(value), nix_expr.string_context.empty())
         .List { items } => {
             let out = std.bytes.Bytes.new()
             let ctx = nix_expr.string_context.empty()
@@ -2161,15 +2243,15 @@ priv fn lazy_to_string(
                 if i > 0u64 {
                     out.push_byte(' ')
                 }
-                let (s, sctx) = lazy_to_string(mut vm, items[i], span)?
-                out.push_str(s)
+                let (sb, sctx) = lazy_to_string_bytes(mut vm, items[i], span)?
+                out.push_bytes(sb.view_of())
                 ctx.merge(sctx)
             }
-            (out.into_str_lossy(), ctx)
+            (out.into_vec(), ctx)
         }
         .Attrs { entries } => {
             if entries.get_cloned("outPath") is .Some(op_tid) {
-                return lazy_to_string(mut vm, op_tid, span)?
+                return lazy_to_string_bytes(mut vm, op_tid, span)?
             }
             fail .TypeError { expected: "string", got: "set", line: span.line, col: span.col }
         }
@@ -2179,13 +2261,23 @@ priv fn lazy_to_string(
     }
 }
 
+priv fn lazy_to_string(
+    mut vm: Vm,
+    tid: ThunkId,
+    span: nix_expr.lexer.Span,
+) -> (str, nix_expr.string_context.StringContext) needs { std.sys.Fs } fails { LazyEvalError } {
+    let (b, ctx) = lazy_to_string_bytes(mut vm, tid, span)?
+    let s = require_utf8(b.view_of(), "string")?
+    (s, ctx)
+}
+
 priv fn lazy_from_strict(mut vm: Vm, v: nix_expr.value.Value) -> LazyVal {
     match v {
         .Null => .Null
         .Bool { value } => .Bool { value: value }
         .Int { value } => .Int { value: value }
         .Float { raw } => .Float { raw: raw.clone() }
-        .Str { value } => .Str { value: value.clone(), context: nix_expr.string_context.empty() }
+        .Str { value } => mk_str_plain(value)
         .Path { value } => .Path { value: value.clone() }
         .List { items } => {
             let out = Vec.with_capacity<ThunkId>(items.len())
@@ -2312,7 +2404,7 @@ pub fn new_vm_with_dir(move ast: nix_expr.ast.Ast, base_dir: str, fs_enabled: bo
     register_primop(mut vm, mut builtins, "readFile", 1u64)
     register_primop(mut vm, mut builtins, "readDir", 1u64)
     register_primop(mut vm, mut builtins, "import", 1u64)
-    let _ = builtins.insert("storeDir", alloc_val(mut vm, .Str { value: "/nix/store", context: nix_expr.string_context.empty() }))
+    let _ = builtins.insert("storeDir", alloc_val(mut vm, mk_str_plain("/nix/store")))
 
     let root_map = std.BTreeMap.new<str, ThunkId>()
     let b_tid = alloc_val(mut vm, .Attrs { entries: builtins })

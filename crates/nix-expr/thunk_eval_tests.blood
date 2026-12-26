@@ -179,8 +179,78 @@ test "thunk_eval supports import, nested closures, dir default.nix, readFile, pa
         })
 
         // Pure eval_str_lazy refuses FS access.
-        let denied = try {
-            let _ = eval_str_lazy("builtins.pathExists \"/\"")?
+        assert is_thrown("builtins.pathExists \"/\"")
+    }
+}
+
+priv fn is_thrown(src: str) -> bool needs { std.sys.Fs } {
+    try {
+        let _ = eval_str_lazy(src)?
+        false
+    } catch {
+        LazyEvalError.Thrown { .. } => true
+        LazyEvalError.Parse { .. } => false
+        LazyEvalError.InfiniteRecursion { .. } => false
+        LazyEvalError.TypeError { .. } => false
+        LazyEvalError.UndefinedVar { .. } => false
+        LazyEvalError.AttrMissing { .. } => false
+        LazyEvalError.AssertionFailed { .. } => false
+        LazyEvalError.IntOverflow { .. } => false
+        LazyEvalError.DivisionByZero { .. } => false
+        LazyEvalError.Aborted { .. } => false
+        LazyEvalError.MissingArg { .. } => false
+        LazyEvalError.UnexpectedArg { .. } => false
+        LazyEvalError.IndexOutOfBounds { .. } => false
+        LazyEvalError.EmptyList => false
+        LazyEvalError.DepthExceeded => false
+    }
+}
+
+test "thunk_eval: byte-oriented strings (multibyte, split, hash, replace, order, JSON/NUL, binary readFile)" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        assert eval_str_lazy("builtins.stringLength \"café\"")? == .Int { value: 5i64 }
+        assert eval_str_lazy("builtins.stringLength (builtins.substring 0 4 \"café\")")? == .Int { value: 4i64 }
+        assert eval_str_lazy("let a = builtins.substring 0 1 \"é\"; b = builtins.substring 1 1 \"é\"; in (a + b) == \"é\"")? == .Bool { value: true }
+        assert eval_str_lazy("let a = builtins.substring 0 1 \"é\"; b = builtins.substring 1 1 \"é\"; in builtins.concatStringsSep \"\" [ a b ] == \"é\"")? == .Bool { value: true }
+        // SHA-256 of raw byte 0xC3 (verified against nix 2.35.6).
+        assert eval_str_lazy("builtins.hashString \"sha256\" (builtins.substring 0 1 \"é\")")? == .Str {
+            value: "ae3f4619b0413d70d3004b9131c3752153074e45725be13b9a148978895e359e",
+        }
+        // replaceStrings matches raw byte patterns and multibyte UTF-8 without trapping.
+        assert eval_str_lazy("builtins.replaceStrings [ \"é\" ] [ \"e\" ] \"café\"")? == .Str { value: "cafe" }
+        assert eval_str_lazy("let a = builtins.substring 0 1 \"é\"; b = builtins.substring 1 1 \"é\"; in builtins.replaceStrings [ a b ] [ \"C\" \"A\" ] (a + b)")? == .Str { value: "CA" }
+        // Unsigned byte lexicographical ordering matches C++ std::string_view / memcmp.
+        assert eval_str_lazy("(builtins.substring 0 1 \"é\") > \"a\"")? == .Bool { value: true }
+        assert eval_str_lazy("(builtins.substring 0 1 \"é\") < (builtins.substring 1 1 \"é\")")? == .Bool { value: false }
+        // toJSON rejects invalid UTF-8; fromJSON rejects embedded NUL bytes.
+        assert is_thrown("builtins.toJSON (builtins.substring 0 1 \"é\")")
+        assert is_thrown("builtins.fromJSON \"\\\"a\\\\u0000b\\\"\"")
+
+        // readFile preserves arbitrary high bytes (0x80..0xFF) and rejects NUL bytes.
+        let tmp = std.r#test.TempDir.with_prefix("bnix-evalbytes-")?
+        defer tmp.close_quiet()
+        let hi_path = tmp.join("high.bin")?
+        let hi_bytes: Vec<u8> = [0x63u8, 0x61u8, 0x66u8, 0xc3u8, 0xa9u8, 0xffu8]
+        std.sys.Fs.write(hi_path, hi_bytes)?
+        let nul_path = tmp.join("nul.bin")?
+        let nul_bytes: Vec<u8> = [0x61u8, 0x00u8, 0x62u8]
+        std.sys.Fs.write(nul_path, nul_bytes)?
+
+        let main_path = tmp.join("main.nix")?
+        let src = "let raw = builtins.readFile ./high.bin; in { len = builtins.stringLength raw; prefix = builtins.substring 0 5 raw == \"café\"; last = builtins.hashString \"sha256\" (builtins.substring 5 1 raw); }"
+        std.sys.Fs.write(main_path, std.bytes.of_str(src))?
+        let got = eval_file_lazy(main_path)?
+        assert got.attr_get("len") == .Some(.Int { value: 6i64 })
+        assert got.attr_get("prefix") == .Some(.Bool { value: true })
+        // SHA-256 of single byte 0xFF.
+        assert got.attr_get("last") == .Some(.Str {
+            value: "a8100ae6aa1940d0b663bb31cd466142ebbdbd5187131b92d93818987832eb89",
+        })
+
+        let nul_main = tmp.join("nul_main.nix")?
+        std.sys.Fs.write(nul_main, std.bytes.of_str("builtins.readFile ./nul.bin"))?
+        let nul_rejected = try {
+            let _ = eval_file_lazy(nul_main)?
             false
         } catch {
             LazyEvalError.Thrown { .. } => true
@@ -199,6 +269,6 @@ test "thunk_eval supports import, nested closures, dir default.nix, readFile, pa
             LazyEvalError.EmptyList => false
             LazyEvalError.DepthExceeded => false
         }
-        assert denied
+        assert nul_rejected
     }
 }
