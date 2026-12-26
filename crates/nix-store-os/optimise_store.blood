@@ -1,0 +1,254 @@
+namespace nix_store_os.optimise_store
+
+// Tier C OS-level port of `src/libstore/optimise-store.cc` (`345` lines).
+//
+// Deduplicates identical regular files across store paths by hard-linking
+// them through `<store_dir>/.links/<sha256-nix32>`. Because NAR hashing
+// includes the executable bit, executable and non-executable files with the
+// same bytes are never merged into the same inode.
+//
+// Deferred: `EMLINK` (`32000+` links) warning formatting, `actOptimiseStore`
+// progress callbacks, and macOS `.app/Contents` exclusion regex.
+
+/// Counters reported by `optimise_path` / `optimise_dir` (ports `OptimiseStats`).
+@derive(Copy, Eq, Show)
+pub struct OptimiseStats {
+    pub files_linked: u64
+    pub bytes_freed: u64
+    pub files_skipped_writable: u64
+}
+
+/// Returns zeroed `OptimiseStats`.
+pub fn empty_stats() -> OptimiseStats {
+    OptimiseStats { files_linked: 0u64, bytes_freed: 0u64, files_skipped_writable: 0u64 }
+}
+
+/// Errors raised while optimising store paths.
+@derive(Eq, Show)
+pub enum OptimiseError {
+    Errno { op: str, path: str, code: i32 }
+    Io { op: str, err: std.sys.IoError }
+    Fs { err: nix_util.file_system.FsError }
+    Nar { err: nix_util.fs_nar.FsNarError }
+    Canon { err: nix_store_os.posix_fs_canonicalise.CanonicaliseError }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn OptimiseError.message(err: OptimiseError) -> str {
+    match err {
+        .Errno { op, path, code } => "${op} '${path}' failed (errno ${code})"
+        .Io { op, err: io } => "${op} (${nix_util.error.io_kind_label(io.kind)}): ${io.path}"
+        .Fs { err: f } => f.message()
+        .Nar { err: n } => n.message()
+        .Canon { err: c } => c.message()
+    }
+}
+
+priv fn parent_dir(path: str) -> str {
+    let bytes = std.bytes.of_str(path)
+    let bv = bytes.view_of()
+    let i = bv.len()
+    while i > 0u64 {
+        i -= 1u64
+        if bv[i] == '/' {
+            if i == 0u64 { return "/" }
+            return path[0..i].clone()
+        }
+    }
+    "."
+}
+
+priv fn nar_sha256_nix32(path: str) -> str needs { std.sys.Fs } fails { OptimiseError } {
+    let h = nix_util.fs_nar.hash_fs_path(path, .SHA256) catch {
+        err => { fail .Nar { err: err } }
+    }
+    h.to_str(.Nix32, false)
+}
+
+/// Loads all existing inode numbers in `links_dir` (ports `LocalStore::loadInodeHash`).
+pub fn load_inode_hash(links_dir: str) -> std.BTreeMap<u64, bool> needs { std.sys.Fs } fails { OptimiseError } {
+    let out = std.BTreeMap.new<u64, bool>()
+    let exists = nix_util.file_system.path_exists(links_dir) catch {
+        err => { fail .Fs { err: err } }
+    }
+    if !exists {
+        return out
+    }
+    let entries = std.sys.Fs.list(links_dir) catch {
+        err => { fail .Io { op: "listing .links directory", err: err } }
+    }
+    for i in 0..entries.len() {
+        let full = nix_util.fs_nar.join_path(links_dir, entries[i].name)
+        let st_opt: Option<std.sys.Stat> = try {
+            .Some(std.sys.Fs.lstat(full)?)
+        } catch {
+            std.sys.IoError { .. } => .None
+        }
+        if st_opt is .Some(st) {
+            let _ = out.insert(st.inode, true)
+        }
+    }
+    out
+}
+
+priv fn set_dir_writable(dir_path: str, writable: bool) needs { std.os.Libc, std.sys.Fs } fails { OptimiseError } {
+    let st = std.sys.Fs.lstat(dir_path) catch {
+        err => { fail .Io { op: "lstat", err: err } }
+    }
+    let target_mode = if writable {
+        st.mode.to_u32() | 0o200u32
+    } else {
+        nix_store_os.posix_fs_canonicalise.canonical_mode(st.mode.to_u32(), true)
+    }
+    let raw = std.os.Libc.open(
+        dir_path,
+        std.os.O_RDONLY | std.os.O_CLOEXEC | std.os.o_directory() | std.os.o_nofollow(),
+        0u32,
+    ) catch {
+        err => { fail .Errno { op: "open", path: dir_path.clone(), code: err.code } }
+    }
+    let fd = std.os.from_raw(raw)
+    let op_err: Option<std.os.Errno> = try {
+        std.os.fchmod(fd.borrow().raw_fd(), target_mode)?
+        if !writable {
+            let times = std.os.FileTimes {
+                access: std.os.Timespec { sec: 0i64, nsec: std.os.UTIME_OMIT },
+                modified: std.os.Timespec { sec: nix_store_os.posix_fs_canonicalise.MTIME_STORE, nsec: 0i64 },
+            }
+            std.os.futimens(fd.borrow().raw_fd(), times)?
+        }
+        .None
+    } catch {
+        err => .Some { value: err }
+    }
+    std.os.close_quiet(move fd)
+    if op_err is .Some { value: e } {
+        fail .Errno { op: "fchmod/futimens", path: dir_path.clone(), code: e.code }
+    }
+}
+
+/// Deduplicates a single file or directory tree under `store_dir` using
+/// `<links_dir>/<nar-sha256-nix32>` (ports `LocalStore::optimisePath_`).
+pub fn optimise_path(
+    store_dir: str,
+    links_dir: str,
+    path: str,
+    mut inodes: std.BTreeMap<u64, bool>,
+    mut stats: OptimiseStats,
+    repair: bool,
+) needs { std.os.Libc, std.sys.Fs } fails { OptimiseError } {
+    let st = std.sys.Fs.lstat(path) catch {
+        err => { fail .Io { op: "lstat", err: err } }
+    }
+    if st.kind == .Dir {
+        let entries = std.sys.Fs.list(path) catch {
+            err => { fail .Io { op: "listing directory", err: err } }
+        }
+        for i in 0..entries.len() {
+            let child = nix_util.fs_nar.join_path(path, entries[i].name)
+            optimise_path(store_dir, links_dir, child, mut inodes, mut stats, repair)?
+        }
+        return ()
+    }
+    if st.kind != .File {
+        return ()
+    }
+    // Skip suspicious writable files (matches upstream safeguard).
+    if (st.mode.to_u32() & 0o200u32) != 0u32 {
+        stats.files_skipped_writable += 1u64
+        return ()
+    }
+    if st.nlink > 1u64 && inodes.contains(st.inode) {
+        return ()
+    }
+
+    let hash_nix32 = nar_sha256_nix32(path)?
+    let link_path = nix_util.fs_nar.join_path(links_dir, hash_nix32)
+
+    let link_exists = nix_util.file_system.path_exists(link_path) catch {
+        err => { fail .Fs { err: err } }
+    }
+    if link_exists {
+        let st_link = std.sys.Fs.lstat(link_path) catch {
+            err => { fail .Io { op: "lstat", err: err } }
+        }
+        let corrupt = st.len != st_link.len || (repair && hash_nix32 != nar_sha256_nix32(link_path)?)
+        if corrupt {
+            nix_util.file_system.unlink_if_exists(link_path) catch {
+                err => { fail .Fs { err: err } }
+            }
+            link_exists = false
+        }
+    }
+
+    if !link_exists {
+        nix_util.file_system.create_dirs(links_dir) catch {
+            err => { fail .Fs { err: err } }
+        }
+        let created: Option<std.os.Errno> = try {
+            std.os.link(path, link_path)?
+            .None
+        } catch {
+            err => .Some { value: err }
+        }
+        match created {
+            .None => {
+                let _ = inodes.insert(st.inode, true)
+                return ()
+            }
+            .Some { value: e } => {
+                if e.code != std.os.EEXIST {
+                    fail .Errno { op: "link", path: link_path, code: e.code }
+                }
+            }
+        }
+    }
+
+    let st_link_opt: Option<std.sys.Stat> = try {
+        .Some(std.sys.Fs.lstat(link_path)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    let .Some(st_link) = st_link_opt else {
+        return ()
+    }
+    if st.inode == st_link.inode {
+        return ()
+    }
+
+    let dir_of = parent_dir(path)
+    let must_toggle = dir_of != store_dir
+    if must_toggle {
+        set_dir_writable(dir_of, true)?
+    }
+    let temp_link = nix_util.fs_nar.join_path(store_dir, ".tmp-link-${st.inode}")
+    nix_util.file_system.unlink_if_exists(temp_link) catch {
+        err => {
+            if must_toggle {
+                set_dir_writable(dir_of, false)?
+            }
+            fail .Fs { err: err }
+        }
+    }
+    let swap_err: Option<OptimiseError> = try {
+        std.os.link(link_path, temp_link) catch {
+            err => { fail .Errno { op: "link", path: temp_link.clone(), code: err.code } }
+        }
+        nix_util.file_system.rename_file(temp_link, path) catch {
+            err => { fail .Fs { err: err } }
+        }
+        .None
+    } catch {
+        err => .Some { value: err }
+    }
+    if must_toggle {
+        set_dir_writable(dir_of, false)?
+    }
+    if swap_err is .Some { value: e } {
+        let _ = try { nix_util.file_system.unlink_if_exists(temp_link)?; true } catch { nix_util.file_system.FsError.EmptyPath => false, nix_util.file_system.FsError.NotAbsolute { .. } => false, nix_util.file_system.FsError.SymlinkResolutionTooDeep { .. } => false, nix_util.file_system.FsError.UnsupportedFileType { .. } => false, nix_util.file_system.FsError.Io { .. } => false, nix_util.file_system.FsError.InvalidUtf8 => false, nix_util.file_system.FsError.Fd { .. } => false }
+        fail e
+    }
+    let _ = inodes.insert(st_link.inode, true)
+    stats.files_linked += 1u64
+    stats.bytes_freed += st.len
+}

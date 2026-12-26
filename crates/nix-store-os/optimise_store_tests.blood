@@ -1,0 +1,54 @@
+namespace nix_store_os.optimise_store
+
+// Tests for `nix_store_os.optimise_store`.
+
+test "optimise_path deduplicates identical non-exec files, separates exec bits, and skips writable files" {
+    provide { std.os.Libc, std.sys.SystemFs } {
+        let root = "/tmp/bloody_nix_opt_test_${nix_util.hash.hash_str(.SHA256, "optimise").to_str(.Base16, false)[0..12]}"
+        if nix_util.file_system.path_exists(root)? {
+            nix_store_os.posix_fs_canonicalise.make_writable_tree(root)?
+            nix_util.file_system.delete_path(root)?
+        }
+        let store_dir = "${root}/store"
+        let links_dir = "${store_dir}/.links"
+        nix_util.file_system.create_dirs("${store_dir}/a")?
+        nix_util.file_system.create_dirs("${store_dir}/b")?
+        nix_util.file_system.create_dirs("${store_dir}/c")?
+
+        let content = "identical-store-payload-1234567890"
+        nix_util.file_system.write_file_str("${store_dir}/a/file", content, 0o644u32, false)?
+        nix_util.file_system.write_file_str("${store_dir}/b/file", content, 0o644u32, false)?
+        // Same bytes, executable bit set -> distinct NAR hash -> must NOT share inode.
+        nix_util.file_system.write_file_str("${store_dir}/c/exec", content, 0o755u32, false)?
+        // Suspicious writable file -> skipped.
+        nix_util.file_system.write_file_str("${store_dir}/c/writable", content, 0o644u32, false)?
+
+        nix_store_os.posix_fs_canonicalise.canonicalise_tree("${store_dir}/a")?
+        nix_store_os.posix_fs_canonicalise.canonicalise_tree("${store_dir}/b")?
+        nix_store_os.posix_fs_canonicalise.canonicalise_tree("${store_dir}/c/exec")?
+
+        let inodes = load_inode_hash(links_dir)?
+        let stats = empty_stats()
+        optimise_path(store_dir, links_dir, "${store_dir}/a", mut inodes, mut stats, false)?
+        optimise_path(store_dir, links_dir, "${store_dir}/b", mut inodes, mut stats, false)?
+        optimise_path(store_dir, links_dir, "${store_dir}/c", mut inodes, mut stats, false)?
+
+        assert stats.files_linked == 1u64
+        assert stats.bytes_freed == content.len()
+        assert stats.files_skipped_writable == 1u64
+
+        let st_a = std.sys.Fs.lstat("${store_dir}/a/file")?
+        let st_b = std.sys.Fs.lstat("${store_dir}/b/file")?
+        let st_c = std.sys.Fs.lstat("${store_dir}/c/exec")?
+        assert st_a.inode == st_b.inode
+        assert st_a.inode != st_c.inode
+
+        // Re-running is idempotent.
+        let stats2 = empty_stats()
+        optimise_path(store_dir, links_dir, "${store_dir}/b", mut inodes, mut stats2, false)?
+        assert stats2.files_linked == 0u64
+
+        nix_store_os.posix_fs_canonicalise.make_writable_tree(root)?
+        nix_util.file_system.delete_path(root)?
+    }
+}
