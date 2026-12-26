@@ -1,0 +1,370 @@
+namespace nix_store_os.eval_cache_sqlite
+
+// Pure-Blood on-disk persistence for Nix's `eval-cache-v6` SQLite cache powered
+// by `bsqlite` (zero C FFI, zero libsqlite3).
+//
+// Exact schema and value encoding match `upstream/nix/src/libexpr/eval-cache.cc`:
+// - Single `Attributes(parent, name, type, value, context)` table with composite PK.
+// - `AttrType` integer tags (`0..8`) reused from `nix_expr.eval_cache`.
+// - `context` encoded space-separated (`' '`), `ListOfStrings` tab-separated (`'\t'`).
+// - `set_attrs` seals `FullAttrs`, purges stale `Missing` (tag 3) children, and
+//   inserts `Placeholder` (tag 0) rows via `insert or ignore`.
+
+/// Exact SQL schema from `upstream/nix/src/libexpr/eval-cache.cc`.
+pub const EVAL_CACHE_SCHEMA_SQL: str = "create table if not exists Attributes (parent integer not null, name text, type integer not null, value text, context text, primary key (parent, name));"
+
+/// Errors raised by `EvalCacheDb` operations.
+@derive(Eq, Show)
+pub enum EvalCacheDbError {
+    Sql { op: str, err: bsqlite.Error }
+    CorruptColumn { col: str }
+    UnknownAttrType { code: i64 }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn EvalCacheDbError.message(err: EvalCacheDbError) -> str {
+    match err {
+        .Sql { op, err: e } => "SQLite eval-cache error during ${op}: ${e}"
+        .CorruptColumn { col } => "corrupt column '${col}' in eval-cache-v6 sqlite"
+        .UnknownAttrType { code } => "unknown AttrType code ${code} in eval-cache-v6 sqlite"
+    }
+}
+
+/// Linear handle to an on-disk `eval-cache-v6/*.sqlite` database.
+pub linear struct EvalCacheDb {
+    priv db: bsqlite.Database
+}
+
+/// Opens or creates an `eval-cache-v6` SQLite database read-write.
+pub fn open_rw(path: str) -> EvalCacheDb needs { std.sys.Fs } fails { EvalCacheDbError } {
+    let db = bsqlite.Database.open_rw(path) catch {
+        err => { fail .Sql { op: "open_rw", err: err } }
+    }
+    EvalCacheDb { db: move db }
+}
+
+/// Opens an existing `eval-cache-v6` SQLite database read-only.
+pub fn open_ro(path: str) -> EvalCacheDb needs { std.sys.Fs } fails { EvalCacheDbError } {
+    let db = bsqlite.Database.open(path) catch {
+        err => { fail .Sql { op: "open_ro", err: err } }
+    }
+    EvalCacheDb { db: move db }
+}
+
+/// Closes the underlying `bsqlite.Database` cleanly.
+pub fn EvalCacheDb.close(move d: EvalCacheDb) needs { std.sys.Fs } {
+    match move d {
+        EvalCacheDb { db } => {
+            db.close()
+        }
+    }
+}
+
+/// Initializes the `Attributes` table.
+pub fn EvalCacheDb.init_schema(mut d: EvalCacheDb) needs { std.sys.Fs } fails { EvalCacheDbError } {
+    let _ = d.db.exec(EVAL_CACHE_SCHEMA_SQL) catch {
+        err => { fail .Sql { op: "init_schema", err: err } }
+    }
+}
+
+priv fn cell_i64(rs: bsqlite.RowSet, row: u64, col: u64, col_name: str) -> i64 fails { EvalCacheDbError } {
+    let .Some(v) = rs.cell(row, col) else {
+        fail .CorruptColumn { col: col_name.clone() }
+    }
+    match v.as_i64() {
+        .Some(n) => n
+        .None => { fail .CorruptColumn { col: col_name.clone() } }
+    }
+}
+
+priv fn cell_str(rs: bsqlite.RowSet, row: u64, col: u64, col_name: str) -> str fails { EvalCacheDbError } {
+    let .Some(v) = rs.cell(row, col) else {
+        fail .CorruptColumn { col: col_name.clone() }
+    }
+    match v.as_str() {
+        .Some(t) => t.clone()
+        .None => { fail .CorruptColumn { col: col_name.clone() } }
+    }
+}
+
+priv fn cell_opt_str(rs: bsqlite.RowSet, row: u64, col: u64) -> Option<str> {
+    match rs.cell(row, col) {
+        .Some(v) => v.as_str()
+        .None => .None
+    }
+}
+
+priv fn split_tabs(s: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    if s.is_empty() {
+        return out
+    }
+    let bytes = std.bytes.of_str(s)
+    let bv = bytes.view_of()
+    let start: u64 = 0u64
+    for i in 0..bv.len() {
+        if bv[i] == '\t' {
+            out.push(s[start..i].clone())
+            start = i + 1u64
+        }
+    }
+    out.push(s[start..bv.len()].clone())
+    out
+}
+
+priv fn lookup_rowid(
+    mut d: EvalCacheDb,
+    parent: i64,
+    name: str,
+) -> i64 needs { std.sys.Fs } fails { EvalCacheDbError } {
+    let params = [bsqlite.OwnedVal.Int(parent), bsqlite.OwnedVal.text(name)]
+    let rs = d.db.query_params(
+        "select rowid from Attributes where parent = ?1 and name = ?2;",
+        params,
+    ) catch {
+        err => { fail .Sql { op: "lookup_rowid", err: err } }
+    }
+    cell_i64(rs, 0u64, 0u64, "rowid")?
+}
+
+priv fn set_tag_val(
+    mut d: EvalCacheDb,
+    parent: i64,
+    name: str,
+    ty: nix_expr.eval_cache.AttrType,
+    move val: bsqlite.OwnedVal,
+) -> i64 needs { std.sys.Fs } fails { EvalCacheDbError } {
+    let params = [
+        bsqlite.OwnedVal.Int(parent),
+        bsqlite.OwnedVal.text(name),
+        bsqlite.OwnedVal.Int(ty.to_code().to_i64()),
+        move val,
+    ]
+    let _ = d.db.exec_params(
+        "insert or replace into Attributes(parent, name, type, value) values (?1, ?2, ?3, ?4);",
+        params,
+    ) catch {
+        err => { fail .Sql { op: "insert_attribute", err: err } }
+    }
+    lookup_rowid(mut d, parent, name)?
+}
+
+/// Seals `(parent, name)` as `FullAttrs`, deletes stale `Missing` (tag 3) children,
+/// and inserts `Placeholder` (tag 0) rows for any unknown child attributes.
+pub fn EvalCacheDb.set_attrs(
+    mut d: EvalCacheDb,
+    parent: i64,
+    name: str,
+    attrs: [str],
+) -> i64 needs { std.sys.Fs } fails { EvalCacheDbError } {
+    let uparams = [
+        bsqlite.OwnedVal.Int(parent),
+        bsqlite.OwnedVal.text(name),
+        bsqlite.OwnedVal.Int(nix_expr.eval_cache.AttrType.FullAttrs.to_code().to_i64()),
+    ]
+    let _ = d.db.exec_params(
+        "insert into Attributes(parent, name, type, value) values (?1, ?2, ?3, null) on conflict(parent, name) do update set type = excluded.type, value = excluded.value;",
+        uparams,
+    ) catch {
+        err => { fail .Sql { op: "upsert_full_attrs", err: err } }
+    }
+    let row_id = lookup_rowid(mut d, parent, name)?
+    let dparams = [
+        bsqlite.OwnedVal.Int(row_id),
+        bsqlite.OwnedVal.Int(nix_expr.eval_cache.AttrType.Missing.to_code().to_i64()),
+    ]
+    let _ = d.db.exec_params(
+        "delete from Attributes where parent = ?1 and type = ?2;",
+        dparams,
+    ) catch {
+        err => { fail .Sql { op: "delete_missing_children", err: err } }
+    }
+    let ph_code = nix_expr.eval_cache.AttrType.Placeholder.to_code().to_i64()
+    for i in 0..attrs.len() {
+        let iparams = [
+            bsqlite.OwnedVal.Int(row_id),
+            bsqlite.OwnedVal.text(attrs[i]),
+            bsqlite.OwnedVal.Int(ph_code),
+        ]
+        let _ = d.db.exec_params(
+            "insert or ignore into Attributes(parent, name, type, value) values (?1, ?2, ?3, null);",
+            iparams,
+        ) catch {
+            err => { fail .Sql { op: "insert_placeholder_child", err: err } }
+        }
+    }
+    row_id
+}
+
+/// Persists a `String` attribute with space-separated string context.
+pub fn EvalCacheDb.set_string(
+    mut d: EvalCacheDb,
+    parent: i64,
+    name: str,
+    value: str,
+    context: [str],
+) -> i64 needs { std.sys.Fs } fails { EvalCacheDbError } {
+    if context.len() == 0u64 {
+        return set_tag_val(mut d, parent, name, .String, move bsqlite.OwnedVal.text(value))?
+    }
+    let ctx_s = nix_util.strings.concat_sep(" ", context)
+    let params = [
+        bsqlite.OwnedVal.Int(parent),
+        bsqlite.OwnedVal.text(name),
+        bsqlite.OwnedVal.Int(nix_expr.eval_cache.AttrType.String.to_code().to_i64()),
+        bsqlite.OwnedVal.text(value),
+        bsqlite.OwnedVal.text(ctx_s),
+    ]
+    let _ = d.db.exec_params(
+        "insert or replace into Attributes(parent, name, type, value, context) values (?1, ?2, ?3, ?4, ?5);",
+        params,
+    ) catch {
+        err => { fail .Sql { op: "set_string_with_context", err: err } }
+    }
+    lookup_rowid(mut d, parent, name)?
+}
+
+/// Persists a `Bool` attribute (`0` or `1`).
+pub fn EvalCacheDb.set_bool(
+    mut d: EvalCacheDb,
+    parent: i64,
+    name: str,
+    value: bool,
+) -> i64 needs { std.sys.Fs } fails { EvalCacheDbError } {
+    set_tag_val(mut d, parent, name, .Bool, move bsqlite.OwnedVal.Int(if value { 1i64 } else { 0i64 }))?
+}
+
+/// Persists an `Int` attribute.
+pub fn EvalCacheDb.set_int(
+    mut d: EvalCacheDb,
+    parent: i64,
+    name: str,
+    value: i64,
+) -> i64 needs { std.sys.Fs } fails { EvalCacheDbError } {
+    set_tag_val(mut d, parent, name, .Int, move bsqlite.OwnedVal.Int(value))?
+}
+
+/// Persists a `ListOfStrings` attribute encoded with `\t` separators.
+pub fn EvalCacheDb.set_list_of_strings(
+    mut d: EvalCacheDb,
+    parent: i64,
+    name: str,
+    items: [str],
+) -> i64 needs { std.sys.Fs } fails { EvalCacheDbError } {
+    let encoded = nix_util.strings.concat_sep("\t", items)
+    set_tag_val(mut d, parent, name, .ListOfStrings, move bsqlite.OwnedVal.text(encoded))?
+}
+
+/// Marks `(parent, name)` as `Missing` (tag 3).
+pub fn EvalCacheDb.set_missing(
+    mut d: EvalCacheDb,
+    parent: i64,
+    name: str,
+) -> i64 needs { std.sys.Fs } fails { EvalCacheDbError } {
+    set_tag_val(mut d, parent, name, .Missing, move bsqlite.OwnedVal.Null)?
+}
+
+/// Marks `(parent, name)` as `Failed` (tag 5).
+pub fn EvalCacheDb.set_failed(
+    mut d: EvalCacheDb,
+    parent: i64,
+    name: str,
+) -> i64 needs { std.sys.Fs } fails { EvalCacheDbError } {
+    set_tag_val(mut d, parent, name, .Failed, move bsqlite.OwnedVal.Null)?
+}
+
+/// Looks up `(parent, name)` and returns `(rowid, CachedValue)`.
+pub fn EvalCacheDb.get_attr(
+    mut d: EvalCacheDb,
+    parent: i64,
+    name: str,
+) -> Option<(i64, nix_expr.eval_cache.CachedValue)> needs { std.sys.Fs } fails { EvalCacheDbError } {
+    let params = [bsqlite.OwnedVal.Int(parent), bsqlite.OwnedVal.text(name)]
+    let rs = d.db.query_params(
+        "select rowid, type, value, context from Attributes where parent = ?1 and name = ?2;",
+        params,
+    ) catch {
+        err => { fail .Sql { op: "get_attr", err: err } }
+    }
+    if rs.is_empty() {
+        return .None
+    }
+    let row_id = cell_i64(rs, 0u64, 0u64, "rowid")?
+    let code = cell_i64(rs, 0u64, 1u64, "type")?
+    let ty_opt: Option<nix_expr.eval_cache.AttrType> = if code >= 0i64 {
+        nix_expr.eval_cache.attr_type_from_code(code.to_u64())
+    } else {
+        .None
+    }
+    let .Some(ty) = ty_opt else {
+        fail .UnknownAttrType { code: code }
+    }
+    let val: nix_expr.eval_cache.CachedValue = match ty {
+        .Placeholder => .Placeholder
+        .FullAttrs => {
+            let names = d.get_attrs(row_id)?
+            .FullAttrs { names: names }
+        }
+        .String => {
+            let text = cell_opt_str(rs, 0u64, 2u64) ?? ""
+            let ctx = match cell_opt_str(rs, 0u64, 3u64) {
+                .Some(cs) => nix_util.strings.tokenize_ws(cs)
+                .None => Vec.new<str>()
+            }
+            .Str { value: text, context: ctx }
+        }
+        .Missing => .Missing
+        .Misc => .Misc
+        .Failed => .Failed
+        .Bool => {
+            let b_val = match rs.cell(0u64, 2u64) {
+                .Some(v) => match v.as_i64() {
+                    .Some(n) => n != 0i64
+                    .None => match v.as_str() {
+                        .Some(s) => s != "0" && !s.is_empty()
+                        .None => false
+                    }
+                }
+                .None => false
+            }
+            .Bool { value: b_val }
+        }
+        .ListOfStrings => {
+            let raw = cell_opt_str(rs, 0u64, 2u64) ?? ""
+            .ListOfStrings { items: split_tabs(raw) }
+        }
+        .Int => {
+            let n_val = match rs.cell(0u64, 2u64) {
+                .Some(v) => match v.as_i64() {
+                    .Some(n) => n
+                    .None => match v.as_str() {
+                        .Some(s) => nix_util.util.string_to_i64(s) ?? 0i64
+                        .None => 0i64
+                    }
+                }
+                .None => 0i64
+            }
+            .Int { value: n_val }
+        }
+    }
+    .Some((row_id, val))
+}
+
+/// Lists child attribute names under `parent` ordered by `name`.
+pub fn EvalCacheDb.get_attrs(
+    mut d: EvalCacheDb,
+    parent: i64,
+) -> Vec<str> needs { std.sys.Fs } fails { EvalCacheDbError } {
+    let params = [bsqlite.OwnedVal.Int(parent)]
+    let rs = d.db.query_params(
+        "select name from Attributes where parent = ?1 order by name;",
+        params,
+    ) catch {
+        err => { fail .Sql { op: "get_attrs", err: err } }
+    }
+    let out = Vec.with_capacity<str>(rs.len())
+    for r in 0..rs.len() {
+        out.push(cell_str(rs, r, 0u64, "name")?)
+    }
+    out
+}

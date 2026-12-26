@@ -558,6 +558,36 @@ priv fn nar_read_node(
     }
 }
 
+priv fn nar_read_first_blob_str(
+    fd: std.os.Fd,
+    mut out: std.bytes.Bytes,
+    max_bytes: u64,
+    first_len: u64,
+) -> str needs { std.os.Libc } fails { DaemonError } {
+    let w = nix_util.serialise.writer()
+    w.write_u64_le(first_len)
+    let hdr = nix_util.serialise.WireWriter.into_vec(move w)
+    nar_record_bytes(mut out, hdr.view_of(), max_bytes)?
+    let pad = (8u64 - (first_len % 8u64)) % 8u64
+    let avail = max_bytes - out.len()
+    if first_len > avail || pad > avail - first_len {
+        fail .NarTooLarge { max_bytes: max_bytes }
+    }
+    let data = nix_util_os.stream_descriptor.read_exact_fd(fd, first_len) catch {
+        err => { fail .Stream { err: err } }
+    }
+    nar_record_bytes(mut out, data.view_of(), max_bytes)?
+    if pad > 0u64 {
+        let pbytes = nix_util_os.stream_descriptor.read_exact_fd(fd, pad) catch {
+            err => { fail .Stream { err: err } }
+        }
+        nar_record_bytes(mut out, pbytes.view_of(), max_bytes)?
+    }
+    std.text.from_utf8_slice(data.view_of()) catch {
+        _ => { fail .InvalidUtf8 { field: "nar_token" } }
+    }
+}
+
 /// Reads a single complete `nix-archive-1` stream off a persistent daemon socket
 /// without waiting for EOF, enforcing `max_bytes` and `MAX_NAR_DEPTH`.
 pub fn read_nar_stream_fd(
@@ -572,6 +602,8 @@ pub fn read_nar_stream_fd(
 
 /// Executes `WorkerProto::Op::NarFromPath` against the daemon and returns the
 /// complete framed `nix-archive-1` bytes (bounded by `max_bytes`).
+/// Handles post-`STDERR_LAST` `STDERR_ERROR` emitted by `daemon.cc` when the
+/// requested path is missing or invalid.
 pub fn DaemonConn.nar_from_path(
     c: DaemonConn,
     sp: nix_store.store_path.StorePath,
@@ -580,5 +612,22 @@ pub fn DaemonConn.nar_from_path(
     let req = nix_store.worker_protocol_connection.encode_nar_from_path_req(c.store_cfg, sp)
     write_all_or_close(c.fd, req.view_of())?
     process_stderr(c.fd, c.proto_version)?
-    read_nar_stream_fd(c.fd, max_bytes)?
+    let first = read_u64_le_fd(c.fd)?
+    if first == nix_store.worker_protocol.STDERR_ERROR {
+        let err_msg = if nix_store.worker_protocol.protocol_minor(c.proto_version) >= 26u64 {
+            read_error_v26(c.fd)?
+        } else {
+            let m = read_string_fd(c.fd, "stderr_error")?
+            let _status = read_u64_le_fd(c.fd)?
+            m
+        }
+        fail .RemoteError { message: err_msg }
+    }
+    let out = std.bytes.Bytes.new()
+    let magic = nar_read_first_blob_str(c.fd, mut out, max_bytes, first)?
+    if magic != "nix-archive-1" {
+        fail .RemoteError { message: "expected NAR token 'nix-archive-1', got '${magic}'" }
+    }
+    nar_read_node(c.fd, mut out, max_bytes, 0u64)?
+    std.bytes.Bytes.into_vec(move out)
 }

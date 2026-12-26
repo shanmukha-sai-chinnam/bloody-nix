@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`3`) · `nix_store` (`44`) · `nix_store_os` (`6`) · `nix_expr` (`19`) · `bloody-nix-eval` | 152 modules (355 / 355 tests) |
+| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`3`) · `nix_store` (`44`) · `nix_store_os` (`7`) · `nix_expr` (`19`) · `bloody-nix-eval` | 153 modules (356 / 356 tests) |
 | Phase A | Store engine, daemon RPC, SQLite DB & GC (`nix_store`, `nix_util_os`, `nix_store_os`) | Next |
 | Phase B | Full lazy evaluator (`${...}`, closures, thunks, contexts, `builtins.*`, `--file`) | Planned |
 | Phase C | Sandboxed Linux builder (`crates/nix-builder`, namespaces, FODs, build logs) | Planned |
@@ -196,6 +196,7 @@ Remaining in 6.2 (deferred POSIX/`nix-util-os`):
 | `dummy-store.cc` | `crates/nix-store/dummy_store.blood` | 489 | `dummy_store_tests.blood` (in-memory flat/NAR/drv/realisation store, on-demand `.drv` info, `read_only`/guard checks) |
 | `sqlite.cc` + `schema.sql` | `crates/nix-store-os/sqlite_store.blood` | 304 + 41 | `sqlite_store_tests.blood` (real on-disk Nix `schema.sql` + `BuildTraceV3` via pure-Blood `bsqlite`, zero C FFI) |
 | `nar-info-disk-cache.cc` *(disk)* | `crates/nix-store-os/nar_info_disk_cache_sqlite.blood` | 437 | `nar_info_disk_cache_sqlite_tests.blood` (on-disk `binary-cache-v8.sqlite` `BinaryCaches`/`NARs`/`BuildTrace`/`LastPurge` via `bsqlite`) |
+| `eval-cache.cc` *(disk)* | `crates/nix-store-os/eval_cache_sqlite.blood` | 832 | `eval_cache_sqlite_tests.blood` (on-disk `eval-cache-v6` `Attributes` via pure-Blood `bsqlite`) |
 
 ### 6.5 — `libexpr` *(zero-FFI `nix_expr` crate started)*
 
@@ -239,8 +240,8 @@ Goal: a NixOS-feature-complete OS whose control plane runs **100% in Blood** ins
 ### Phase A — Store Engine, OS Layer & Daemon Protocol *(Nearly complete)*
 - **A.1 Pure `libstore`:** **complete** (`references.cc`, `derived-path-map.cc`, `common-protocol.cc`, `export-import.cc`, `make-content-addressed.cc`, `outputs-query.cc`, `remote-fs-accessor.cc`, `restricted-store.cc`, `nar-info-disk-cache.cc`, `local-overlay-store.cc`, `http-binary-cache-store.cc`, `s3-binary-cache-store.cc`, `binary-cache-store.cc`, `dummy-store.cc`, `store_closure.blood` subset of `misc.cc`).
 - **A.2 Tier C POSIX/Linux (`crates/nix-util-os`):** `async/stream-descriptor.cc` (`47` — **done**), `linux/linux-namespaces.cc` (`203` — **done**, probes + flag translation; syscalls deferred to Phase C), remaining: `unix/users.cc`, `unix/current-process.cc`, `unix/signals.cc`, `unix/file-descriptor.cc`, `unix/file-system.cc`, `unix/processes.cc`, `linux/cgroup.cc` (`destroyCgroup`), `linux/processes.cc`.
-- **A.3 Store DB & GC (`crates/nix-store-os`):** **on-disk SQLite DONE via pure-Blood `bsqlite` (zero C FFI!)** (`sqlite_store.blood` matching exact `schema.sql` + `ca-specific-schema.sql`, `DeleteSelfRefs` trigger, parameterized CRUD; `nar_info_disk_cache_sqlite.blood` persisting `binary-cache-v8.sqlite`), plus `store_db.blood`, `local-gc.cc`, `local-binary-cache-store.cc`, `indirect-root-store.cc`, `pathlocks.cc`, `store-registration.cc`. **Next:** wire `bsqlite` persistence into `eval_cache`.
-- **A.4 Daemon RPC:** **complete** (`uds-remote-store.cc` live handshake v1.38 + `IsValidPath` + `QueryPathInfo` + `QueryValidPaths` + `AddTempRoot` + streaming `NarFromPath` verified vs `nix-daemon 2.35.6`; `serve-protocol.cc`, `serve-protocol-connection.cc`, `worker-protocol.cc`, `worker-protocol-connection.cc`). **Next:** expose `query-valid-paths` / `nar-hash` on `bloody-nix-store` + recorded wire-transcript tests + optional `nar-bridge` HTTP server (`pkg/http`).
+- **A.3 Store DB & GC (`crates/nix-store-os`):** **complete via pure-Blood `bsqlite` (zero C FFI!)** (`sqlite_store.blood` matching exact `schema.sql` + `ca-specific-schema.sql`, `DeleteSelfRefs` trigger, parameterized CRUD; `nar_info_disk_cache_sqlite.blood` persisting `binary-cache-v8.sqlite`; `eval_cache_sqlite.blood` persisting `eval-cache-v6`), plus `store_db.blood`, `local-gc.cc`, `local-binary-cache-store.cc`, `indirect-root-store.cc`, `pathlocks.cc`, `store-registration.cc`.
+- **A.4 Daemon RPC:** **complete** (`uds-remote-store.cc` live handshake v1.38 + `IsValidPath` + `QueryPathInfo` + `QueryValidPaths` + `AddTempRoot` + streaming `NarFromPath` verified vs `nix-daemon 2.35.6`; `bloody-nix-store` exposes `ping`, `is-valid`, `path-info`, `query-valid-paths`, `nar-hash`; `serve-protocol.cc`, `serve-protocol-connection.cc`, `worker-protocol.cc`, `worker-protocol-connection.cc`). **Next:** recorded wire-transcript tests + optional `nar-bridge` HTTP server (`pkg/http`).
 - **Exit gate:** standalone local store (`bsqlite` + GC + cache) and live daemon RPC parity verified end-to-end.
 
 ### Phase B — Full Lazy Evaluator (`crates/nix-expr` + `bloody-nix-eval`)

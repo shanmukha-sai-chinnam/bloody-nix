@@ -166,6 +166,16 @@ for k in ("ca", "deriver", "narHash", "narSize", "references", "registrationTime
         raise SystemExit(f"path-info mismatch on {k}: ours={ours[k]!r} nix={theirs[k]!r}")
 PY
     ok
+    qvp_out="$("$BLOODY_NIX_STORE" query-valid-paths /nix/store/00000000000000000000000000000000-bloody-missing "$real_path")"
+    [[ "$qvp_out" == "$real_path" ]] || fail "store query-valid-paths mismatch: $qvp_out"
+    ok
+    nh_ours="$("$BLOODY_NIX_STORE" nar-hash --type sha256 "$real_path")"
+    nh_theirs="$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(next(iter(d.values()))["narHash"])' "$theirs_json")"
+    [[ "$nh_ours" == "$nh_theirs" ]] || fail "store nar-hash mismatch: ours=$nh_ours nix=$nh_theirs"
+    ok
+    expect_fail "store nar-hash missing" "$BLOODY_NIX_STORE" nar-hash --type sha256 /nix/store/00000000000000000000000000000000-bloody-missing
+    expect_fail "store query-valid-paths no args" "$BLOODY_NIX_STORE" query-valid-paths
+    expect_fail "store nar-hash bad algo" "$BLOODY_NIX_STORE" nar-hash --type nope "$real_path"
   fi
 fi
 

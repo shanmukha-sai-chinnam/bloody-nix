@@ -7,12 +7,14 @@ namespace bloody_nix_store
 //   bloody-nix-store ping
 //   bloody-nix-store is-valid <store-path>
 //   bloody-nix-store path-info [--json] <store-path>
+//   bloody-nix-store query-valid-paths [--substitute] <store-path>...
+//   bloody-nix-store nar-hash [--type md5|sha1|sha256|sha512|blake3] <store-path>
 //   bloody-nix-store --version | --help
 
 pub const VERSION: str = "bloody-nix-store 0.1.0 (Blood 0.0.23, worker_protocol 1.38)"
 
 priv fn usage() -> str {
-    "usage:\n  bloody-nix-store ping\n  bloody-nix-store is-valid <store-path>\n  bloody-nix-store path-info [--json] <store-path>\n  bloody-nix-store --version | --help"
+    "usage:\n  bloody-nix-store ping\n  bloody-nix-store is-valid <store-path>\n  bloody-nix-store path-info [--json] <store-path>\n  bloody-nix-store query-valid-paths [--substitute] <store-path>...\n  bloody-nix-store nar-hash [--type md5|sha1|sha256|sha512|blake3] <store-path>\n  bloody-nix-store --version | --help"
 }
 
 priv fn json_escape(s: str) -> str fails { std.Malformed } {
@@ -230,6 +232,98 @@ fn main() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio, std
             format_path_info_text(cfg, info)
         }
         std.sys.Stdio.write_out("${rendered}\n")?
+        return 0u8
+    }
+
+    if cmd == "query-valid-paths" {
+        let maybe_sub = false
+        let paths = Vec.new<nix_store.store_path.StorePath>()
+        for i in 1..args.len() {
+            if args[i] == "--substitute" {
+                maybe_sub = true
+            } else {
+                let sp = cfg.parse_store_path(args[i]) catch {
+                    err => {
+                        std.sys.Stdio.eprintln("error: ${err.message()}")
+                        return 1u8
+                    }
+                }
+                paths.push(sp)
+            }
+        }
+        if paths.is_empty() {
+            std.sys.Stdio.eprintln("error: query-valid-paths requires at least one <store-path>")
+            return 1u8
+        }
+        let conn = nix_store_os.uds_remote_store.connect_daemon(sock, cfg) catch {
+            err => {
+                std.sys.Stdio.eprintln("error: ${err.message()}")
+                return 1u8
+            }
+        }
+        defer conn.close_quiet()
+        let valid = conn.query_valid_paths(paths.view_of(), maybe_sub) catch {
+            err => {
+                std.sys.Stdio.eprintln("error: ${err.message()}")
+                return 1u8
+            }
+        }
+        for j in 0..valid.len() {
+            std.sys.Stdio.write_out("${cfg.print_store_path(valid[j])}\n")?
+        }
+        return 0u8
+    }
+
+    if cmd == "nar-hash" {
+        let algo: nix_util.hash.HashAlgorithm = .SHA256
+        let path_opt: Option<str> = .None
+        let idx: u64 = 1u64
+        while idx < args.len() {
+            if args[idx] == "--type" {
+                idx += 1u64
+                if idx >= args.len() {
+                    std.sys.Stdio.eprintln("error: --type requires an algorithm name")
+                    return 1u8
+                }
+                algo = nix_util.hash.parse_hash_algo(args[idx]) catch {
+                    err => {
+                        std.sys.Stdio.eprintln("error: ${err}")
+                        return 1u8
+                    }
+                }
+            } else if path_opt.is_none() {
+                path_opt = .Some(args[idx].clone())
+            } else {
+                std.sys.Stdio.eprintln("error: unexpected argument '${args[idx]}'")
+                return 1u8
+            }
+            idx += 1u64
+        }
+        let .Some(path_arg) = path_opt else {
+            std.sys.Stdio.eprintln("error: nar-hash requires <store-path>")
+            return 1u8
+        }
+        let sp = cfg.parse_store_path(path_arg) catch {
+            err => {
+                std.sys.Stdio.eprintln("error: ${err.message()}")
+                return 1u8
+            }
+        }
+        let conn = nix_store_os.uds_remote_store.connect_daemon(sock, cfg) catch {
+            err => {
+                std.sys.Stdio.eprintln("error: ${err.message()}")
+                return 1u8
+            }
+        }
+        defer conn.close_quiet()
+        let nar_bytes = conn.nar_from_path(sp, 67108864u64) catch {
+            err => {
+                std.sys.Stdio.eprintln("error: ${err.message()}")
+                return 1u8
+            }
+        }
+        let h = nix_util.hash.hash_bytes(algo, nar_bytes.view_of())
+        std.sys.Stdio.write_out("${h.to_str(.SRI, true)}\n")?
         return 0u8
     }
 

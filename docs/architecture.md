@@ -125,6 +125,7 @@ bloody-nix/
     │   └── *_tests.blood
     ├── nix-store-os/
     │   ├── package.blood
+    │   ├── eval_cache_sqlite.blood
     │   ├── nar_info_disk_cache_sqlite.blood
     │   ├── optimise_store.blood
     │   ├── path_locks.blood
@@ -318,6 +319,7 @@ bloody-nix/
 | `nix_util_os.linux_namespaces` | `unshare(CLONE_NEWNS)`, `mount(2)`, `setns(2)`, live `CLONE_NEWUSER` fork probe | Linux namespace/mount constants (verified vs glibc), `statvfs -> mount(2)` flag translation, private-mount-ns remount guard, live `/proc` namespace probe (syscalls deferred to Phase C `nix_builder`) |
 | `nix_store_os.uds_remote_store` | `STDERR_READ` / `STDERR_WRITE` build-hook callbacks, `AddIndirectRoot` | Isolated in `nix_store_os` using `std.sys.Unix.connect` + linear `DaemonConn`; live `worker_protocol` v1.38 handshake, `STDERR_*` loop, `IsValidPath`, `QueryPathInfo`, `QueryValidPaths`, `AddTempRoot`, streaming `NarFromPath` verified vs `nix-daemon 2.35.6` |
 | `nix_store_os.nar_info_disk_cache_sqlite` | `sqlite3` C FFI + `Sync<State>` | On-disk `binary-cache-v8.sqlite` (`BinaryCaches`, `NARs`, `BuildTrace`, `LastPurge`) powered by pure-Blood `bsqlite` (zero C FFI); reuses `nix_store.nar_info_disk_cache` TTLs and purge floors |
+| `nix_store_os.eval_cache_sqlite` | `sqlite3` C FFI + `Sync<State>` | On-disk `eval-cache-v6` `Attributes` table powered by pure-Blood `bsqlite` (zero C FFI); exact `context` (`' '`) & `ListOfStrings` (`'\t'`) encodings, reuses `nix_expr.eval_cache` `AttrType`/`CachedValue` |
 | `nix_store.store_path` | `StorePath::random` | Zero-FFI `nix_store` crate; exact `check_name`/`parse`/`from_hash`/`is_derivation` rules |
 | `nix_store.content_address` | `Xp::GitHashing` gate | Zero-FFI `ContentAddressMethod`, `ContentAddress`, `StoreReferences`, `ContentAddressWithReferences` |
 | `nix_store.store_dir_config` | `computeStorePath` FS overload | Zero-FFI store path hashing (`make_store_path`, `make_output_path`, `make_fixed_output_path_from_ca`); matches `nix 2.35.6` `builtins.toFile` |

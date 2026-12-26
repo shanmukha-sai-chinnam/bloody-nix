@@ -1,0 +1,70 @@
+namespace nix_store_os.eval_cache_sqlite
+
+// Tests for `nix_store_os.eval_cache_sqlite`.
+
+priv fn write_sample(db_path: str) needs { std.sys.Fs } fails { EvalCacheDbError } {
+    let d = open_rw(db_path)?
+    defer d.close()
+    d.init_schema()?
+    let pkg_id = d.set_attrs(0i64, "pkg", ["name", "enabled", "count", "tags"])?
+    let _ = d.set_string(pkg_id, "name", "bloody-nix", ["!/nix/store/aaa-drv.drv", "!/nix/store/bbb-src"])?
+    let _ = d.set_bool(pkg_id, "enabled", true)?
+    let _ = d.set_int(pkg_id, "count", 42i64)?
+    let _ = d.set_list_of_strings(pkg_id, "tags", ["zero ffi", "blood", "fast"])?
+    let _ = d.set_missing(pkg_id, "stale_attr")?
+    let _ = d.set_failed(pkg_id, "broken")?
+    // Re-sealing purges stale Missing child without overwriting existing rows.
+    let _ = d.set_attrs(0i64, "pkg", ["name", "enabled", "count", "tags", "broken"])?
+}
+
+priv fn verify_sample(db_path: str) needs { std.sys.Fs } fails { EvalCacheDbError } {
+    let d = open_ro(db_path)?
+    defer d.close()
+    let .Some((pkg_id, pkg_val)) = d.get_attr(0i64, "pkg")? else {
+        assert false
+        return
+    }
+    assert pkg_val.attr_type() == .FullAttrs
+    let children = d.get_attrs(pkg_id)?
+    assert children == ["broken", "count", "enabled", "name", "tags"]
+    assert d.get_attr(pkg_id, "stale_attr")?.is_none()
+
+    let .Some((_, name_v)) = d.get_attr(pkg_id, "name")? else {
+        assert false
+        return
+    }
+    assert name_v == .Str {
+        value: "bloody-nix",
+        context: ["!/nix/store/aaa-drv.drv", "!/nix/store/bbb-src"],
+    }
+    let .Some((_, en_v)) = d.get_attr(pkg_id, "enabled")? else {
+        assert false
+        return
+    }
+    assert en_v == .Bool { value: true }
+    let .Some((_, cnt_v)) = d.get_attr(pkg_id, "count")? else {
+        assert false
+        return
+    }
+    assert cnt_v == .Int { value: 42i64 }
+    let .Some((_, tags_v)) = d.get_attr(pkg_id, "tags")? else {
+        assert false
+        return
+    }
+    assert tags_v == .ListOfStrings { items: ["zero ffi", "blood", "fast"] }
+    let .Some((_, brk_v)) = d.get_attr(pkg_id, "broken")? else {
+        assert false
+        return
+    }
+    assert brk_v == .Failed
+}
+
+test "eval_cache_sqlite persists eval-cache-v6 Attributes and purges stale Missing rows" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bnix-evalcache-")?
+        defer tmp.close_quiet()
+        let db_path = tmp.join("eval-cache.sqlite")?
+        write_sample(db_path)?
+        verify_sample(db_path)?
+    }
+}
