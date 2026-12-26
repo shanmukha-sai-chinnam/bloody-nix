@@ -1,0 +1,183 @@
+namespace bloody_init.supervisor
+
+// Minimal BloodyOS PID 1 supervisor core (Phase F.1).
+//
+// Defines early-boot virtual filesystem mount plans (reusing
+// `nix_util_os.linux_namespaces` flags), declarative service spec parsing,
+// restart/backoff policy (reusing `nix_util_os.cgroup_os.backoff_delay_ms`),
+// and one-shot/supervised child execution via `std.sys.Process`.
+
+/// Service restart behavior after child exit.
+@derive(Copy, Eq, Show)
+pub enum RestartPolicy {
+    Always
+    OnFailure
+    Never
+}
+
+/// Lifecycle state of a supervised service.
+@derive(Copy, Eq, Show)
+pub enum ServiceState {
+    Pending
+    Running
+    Backoff { delay_ms: u64 }
+    Stopped
+    Failed { exit_code: u8 }
+}
+
+/// Early-boot virtual filesystem mount entry for PID 1.
+@derive(Eq, Show)
+pub struct EarlyMount {
+    pub source: str
+    pub target: str
+    pub fs_type: str
+    pub flags: u64
+}
+
+/// Declarative service definition loaded by `bloody-init`.
+@derive(Eq, Show)
+pub struct ServiceSpec {
+    pub name: str
+    pub command: str
+    pub args: Vec<str>
+    pub restart: RestartPolicy
+    pub max_restarts: u32
+}
+
+/// Errors raised while parsing or running `bloody-init` services.
+@derive(Eq, Show)
+pub enum InitError {
+    InvalidLine { line: str }
+    InvalidRestart { raw: str }
+    MissingField { field: str }
+    Io { op: str, err: std.sys.IoError }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn InitError.message(err: InitError) -> str {
+    match err {
+        .InvalidLine { line } => "invalid service config line: '${line}'"
+        .InvalidRestart { raw } => "invalid restart policy: '${raw}'"
+        .MissingField { field } => "missing required service field '${field}'"
+        .Io { op, err: io } => "${op} (${nix_util.error.io_kind_label(io.kind)}): ${io.path}"
+    }
+}
+
+/// Returns the canonical early-boot virtual filesystem mounts for PID 1.
+pub fn early_boot_mounts() -> Vec<EarlyMount> {
+    let base = nix_util_os.linux_namespaces.MS_NOSUID | nix_util_os.linux_namespaces.MS_NODEV
+    let noexec = base | nix_util_os.linux_namespaces.MS_NOEXEC
+    [
+        EarlyMount { source: "proc", target: "/proc", fs_type: "proc", flags: noexec },
+        EarlyMount { source: "sysfs", target: "/sys", fs_type: "sysfs", flags: noexec },
+        EarlyMount { source: "devtmpfs", target: "/dev", fs_type: "devtmpfs", flags: nix_util_os.linux_namespaces.MS_NOSUID },
+        EarlyMount { source: "devpts", target: "/dev/pts", fs_type: "devpts", flags: noexec },
+        EarlyMount { source: "tmpfs", target: "/run", fs_type: "tmpfs", flags: base },
+        EarlyMount { source: "tmpfs", target: "/tmp", fs_type: "tmpfs", flags: base },
+    ]
+}
+
+/// Parses a `RestartPolicy` token (`always`, `on-failure`, `never`).
+pub fn parse_restart_policy(raw: str) -> RestartPolicy fails { InitError } {
+    if raw == "always" {
+        return .Always
+    }
+    if raw == "on-failure" {
+        return .OnFailure
+    }
+    if raw == "never" {
+        return .Never
+    }
+    fail .InvalidRestart { raw: raw.clone() }
+}
+
+/// Parses a `bloody-init` service table (`name<TAB>command<TAB>restart<TAB>max_restarts`).
+/// Skips blank lines and `#` comments.
+pub fn parse_services(text: str) -> Vec<ServiceSpec> fails { InitError } {
+    let out = Vec.new<ServiceSpec>()
+    let rest = text.clone()
+    while !rest.is_empty() {
+        let (line, next) = nix_util.util.get_line(rest)
+        rest = next
+        let trimmed = nix_util.util.trim(line, " \t\r")
+        if trimmed.is_empty() || trimmed.starts_with("#") {
+            continue
+        }
+        let cols = nix_util.strings.split(trimmed, "\t")
+        if cols.len() < 4u64 {
+            fail .InvalidLine { line: trimmed }
+        }
+        if cols[0].is_empty() {
+            fail .MissingField { field: "name" }
+        }
+        if cols[1].is_empty() {
+            fail .MissingField { field: "command" }
+        }
+        let restart = parse_restart_policy(cols[2])?
+        let .Some(max_u64) = nix_util.util.string_to_u64(cols[3]) else {
+            fail .InvalidLine { line: trimmed }
+        }
+        let cmd_parts = nix_util.strings.tokenize_ws(cols[1])
+        if cmd_parts.is_empty() {
+            fail .MissingField { field: "command" }
+        }
+        let args = Vec.new<str>()
+        for a in 1..cmd_parts.len() {
+            args.push(cmd_parts[a].clone())
+        }
+        out.push(ServiceSpec {
+            name: cols[0].clone(),
+            command: cmd_parts[0].clone(),
+            args: args,
+            restart: restart,
+            max_restarts: max_u64.to_u32(),
+        })
+    }
+    out
+}
+
+/// Computes the next `ServiceState` after a child exits with `status` after
+/// `restarts_done` prior restarts (reuses `nix_util_os.cgroup_os.backoff_delay_ms`).
+pub fn next_state_after_exit(
+    spec: ServiceSpec,
+    status: std.sys.Exit,
+    restarts_done: u32,
+) -> ServiceState {
+    let ok = nix_util.processes.status_ok(status)
+    if spec.restart == .Never {
+        return match status {
+            .Code { code } => if code == 0u8 { .Stopped } else { .Failed { exit_code: code } }
+            .Signal { number } => .Failed { exit_code: 128u8 + number }
+            .Unknown => .Failed { exit_code: 1u8 }
+        }
+    }
+    if spec.restart == .OnFailure && ok {
+        return .Stopped
+    }
+    if restarts_done >= spec.max_restarts {
+        return match status {
+            .Code { code } => .Failed { exit_code: code }
+            .Signal { number } => .Failed { exit_code: 128u8 + number }
+            .Unknown => .Failed { exit_code: 1u8 }
+        }
+    }
+    let delay = nix_util_os.cgroup_os.backoff_delay_ms(restarts_done.to_u64() + 1u64)
+    .Backoff { delay_ms: delay }
+}
+
+/// Runs `spec` once via `std.sys.Process.run_status` and returns its exit status
+/// and computed next supervisor state.
+pub fn run_service_once(
+    spec: ServiceSpec,
+    restarts_done: u32,
+) -> (std.sys.Exit, ServiceState) needs { std.sys.Process } fails { InitError } {
+    let cmd = std.sys.command(spec.command)
+    for i in 0..spec.args.len() {
+        std.sys.arg(mut cmd, spec.args[i])
+    }
+    let out = std.sys.Process.run_status(cmd) catch {
+        err => { fail .Io { op: "spawn service '${spec.name}'", err: err } }
+    }
+    let next = next_state_after_exit(spec, out.status, restarts_done)
+    (out.status, next)
+}

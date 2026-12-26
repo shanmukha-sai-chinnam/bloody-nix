@@ -30,7 +30,8 @@
 | Phase A | Store engine, pure-Blood `bsqlite` DBs, OS layer, GC & live `nix-daemon` RPC | Complete |
 | Phase B | Lazy evaluator (`thunk_eval`), `StringContext`, multi-output/`__structuredAttrs` drvs, `import`, floats, byte strings | Nearly complete (B.1–B.5 done; B.6 nightly/tsan left) |
 | Phase C–E | `nix-builder`, zero-FFI `nix-fetchers`, `bloody-switch` + `os/modules/` | Complete |
-| Phase F–G | `bloody-init`, BloodyOS minimal bootstrap (QEMU/WSL2) & self-hosting | Next |
+| Phase F | `bloody-init`, `os/pkgs/` (`19` pkgs), `os/targets/{qemu,wsl}-x86_64` | Core done (image boot next) |
+| Phase G | Double-bootstrap self-hosting & chaos/sandbox test matrix | Planned |
 
 Full phase-by-phase breakdown, upstream C++ line counts, and completed/remaining items live in [docs/roadmap.md](docs/roadmap.md). Module layout lives in [docs/architecture.md](docs/architecture.md).
 
@@ -48,7 +49,8 @@ Full phase-by-phase breakdown, upstream C++ line counts, and completed/remaining
 | `bloody_nix_hash` | Standalone CLI (`file`, `path`, `convert`; zero C FFI) | 13 / 13 vs `nix 2.35.6` |
 | `bloody_nix_eval` | Standalone CLI (`--expr`, `--file`, `--json`; zero C FFI, lazy `thunk_eval` VM) | Verified vs `nix eval` (`250/250` diff fuzz) |
 | `bloody_nix_store` | Standalone CLI (`ping`, `is-valid`, `path-info`, `query-valid-paths`, `nar-hash`; live daemon RPC) | Exact JSON + NAR hash match vs `nix 2.35.6` |
-| `bloody_switch` | Standalone CLI + library (`switch`, `boot`, `rollback`, `list-generations`, `gc`, `/etc` farm) | Verified switch → rollback → gc |
+| `bloody_switch` | Standalone CLI + library (`init-etc`, `switch`, `boot`, `rollback`, `list-generations`, `gc`) | Verified switch → rollback → gc |
+| `bloody_init` | Minimal PID 1 supervisor (`--plan`, `--check`, `--run`; backoff & early mounts) | Verified supervisor + mount plan |
 
 Reference C++ commit: `NixOS/nix` `1e58ec10a440517a3ff81decac8d501f369ac3d6`.
 

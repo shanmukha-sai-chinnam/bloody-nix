@@ -42,7 +42,16 @@ pub struct SystemConfig {
 }
 
 priv fn validate_rel_etc_path(rel: str) fails { EtcError } {
-    if rel.is_empty() || rel.starts_with("/") || rel.contains("..") || rel.contains("\\") {
+    let rb = std.bytes.of_str(rel)
+    if rel.is_empty()
+        || rel == "."
+        || rel.starts_with("/")
+        || rel.starts_with("./")
+        || rel.ends_with("/")
+        || rel.contains("..")
+        || rel.contains("\\")
+        || nix_util.strings.contains_byte(rb.view_of(), 0u8)
+    {
         fail .InvalidPath { path: rel.clone() }
     }
 }
@@ -153,7 +162,16 @@ priv fn read_optional_manifest(path: str) -> Vec<str> needs { std.sys.Fs } fails
             fail .InvalidPath { path: path.clone() }
         }
     }
-    nix_util.strings.tokenize_ws(text)
+    let out = Vec.new<str>()
+    let rest = text
+    while !rest.is_empty() {
+        let (line, next) = nix_util.util.get_line(rest)
+        rest = next
+        if !line.is_empty() {
+            out.push(line)
+        }
+    }
+    out
 }
 
 /// Atomically links all files from `system_etc_dir` into `etc_dir` via temp

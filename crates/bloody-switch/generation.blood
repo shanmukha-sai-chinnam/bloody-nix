@@ -178,10 +178,13 @@ pub fn rollback_system(
     let .Some(prev) = prev_opt else {
         fail .NoPreviousGeneration
     }
+    let .Some(target) = read_link_opt(prev.path) else {
+        fail .MissingTarget { path: prev.path.clone() }
+    }
+    ensure_exists(target)?
     let _ = nix_store.profiles.switch_generation(paths.profile_link, .Some(prev.number)) catch {
         err => { fail .Profile { err: err } }
     }
-    let target = read_link_opt(prev.path) ?? prev.path
     ensure_parent(paths.current_system_link)?
     nix_store.profiles.switch_link(paths.current_system_link, target) catch {
         err => { fail .Profile { err: err } }

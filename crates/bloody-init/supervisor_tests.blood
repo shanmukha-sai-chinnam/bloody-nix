@@ -1,0 +1,53 @@
+namespace bloody_init.supervisor
+
+test "early_boot_mounts, parse_services, and next_state_after_exit cover all policies" {
+    let mounts = early_boot_mounts()
+    assert mounts.len() == 6u64
+    assert mounts[0].target == "/proc"
+    assert mounts[2].fs_type == "devtmpfs"
+    assert mounts[4].target == "/run"
+
+    let conf = "# BloodyOS services\nsshd\t/bin/sh -c true\ton-failure\t3\ngetty\t/bin/sh -c exit\talways\t2\nonce\t/bin/sh -c true\tnever\t0\n"
+    let svcs = parse_services(conf)?
+    assert svcs.len() == 3u64
+    assert svcs[0].name == "sshd"
+    assert svcs[0].args == ["-c", "true"]
+    assert svcs[0].restart == .OnFailure
+    assert svcs[1].restart == .Always
+    assert svcs[2].restart == .Never
+
+    // on-failure stops cleanly on exit 0, backs off on exit 1, fails after max_restarts.
+    assert next_state_after_exit(svcs[0], .Code { code: 0u8 }, 0u32) == .Stopped
+    assert next_state_after_exit(svcs[0], .Code { code: 1u8 }, 0u32) == .Backoff { delay_ms: 2u64 }
+    assert next_state_after_exit(svcs[0], .Code { code: 1u8 }, 3u32) == .Failed { exit_code: 1u8 }
+    // always backs off even on exit 0 until max_restarts.
+    assert next_state_after_exit(svcs[1], .Code { code: 0u8 }, 0u32) == .Backoff { delay_ms: 2u64 }
+    assert next_state_after_exit(svcs[1], .Code { code: 0u8 }, 2u32) == .Failed { exit_code: 0u8 }
+
+    // Invalid restart policy rejected cleanly.
+    let bad = try {
+        let _ = parse_services("x\t/bin/true\tmaybe\t1\n")?
+        false
+    } catch {
+        InitError.InvalidRestart { raw } => raw == "maybe"
+        InitError.InvalidLine { .. } => false
+        InitError.MissingField { .. } => false
+        InitError.Io { .. } => false
+    }
+    assert bad
+}
+
+test "run_service_once executes a real child service and computes next state" {
+    provide { std.sys.SystemProcess } {
+        let spec = ServiceSpec {
+            name: "probe",
+            command: "/bin/sh",
+            args: ["-c", "exit 0"],
+            restart: .OnFailure,
+            max_restarts: 2u32,
+        }
+        let (status, next) = run_service_once(spec, 0u32)?
+        assert status == .Code { code: 0u8 }
+        assert next == .Stopped
+    }
+}

@@ -17,7 +17,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase C | Sandboxed Linux builder (`crates/nix-builder`, namespaces, FODs, ref scan, atomic promote) | C.1–C.3 done (unpriv kernel `clone`/`pivot_root` shim optional) |
 | Phase D | Fetchers, lockfiles & signed binary cache client (`crates/nix-fetchers`, `nar-bridge`, `castore`) | Complete (zero C FFI; TCP/TLS wrapper optional) |
 | Phase E | Declarative OS modules & atomic generations (`crates/bloody-switch`, `os/modules/`) | Complete |
-| Phase F | Minimal bootable OS (QEMU + WSL tarball, ~20–30 packages, `bloody-init`) | Planned |
+| Phase F | Minimal bootable OS (`crates/bloody-init`, `os/pkgs/`, `os/targets/{qemu,wsl}-x86_64`) | F.1–F.2 core done (image build/boot next) |
 | Phase G | Double-bootstrap self-hosting & chaos/sandbox test matrix | Planned |
 
 ## Easy — Pure Logic (18 / 18 files · 3,136 C++ lines)
@@ -289,11 +289,10 @@ Goal: a NixOS-feature-complete OS whose control plane runs **100% in Blood** ins
 - **E.4 CLI:** `crates/bloody-switch/main.blood` (`init-etc`, `switch`, `boot`, `rollback`, `list-generations`, `gc`).
 - **Exit gate:** `switch v1 -> switch v2 -> verify live /etc -> rollback v1 -> verify exact revert -> gc` *(met in `generation_tests.blood`)*.
 
-### Phase F — Minimal Bootable OS (`os/pkgs/`, `os/targets/`, `crates/bloody-init`)
-- **Minimal package set (~20–30 packages):** Linux kernel (`bzImage`), initramfs, `musl`/`glibc`, `busybox`/`toybox`, `tzdata`, `ca-certificates`, `iana-etc`, `iproute2`, `dhcpcd`, `dropbear`/`openssh`, `doas`/`sudo`, `blood`, `clang`/`lld`, `bloody-nix-{eval,store,builder,switch}`.
-- **PID 1:** start with tiny Blood supervisor `crates/bloody-init` (mounts, signals, restart, logs) for fast QEMU/WSL bring-up; keep minimal `systemd` optional later.
-- **Targets:** `os/targets/qemu-x86_64/` (`qcow2` boot test first), then `os/targets/wsl-x86_64/` (rootfs tarball importable via `wsl --import BloodyOS`).
-- **Bootstrap:** F1 pulls signed bootstrap binaries into Blood's store; F2 rebuilds all ~20–30 packages from source inside `bloody-nix-builder`.
+### Phase F — Minimal Bootable OS (`os/pkgs/`, `os/targets/`, `crates/bloody-init`) *(F.1–F.2 core done)*
+- **F.1 PID 1 supervisor:** `crates/bloody-init/supervisor.blood` + `main.blood` (early-boot mount plan reusing `linux_namespaces`, service TSV parser, `always`/`on-failure`/`never` restart policy reusing `cgroup_os.backoff_delay_ms`, `--plan`/`--check`/`--run`).
+- **F.2 Package manifest & targets:** `os/pkgs/default.nix` (`19` minimal BloodyOS packages), `os/targets/qemu-x86_64/config.nix` (`qcow2`), and `os/targets/wsl-x86_64/config.nix` (`tar.gz`), all evaluated natively by `bloody-nix-eval` vs `nix 2.35.6`.
+- **Remaining:** F1/F2 bootstrap image assembly (`qcow2` QEMU boot smoke + WSL2 tarball import test).
 
 ### Phase G — Self-Hosting & Hardening
 - Double-bootstrap reproducibility check (Stage 1 OS rebuilds Stage 2; compare closure hashes).

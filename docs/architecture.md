@@ -49,6 +49,11 @@ bloody-nix/
     ├── bloody-nix-store/
     │   ├── package.blood
     │   └── main.blood
+    ├── bloody-init/
+    │   ├── package.blood
+    │   ├── supervisor.blood
+    │   ├── main.blood
+    │   └── *_tests.blood
     ├── bloody-switch/
     │   ├── package.blood
     │   ├── etc_builder.blood

@@ -10,6 +10,7 @@ Workspace {
         "crates/bloody-nix-hash",
         "crates/bloody-nix-eval",
         "crates/bloody-nix-store",
-        "crates/bloody-switch"
+        "crates/bloody-switch",
+        "crates/bloody-init"
     ]
 }
