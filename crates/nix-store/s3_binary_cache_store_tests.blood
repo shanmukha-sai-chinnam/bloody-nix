@@ -1,0 +1,111 @@
+namespace nix_store.s3_binary_cache_store
+
+// Tests for `nix_store.s3_binary_cache_store`.
+
+test "s3_binary_cache_store validates chunk bounds and plans single/multipart uploads" {
+    let cfg = default_multipart_config()
+
+    // Chunk size below 5 MiB or above 5 GiB rejected.
+    let too_small = try {
+        validate_chunk_size(AWS_MIN_PART_SIZE - 1u64)?
+        false
+    } catch {
+        S3CacheError.ChunkSizeTooSmall { .. } => true
+        S3CacheError.ChunkSizeTooLarge { .. } => false
+        S3CacheError.FileTooLarge { .. } => false
+        S3CacheError.TooManyParts { .. } => false
+        S3CacheError.MissingUploadId => false
+        S3CacheError.EmptyUpload => false
+        S3CacheError.MissingEtag { .. } => false
+        S3CacheError.SizeMismatch { .. } => false
+    }
+    assert too_small
+
+    let too_large = try {
+        validate_chunk_size(AWS_MAX_PART_SIZE + 1u64)?
+        false
+    } catch {
+        S3CacheError.ChunkSizeTooLarge { .. } => true
+        S3CacheError.ChunkSizeTooSmall { .. } => false
+        S3CacheError.FileTooLarge { .. } => false
+        S3CacheError.TooManyParts { .. } => false
+        S3CacheError.MissingUploadId => false
+        S3CacheError.EmptyUpload => false
+        S3CacheError.MissingEtag { .. } => false
+        S3CacheError.SizeMismatch { .. } => false
+    }
+    assert too_large
+
+    // Small file -> single upload.
+    assert plan_upload(1024u64, cfg)? == .Single { size: 1024u64 }
+
+    // 100 MiB with 5 MiB chunks -> 20 parts, unadjusted.
+    assert plan_upload(100u64 * 1024u64 * 1024u64, cfg)?
+        == .Multipart { chunk_size: AWS_MIN_PART_SIZE, estimated_parts: 20u64, adjusted: false }
+
+    // 100 GiB with 5 MiB chunks exceeds 10000 parts -> auto-adjusts chunk size upward.
+    let big = plan_upload(100u64 * 1024u64 * 1024u64 * 1024u64, cfg)?
+    assert big is .Multipart { chunk_size, estimated_parts, adjusted }
+        && adjusted
+        && chunk_size > AWS_MIN_PART_SIZE
+        && estimated_parts <= AWS_MAX_PART_COUNT
+
+    // Single upload > 5 GiB rejected when multipart disabled.
+    let single_only = MultipartConfig { enabled: false, threshold: 0u64, chunk_size: AWS_MIN_PART_SIZE }
+    let single_big = try {
+        let _ = plan_upload(AWS_MAX_PART_SIZE + 1u64, single_only)?
+        false
+    } catch {
+        S3CacheError.FileTooLarge { .. } => true
+        S3CacheError.ChunkSizeTooSmall { .. } => false
+        S3CacheError.ChunkSizeTooLarge { .. } => false
+        S3CacheError.TooManyParts { .. } => false
+        S3CacheError.MissingUploadId => false
+        S3CacheError.EmptyUpload => false
+        S3CacheError.MissingEtag { .. } => false
+        S3CacheError.SizeMismatch { .. } => false
+    }
+    assert single_big
+}
+
+test "s3_binary_cache_store computes Content-MD5, parses UploadId, and XML-escapes ETags" {
+    let payload: [u8] = "abc"
+    // RFC 1864 Base64 MD5("abc") = "kAFQmDzST7DWlj99KOF/cg=="
+    assert compute_content_md5(payload, 3u64)? == "kAFQmDzST7DWlj99KOF/cg=="
+
+    let mismatch = try {
+        let _ = compute_content_md5(payload, 4u64)?
+        false
+    } catch {
+        S3CacheError.SizeMismatch { expected, got } => expected == 4u64 && got == 3u64
+        S3CacheError.ChunkSizeTooSmall { .. } => false
+        S3CacheError.ChunkSizeTooLarge { .. } => false
+        S3CacheError.FileTooLarge { .. } => false
+        S3CacheError.TooManyParts { .. } => false
+        S3CacheError.MissingUploadId => false
+        S3CacheError.EmptyUpload => false
+        S3CacheError.MissingEtag { .. } => false
+    }
+    assert mismatch
+
+    let resp = "<?xml version=\"1.0\"?><InitiateMultipartUploadResult><UploadId>up-123</UploadId></InitiateMultipartUploadResult>"
+    assert parse_upload_id(resp)? == "up-123"
+
+    let no_id = try {
+        let _ = parse_upload_id("<UploadId></UploadId>")?
+        false
+    } catch {
+        S3CacheError.MissingUploadId => true
+        S3CacheError.ChunkSizeTooSmall { .. } => false
+        S3CacheError.ChunkSizeTooLarge { .. } => false
+        S3CacheError.FileTooLarge { .. } => false
+        S3CacheError.TooManyParts { .. } => false
+        S3CacheError.EmptyUpload => false
+        S3CacheError.MissingEtag { .. } => false
+        S3CacheError.SizeMismatch { .. } => false
+    }
+    assert no_id
+
+    let xml = build_complete_multipart_xml(["\"etag1\"", "a<b>&\"c\""])?
+    assert xml == "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>&quot;etag1&quot;</ETag></Part><Part><PartNumber>2</PartNumber><ETag>a&lt;b&gt;&amp;&quot;c&quot;</ETag></Part></CompleteMultipartUpload>"
+}

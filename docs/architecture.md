@@ -104,6 +104,7 @@ bloody-nix/
     │   ├── references.blood
     │   ├── remote_fs_accessor.blood
     │   ├── restricted_store.blood
+    │   ├── s3_binary_cache_store.blood
     │   ├── s3_url.blood
     │   ├── serve_protocol.blood
     │   ├── serve_protocol_connection.blood

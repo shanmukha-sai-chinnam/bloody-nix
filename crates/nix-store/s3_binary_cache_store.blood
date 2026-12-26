@@ -1,0 +1,190 @@
+namespace nix_store.s3_binary_cache_store
+
+// Zero-FFI port of `src/libstore/s3-binary-cache-store.cc` (`495` lines).
+//
+// Provides AWS S3 binary cache validation, RFC 1864 `Content-MD5` header
+// computation, overflow-safe multipart chunk-size planning (respecting AWS's
+// `5 MiB`..`5 GiB` part bounds and `10000`-part ceiling), `<UploadId>` XML
+// response parsing, and XML-escaped `<CompleteMultipartUpload>` body generation.
+//
+// Deferred: live S3 HTTP transfer calls (`createMultipartUpload`, `uploadPart`,
+// `completeMultipartUpload`, `abortMultipartUpload`) and AWS SigV4 signing.
+
+/// Minimum AWS S3 multipart part size (`5 MiB`).
+pub const AWS_MIN_PART_SIZE: u64 = 5242880u64
+
+/// Maximum AWS S3 single upload / part size (`5 GiB`).
+pub const AWS_MAX_PART_SIZE: u64 = 5368709120u64
+
+/// Maximum number of parts allowed in an AWS S3 multipart upload.
+pub const AWS_MAX_PART_COUNT: u64 = 10000u64
+
+/// Errors raised by `S3BinaryCacheStore` validation and multipart planning.
+@derive(Copy, Eq, Show)
+pub enum S3CacheError {
+    ChunkSizeTooSmall { got: u64, min: u64 }
+    ChunkSizeTooLarge { got: u64, max: u64 }
+    FileTooLarge { size: u64, max: u64 }
+    TooManyParts { count: u64, max: u64 }
+    MissingUploadId
+    EmptyUpload
+    MissingEtag { part_number: u64 }
+    SizeMismatch { expected: u64, got: u64 }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn S3CacheError.message(err: S3CacheError) -> str {
+    match err {
+        .ChunkSizeTooSmall { got, min } => "multipart-chunk-size must be at least ${min} bytes, got ${got}"
+        .ChunkSizeTooLarge { got, max } => "multipart-chunk-size must be at most ${max} bytes, got ${got}"
+        .FileTooLarge { size, max } => "file too large for S3 upload (${size} bytes exceeds limit of ${max} bytes)"
+        .TooManyParts { count, max } => "S3 multipart upload part count ${count} exceeds ${max} part limit"
+        .MissingUploadId => "S3 CreateMultipartUpload response missing <UploadId>"
+        .EmptyUpload => "no data read from stream"
+        .MissingEtag { part_number } => "S3 UploadPart response missing ETag for part ${part_number}"
+        .SizeMismatch { expected, got } => "unexpected size for upload: expected ${expected}, got ${got}"
+    }
+}
+
+/// Upload strategy selected for an object of size `size_hint`.
+@derive(Copy, Eq, Show)
+pub enum UploadPlan {
+    Single { size: u64 }
+    Multipart { chunk_size: u64, estimated_parts: u64, adjusted: bool }
+}
+
+/// S3 multipart configuration bounds (validated via `validate_chunk_size`).
+@derive(Copy, Eq, Show)
+pub struct MultipartConfig {
+    pub enabled: bool
+    pub threshold: u64
+    pub chunk_size: u64
+}
+
+/// Returns default S3 multipart settings (`enabled=true`, `threshold=50 MiB`, `chunk_size=5 MiB`).
+pub fn default_multipart_config() -> MultipartConfig {
+    MultipartConfig {
+        enabled: true,
+        threshold: 52428800u64,
+        chunk_size: AWS_MIN_PART_SIZE,
+    }
+}
+
+/// Validates that `chunk_size` lies within `[AWS_MIN_PART_SIZE, AWS_MAX_PART_SIZE]`
+/// (ports the constructor checks in `S3BinaryCacheStoreConfig`).
+pub fn validate_chunk_size(chunk_size: u64) fails { S3CacheError } {
+    if chunk_size < AWS_MIN_PART_SIZE {
+        fail .ChunkSizeTooSmall { got: chunk_size, min: AWS_MIN_PART_SIZE }
+    }
+    if chunk_size > AWS_MAX_PART_SIZE {
+        fail .ChunkSizeTooLarge { got: chunk_size, max: AWS_MAX_PART_SIZE }
+    }
+}
+
+/// Computes overflow-safe ceiling division `ceil(num / den)` (assumes `den > 0`).
+priv fn ceil_div(num: u64, den: u64) -> u64 {
+    if num == 0u64 {
+        return 0u64
+    }
+    ((num - 1u64) / den) + 1u64
+}
+
+/// Plans either a single PUT upload or a multipart upload, automatically
+/// raising `chunk_size` if needed to stay within `AWS_MAX_PART_COUNT`
+/// (ports `S3BinaryCacheStore::upsertFile` / `MultipartSink` sizing logic).
+pub fn plan_upload(size_hint: u64, cfg: MultipartConfig) -> UploadPlan fails { S3CacheError } {
+    validate_chunk_size(cfg.chunk_size)?
+    if !cfg.enabled || size_hint <= cfg.threshold {
+        if size_hint > AWS_MAX_PART_SIZE {
+            fail .FileTooLarge { size: size_hint, max: AWS_MAX_PART_SIZE }
+        }
+        return .Single { size: size_hint }
+    }
+    let est = ceil_div(size_hint, cfg.chunk_size)
+    if est <= AWS_MAX_PART_COUNT {
+        return .Multipart { chunk_size: cfg.chunk_size, estimated_parts: est, adjusted: false }
+    }
+    let min_chunk = ceil_div(size_hint, AWS_MAX_PART_COUNT)
+    if min_chunk > AWS_MAX_PART_SIZE {
+        fail .FileTooLarge { size: size_hint, max: AWS_MAX_PART_SIZE * AWS_MAX_PART_COUNT }
+    }
+    .Multipart {
+        chunk_size: min_chunk,
+        estimated_parts: ceil_div(size_hint, min_chunk),
+        adjusted: true,
+    }
+}
+
+/// Computes the RFC 1864 `Content-MD5` header value (unprefixed Base64 MD5 digest)
+/// and verifies byte length matches `expected_size`.
+pub fn compute_content_md5(data: [u8], expected_size: u64) -> str fails { S3CacheError } {
+    if data.len() != expected_size {
+        fail .SizeMismatch { expected: expected_size, got: data.len() }
+    }
+    nix_util.hash.hash_bytes(.MD5, data).to_str(.Base64, false)
+}
+
+/// Extracts `<UploadId>...</UploadId>` from an S3 `CreateMultipartUpload` XML
+/// response using a linear scan (ports `createMultipartUpload` regex).
+pub fn parse_upload_id(xml: str) -> str fails { S3CacheError } {
+    let open_tag = "<UploadId>"
+    let close_tag = "</UploadId>"
+    let start = xml.find(open_tag) catch {
+        std.NotFound { .. } => { fail .MissingUploadId }
+    }
+    let val_start = start + open_tag.len()
+    let rest = xml[val_start..xml.len()]
+    let rel_end = rest.find(close_tag) catch {
+        std.NotFound { .. } => { fail .MissingUploadId }
+    }
+    if rel_end == 0u64 {
+        fail .MissingUploadId
+    }
+    rest[0u64..rel_end].clone()
+}
+
+priv fn push_xml_escaped(mut out: std.bytes.Bytes, s: str) {
+    let bytes = std.bytes.of_str(s)
+    let bv = bytes.view_of()
+    for i in 0..bv.len() {
+        let b = bv[i]
+        if b == '&' {
+            out.push_str("&amp;")
+        } else if b == '<' {
+            out.push_str("&lt;")
+        } else if b == '>' {
+            out.push_str("&gt;")
+        } else if b == '"' {
+            out.push_str("&quot;")
+        } else if b == '\'' {
+            out.push_str("&apos;")
+        } else {
+            out.push_byte(b)
+        }
+    }
+}
+
+/// Builds an XML-escaped `<CompleteMultipartUpload>` payload from ordered
+/// part ETags (1-indexed `<PartNumber>` matching AWS S3).
+pub fn build_complete_multipart_xml(part_etags: [str]) -> str fails { S3CacheError } {
+    if part_etags.is_empty() {
+        fail .EmptyUpload
+    }
+    if part_etags.len() > AWS_MAX_PART_COUNT {
+        fail .TooManyParts { count: part_etags.len(), max: AWS_MAX_PART_COUNT }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("<CompleteMultipartUpload>")
+    for i in 0..part_etags.len() {
+        if part_etags[i].is_empty() {
+            fail .MissingEtag { part_number: i + 1u64 }
+        }
+        out.push_str("<Part><PartNumber>")
+        out.push_u64(i + 1u64)
+        out.push_str("</PartNumber><ETag>")
+        push_xml_escaped(mut out, part_etags[i])
+        out.push_str("</ETag></Part>")
+    }
+    out.push_str("</CompleteMultipartUpload>")
+    out.into_str_lossy()
+}
