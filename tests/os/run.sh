@@ -45,7 +45,7 @@ echo "ok: zero symlink leaks, store /etc + services.tsv are 0644"
 
 EX="$WORK/rootfs"
 mkdir -p "$EX"
-tar -xzf "$ARCHIVE" -C "$EX"
+tar -xzpf "$ARCHIVE" -C "$EX"
 
 echo "==> 3. Extracted bloody-nix-eval vs nix 2.35.6"
 if command -v nix >/dev/null 2>&1; then
@@ -95,4 +95,22 @@ printf 'bad\t/bin/true\tinvalid-policy\t1\n' > "$WORK/bad.tsv"
 printf 'probe\t/bin/sh -c true\ton-failure\t2\n' > "$WORK/ok.tsv"
 "$EX/sbin/bloody-init" --run "$WORK/ok.tsv" | grep -q "ServiceState.Stopped"
 echo "ok: all negative & supervisor execution checks passed"
+
+echo "==> 6. Isolated chroot self-containment check"
+if command -v unshare >/dev/null 2>&1 && command -v chroot >/dev/null 2>&1 && unshare -rmU /bin/true 2>/dev/null; then
+  test -e "$EX/bin/sh" || { echo "FAIL: /bin/sh missing from rootfs" >&2; exit 1; }
+  test "$(stat -c '%a' "$EX/tmp")" = "1777" || { echo "FAIL: /tmp mode is not 1777" >&2; exit 1; }
+  unshare -rU chroot "$EX" /bin/sh -c 'echo chroot-sh-ok' | grep -q '^chroot-sh-ok$'
+  unshare -rU chroot "$EX" /bin/bloody-nix-hash --version >/dev/null
+  unshare -rU chroot "$EX" /bin/bloody-nix-eval --json --file /share/bloody/os/targets/wsl-x86_64/config.nix >/dev/null
+  unshare -rU chroot "$EX" /bin/bloody-nix-store --version >/dev/null
+  unshare -rU chroot "$EX" /bin/bloody-switch list-generations --profile /nix/var/nix/profiles/system | grep -q '^1 (current) -> '
+  unshare -rU chroot "$EX" /sbin/bloody-init --check /etc/bloody/services.tsv >/dev/null
+  touch "$EX/dev/null"
+  unshare -rmU bash -c "mount --bind /dev/null '$EX/dev/null' && chroot '$EX' /sbin/bloody-init --run /etc/bloody/services.tsv" | grep -q 'ServiceState.Stopped'
+  rm -f "$EX/dev/null"
+  echo "ok: self-contained chroot passed (/bin/sh + all 5 Blood binaries + services.tsv)"
+else
+  echo "skip: unshare -rmU chroot unavailable in this environment"
+fi
 echo "ok: Phase G OS E2E suite passed"

@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Assemble a deterministic BloodyOS control-plane rootfs for wsl-x86_64 or qemu-x86_64.
 # Usage:
-#   ./scripts/build_rootfs.sh [--target wsl-x86_64|qemu-x86_64] [--out DIR] [--hostname NAME]
+#   ./scripts/build_rootfs.sh [--target wsl-x86_64|qemu-x86_64] [--out DIR] [--hostname NAME] [--shell PATH]
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
@@ -11,12 +11,14 @@ cd "$ROOT_DIR"
 TARGET="wsl-x86_64"
 OUT_DIR="$ROOT_DIR/dist/os"
 HOSTNAME="bloodyos"
+SHELL_BIN=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --target) TARGET="$2"; shift 2 ;;
     --out) OUT_DIR="$2"; shift 2 ;;
     --hostname) HOSTNAME="$2"; shift 2 ;;
+    --shell) SHELL_BIN="$2"; shift 2 ;;
     --help|-h)
       sed -n '4,6p' "$0" | sed 's/^# \?//'
       exit 0
@@ -82,9 +84,81 @@ for p in rootfs.rglob("*"):
             os.symlink(rel, p)
 PY
 
-# Ensure non-root users (e.g., default WSL user 'bloody') can read /etc and /share.
-find "$ROOTFS/etc" "$ROOTFS/nix/store" "$ROOTFS/share" -type d -exec chmod 0755 {} +
-find "$ROOTFS/etc" "$ROOTFS/nix/store" "$ROOTFS/share" -type f -exec chmod 0644 {} +
+# Bundle a POSIX /bin/sh so WSL2 and bloody-init can run shell commands inside the rootfs.
+pick_shell() {
+  if [[ -n "$SHELL_BIN" ]]; then
+    printf '%s\n' "$SHELL_BIN"
+    return 0
+  fi
+  if command -v busybox >/dev/null 2>&1; then
+    command -v busybox
+    return 0
+  fi
+  local cand
+  for cand in $(compgen -G '/nix/store/*-busybox-*/bin/busybox' | LC_ALL=C sort || true); do
+    if [[ -x "$cand" ]] && ! ldd "$cand" >/dev/null 2>&1; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done
+  if [[ -x /bin/sh ]]; then
+    printf '%s\n' /bin/sh
+    return 0
+  fi
+  return 1
+}
+
+if CHOSEN_SHELL="$(pick_shell)"; then
+  SHELL_BASE="$(basename "$CHOSEN_SHELL")"
+  if [[ "$SHELL_BASE" == "busybox" ]]; then
+    cp -L "$CHOSEN_SHELL" "$BIN_DIR/busybox"
+    chmod 0755 "$BIN_DIR/busybox"
+    ln -sfn busybox "$BIN_DIR/sh"
+    ln -sfn busybox "$BIN_DIR/ash"
+  else
+    cp -L "$CHOSEN_SHELL" "$BIN_DIR/sh"
+    chmod 0755 "$BIN_DIR/sh"
+  fi
+else
+  echo "warn: no /bin/sh provider found; pass --shell PATH to bundle one" >&2
+fi
+
+# Bundle ELF dynamic linker (PT_INTERP) and shared libraries for every binary in /bin and /sbin.
+copy_elf_deps() {
+  local bin="$1"
+  local interp lib
+  if command -v readelf >/dev/null 2>&1; then
+    interp="$(readelf -l "$bin" 2>/dev/null | sed -n 's/.*program interpreter: \([^]]*\).*/\1/p' || true)"
+    if [[ -n "$interp" && -e "$interp" ]]; then
+      mkdir -p "$ROOTFS$(dirname "$interp")"
+      if [[ ! -e "$ROOTFS$interp" ]]; then
+        cp -L "$interp" "$ROOTFS$interp"
+        chmod 0755 "$ROOTFS$interp"
+      fi
+    fi
+  fi
+  if command -v ldd >/dev/null 2>&1; then
+    while IFS= read -r lib; do
+      [[ -n "$lib" && -e "$lib" ]] || continue
+      mkdir -p "$ROOTFS$(dirname "$lib")"
+      if [[ ! -e "$ROOTFS$lib" ]]; then
+        cp -L "$lib" "$ROOTFS$lib"
+        chmod 0755 "$ROOTFS$lib"
+      fi
+    done < <(ldd "$bin" 2>/dev/null | awk '/=> \//{print $3} /^[[:space:]]*\//{print $1}' || true)
+  fi
+}
+
+for b in "$BIN_DIR"/* "$SBIN_DIR"/*; do
+  [[ -f "$b" && ! -L "$b" ]] || continue
+  copy_elf_deps "$b"
+done
+
+# Ensure non-root users (e.g., default WSL user 'bloody') can read /etc, gen1, and /share,
+# while preserving executable bits on bundled runtime libraries and sticky bit on /tmp.
+find "$ROOTFS/etc" "$SYS_GEN1" "$ROOTFS/share" -type d -exec chmod 0755 {} +
+find "$ROOTFS/etc" "$SYS_GEN1" "$ROOTFS/share" -type f -exec chmod 0644 {} +
+chmod 1777 "$ROOTFS/tmp"
 
 # Package deterministically.
 TAR_OPTS=(--sort=name --mtime='@1' --owner=0 --group=0 --numeric-owner)
