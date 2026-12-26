@@ -1,0 +1,198 @@
+namespace nix_store_os.posix_fs_canonicalise
+
+// Tier C OS-level port of `src/libstore/posix-fs-canonicalise.cc` (`309` lines).
+//
+// Enforces reproducible `/nix/store` metadata invariants:
+// - Regular files -> `0444` (or `0555` if user-executable)
+// - Directories   -> `0555` (applied post-order so child traversal succeeds)
+// - Modification time -> `MTIME_STORE = 1` (1 second into Unix epoch, via `futimens`/`utimens`)
+// - Rejects unsupported file types (anything other than regular file, directory, symlink)
+//
+// Deferred: extended-attribute ACL stripping (`listxattr`/`removexattr`) and
+// multi-user `lchown` to builder uid range (isolated with `nix-builder`).
+
+/// Canonical modification timestamp for all entries in `/nix/store` (`1` second into Unix epoch).
+pub const MTIME_STORE: i64 = 1i64
+
+/// Errors raised while canonicalising store path metadata.
+@derive(Eq, Show)
+pub enum CanonicaliseError {
+    UnsupportedFileType { path: str }
+    Errno { op: str, path: str, code: i32 }
+    Io { op: str, err: std.sys.IoError }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn CanonicaliseError.message(err: CanonicaliseError) -> str {
+    match err {
+        .UnsupportedFileType { path } => "file '${path}' has an unsupported type"
+        .Errno { op, path, code } => "${op} '${path}' failed (errno ${code})"
+        .Io { op, err: io } => "${op} (${nix_util.error.io_kind_label(io.kind)}): ${io.path}"
+    }
+}
+
+/// Computes the canonical permission bits for a non-symlink entry
+/// (ports `canonicaliseTimestampAndPermissions` mode formula).
+pub fn canonical_mode(raw_mode: u32, is_dir: bool) -> u32 {
+    if is_dir || (raw_mode & 0o100u32) != 0u32 {
+        0o555u32
+    } else {
+        0o444u32
+    }
+}
+
+/// Returns `true` if `raw_mode` differs from Nix's canonical `0444`/`0555` bits.
+pub fn needs_chmod(raw_mode: u32, is_dir: bool) -> bool {
+    let perms = raw_mode & 0o7777u32
+    (perms != 0o444u32 || is_dir) && perms != 0o555u32
+}
+
+priv fn store_file_times() -> std.os.FileTimes {
+    std.os.FileTimes {
+        access: std.os.Timespec { sec: 0i64, nsec: std.os.UTIME_OMIT },
+        modified: std.os.Timespec { sec: MTIME_STORE, nsec: 0i64 },
+    }
+}
+
+priv fn cstat_mode(st: std.sys.CStat) -> u32 {
+    let layout = std.sys.stat_layout()
+    let word = st.words[layout.mode_at].to_u64()
+    let shifted = if layout.mode_shift >= 0i64 {
+        word >> layout.mode_shift.to_u64().to_u8()
+    } else {
+        word << (0i64 - layout.mode_shift).to_u64().to_u8()
+    }
+    (shifted & 0xffffffffu64).to_u32()
+}
+
+/// Applies `fchmod` (canonical mode) and `futimens` (`MTIME_STORE`) to an open
+/// file descriptor (ports `CanonicalisingRestoreHooks`).
+pub fn canonicalise_fd(fd: std.os.Fd, is_dir: bool) needs { std.os.Libc } fails { CanonicaliseError } {
+    let st = std.os.Fd.fstat(fd) catch {
+        err => { fail .Errno { op: "fstat", path: "", code: err.code } }
+    }
+    let raw_mode = cstat_mode(st)
+    if needs_chmod(raw_mode, is_dir) {
+        std.os.fchmod(fd.borrow().raw_fd(), canonical_mode(raw_mode, is_dir)) catch {
+            err => { fail .Errno { op: "fchmod", path: "", code: err.code } }
+        }
+    }
+    std.os.futimens(fd.borrow().raw_fd(), store_file_times()) catch {
+        err => { fail .Errno { op: "futimens", path: "", code: err.code } }
+    }
+}
+
+priv fn chmod_and_mtime_path(path: str, is_dir: bool, raw_mode: u32) needs { std.os.Libc } fails { CanonicaliseError } {
+    let flags = if is_dir {
+        std.os.O_RDONLY | std.os.O_CLOEXEC | std.os.o_directory() | std.os.o_nofollow()
+    } else {
+        std.os.O_RDONLY | std.os.O_CLOEXEC | std.os.o_nofollow()
+    }
+    let raw = std.os.Libc.open(path, flags, 0u32) catch {
+        err => { fail .Errno { op: "open", path: path.clone(), code: err.code } }
+    }
+    let fd = std.os.from_raw(raw)
+    let op_err: Option<CanonicaliseError> = try {
+        if needs_chmod(raw_mode, is_dir) {
+            std.os.fchmod(fd.borrow().raw_fd(), canonical_mode(raw_mode, is_dir)) catch {
+                err => { fail .Errno { op: "fchmod", path: path.clone(), code: err.code } }
+            }
+        }
+        std.os.futimens(fd.borrow().raw_fd(), store_file_times()) catch {
+            err => { fail .Errno { op: "futimens", path: path.clone(), code: err.code } }
+        }
+        .None
+    } catch {
+        err => .Some { value: err }
+    }
+    std.os.close_quiet(move fd)
+    if op_err is .Some { value: e } {
+        fail e
+    }
+}
+
+/// Recursively canonicalises permissions (`0444`/`0555`) and modification times
+/// (`MTIME_STORE = 1`) for `path` without following symlinks
+/// (ports `canonicalisePathMetaData`). Directories are chmodded post-order.
+pub fn canonicalise_tree(path: str) needs { std.os.Libc, std.sys.Fs } fails { CanonicaliseError } {
+    let st = std.sys.Fs.lstat(path) catch {
+        err => { fail .Io { op: "lstat", err: err } }
+    }
+    let kind = st.kind
+    if kind == .Symlink {
+        std.os.utimens(path, store_file_times(), std.os.AT_SYMLINK_NOFOLLOW) catch {
+            err => { fail .Errno { op: "utimens", path: path.clone(), code: err.code } }
+        }
+        return ()
+    }
+    if kind == .File {
+        chmod_and_mtime_path(path, false, st.mode.to_u32())?
+        return ()
+    }
+    if kind == .Dir {
+        // Ensure we can list children before making the directory read-only.
+        let entries = std.sys.Fs.list(path) catch {
+            err => { fail .Io { op: "listing directory", err: err } }
+        }
+        for i in 0..entries.len() {
+            canonicalise_tree(nix_util.fs_nar.join_path(path, entries[i].name))?
+        }
+        chmod_and_mtime_path(path, true, st.mode.to_u32())?
+        return ()
+    }
+    fail .UnsupportedFileType { path: path.clone() }
+}
+
+/// Restores owner write permissions on a canonicalised directory tree (useful
+/// before deleting read-only `0555`/`0444` store outputs).
+pub fn make_writable_tree(path: str) needs { std.os.Libc, std.sys.Fs } fails { CanonicaliseError } {
+    let st = std.sys.Fs.lstat(path) catch {
+        err => { fail .Io { op: "lstat", err: err } }
+    }
+    if st.kind == .Symlink {
+        return ()
+    }
+    if st.kind == .Dir {
+        let raw = std.os.Libc.open(
+            path,
+            std.os.O_RDONLY | std.os.O_CLOEXEC | std.os.o_directory() | std.os.o_nofollow(),
+            0u32,
+        ) catch {
+            err => { fail .Errno { op: "open", path: path.clone(), code: err.code } }
+        }
+        let fd = std.os.from_raw(raw)
+        let ch_err: Option<std.os.Errno> = try {
+            std.os.fchmod(fd.borrow().raw_fd(), 0o755u32)?
+            .None
+        } catch {
+            err => .Some { value: err }
+        }
+        std.os.close_quiet(move fd)
+        if ch_err is .Some { value: e } {
+            fail .Errno { op: "fchmod", path: path.clone(), code: e.code }
+        }
+        let entries = std.sys.Fs.list(path) catch {
+            err => { fail .Io { op: "listing directory", err: err } }
+        }
+        for i in 0..entries.len() {
+            make_writable_tree(nix_util.fs_nar.join_path(path, entries[i].name))?
+        }
+        return ()
+    }
+    if st.kind == .File {
+        let raw = std.os.Libc.open(path, std.os.O_RDONLY | std.os.O_CLOEXEC | std.os.o_nofollow(), 0u32) catch {
+            err => { fail .Errno { op: "open", path: path.clone(), code: err.code } }
+        }
+        let fd = std.os.from_raw(raw)
+        let ch_err: Option<std.os.Errno> = try {
+            std.os.fchmod(fd.borrow().raw_fd(), 0o644u32)?
+            .None
+        } catch {
+            err => .Some { value: err }
+        }
+        std.os.close_quiet(move fd)
+        if ch_err is .Some { value: e } {
+            fail .Errno { op: "fchmod", path: path.clone(), code: e.code }
+        }
+    }
+}

@@ -1,0 +1,51 @@
+namespace nix_store_os.posix_fs_canonicalise
+
+// Tests for `nix_store_os.posix_fs_canonicalise`.
+
+test "canonical_mode and needs_chmod match Nix store invariants" {
+    assert canonical_mode(0o644u32, false) == 0o444u32
+    assert canonical_mode(0o755u32, false) == 0o555u32
+    assert canonical_mode(0o700u32, true) == 0o555u32
+    assert canonical_mode(0o644u32, true) == 0o555u32
+
+    assert !needs_chmod(0o444u32, false)
+    assert !needs_chmod(0o555u32, false)
+    assert !needs_chmod(0o555u32, true)
+    assert needs_chmod(0o444u32, true)
+    assert needs_chmod(0o644u32, false)
+    assert needs_chmod(0o755u32, false)
+}
+
+test "canonicalise_tree enforces 0444/0555 modes and MTIME_STORE=1 post-order" {
+    provide { std.os.Libc, std.sys.SystemFs } {
+        let root = "/tmp/bloody_nix_canon_test_${nix_util.hash.hash_str(.SHA256, "canon").to_str(.Base16, false)[0..12]}"
+        if nix_util.file_system.path_exists(root)? {
+            make_writable_tree(root)?
+            nix_util.file_system.delete_path(root)?
+        }
+        nix_util.file_system.create_dirs("${root}/bin")?
+        nix_util.file_system.write_file_str("${root}/data.txt", "hello", 0o644u32, false)?
+        nix_util.file_system.write_file_str("${root}/bin/run", "#!/bin/sh\n", 0o755u32, false)?
+        nix_util.file_system.create_symlink("bin/run", "${root}/latest")?
+
+        canonicalise_tree(root)?
+
+        let st_data = std.sys.Fs.lstat("${root}/data.txt")?
+        assert (st_data.mode.to_u32() & 0o777u32) == 0o444u32
+        assert st_data.modified.ns == MTIME_STORE * 1_000_000_000i64
+
+        let st_run = std.sys.Fs.lstat("${root}/bin/run")?
+        assert (st_run.mode.to_u32() & 0o777u32) == 0o555u32
+        assert st_run.modified.ns == MTIME_STORE * 1_000_000_000i64
+
+        let st_dir = std.sys.Fs.lstat("${root}/bin")?
+        assert (st_dir.mode.to_u32() & 0o777u32) == 0o555u32
+        assert st_dir.modified.ns == MTIME_STORE * 1_000_000_000i64
+
+        let st_root = std.sys.Fs.lstat(root)?
+        assert (st_root.mode.to_u32() & 0o777u32) == 0o555u32
+
+        make_writable_tree(root)?
+        nix_util.file_system.delete_path(root)?
+    }
+}

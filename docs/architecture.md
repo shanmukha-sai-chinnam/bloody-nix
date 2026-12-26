@@ -111,6 +111,7 @@ bloody-nix/
     ├── nix-store-os/
     │   ├── package.blood
     │   ├── path_locks.blood
+    │   ├── posix_fs_canonicalise.blood
     │   ├── uds_remote_store.blood
     │   └── *_tests.blood
     ├── nix-util-os/
