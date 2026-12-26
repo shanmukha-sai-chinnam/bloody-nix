@@ -1,0 +1,1 @@
+{ add1 = 3.5; add2 = 3.5; ceil_n = -3; ceil_p = 4; div = 2.5; eq = true; floor_n = -4; floor_p = 3; is_f = true; lt = true; mul = 10; mz = 0; neg = -1.5; sub = 3.5; }

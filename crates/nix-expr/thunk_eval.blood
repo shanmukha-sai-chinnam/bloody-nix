@@ -264,6 +264,59 @@ priv fn lookup_var(
     fail .UndefinedVar { name: name.clone(), line: span.line, col: span.col }
 }
 
+priv fn parse_nix_f64(raw: str, span: nix_expr.lexer.Span) -> f64 fails { LazyEvalError } {
+    std.num.parse_f64(raw) catch {
+        std.Malformed { .. } => { fail .Thrown { message: "invalid float literal '${raw}' at ${span.line}:${span.col}" } }
+    }
+}
+
+priv fn fmt_nix_f64(x: f64) -> str {
+    if x == 0.0 {
+        return "0"
+    }
+    let abs_x = if x < 0.0 { -x } else { x }
+    if abs_x >= 1.0e15 {
+        return std.text.fmt_f64_sci(x, 0u64)
+    }
+    let floored = std.f64.floor(x)
+    if x == floored {
+        return "${x.to_i64()}"
+    }
+    let s = "${x}"
+    // Strip trailing fractional zeros while keeping the decimal point non-trailing.
+    let bytes = std.bytes.of_str(s)
+    let bv = bytes.view_of()
+    let has_dot = for i in 0..bv.len() {
+        if bv[i] == '.' {
+            break true
+        }
+        if bv[i] == 'e' || bv[i] == 'E' {
+            break false
+        }
+    } else {
+        false
+    }
+    if !has_dot {
+        return s
+    }
+    let end = bv.len()
+    while end > 0u64 && bv[end - 1u64] == '0' {
+        end -= 1u64
+    }
+    if end > 0u64 && bv[end - 1u64] == '.' {
+        end -= 1u64
+    }
+    s[0..end].clone()
+}
+
+priv fn val_as_f64(v: LazyVal, span: nix_expr.lexer.Span) -> Option<f64> fails { LazyEvalError } {
+    match v {
+        .Int { value } => .Some(value.to_f64())
+        .Float { raw } => .Some(parse_nix_f64(raw, span)?)
+        _ => .None
+    }
+}
+
 priv fn checked_i64(
     r: nix_util.checked_arithmetic.CheckedResult<i64>,
     span: nix_expr.lexer.Span,
@@ -591,6 +644,22 @@ priv fn apply_primop(
     if name == "isPath" {
         let v = force_whnf(mut vm, args[0])?
         return .Bool { value: v is .Path { .. } }
+    }
+    if name == "floor" {
+        let v = force_whnf(mut vm, args[0])?
+        match v {
+            .Int { value } => { return .Int { value: value } }
+            .Float { raw } => { return .Int { value: std.f64.floor(parse_nix_f64(raw, span)?).to_i64() } }
+            other => { fail .TypeError { expected: "number", got: other.type_name(), line: span.line, col: span.col } }
+        }
+    }
+    if name == "ceil" {
+        let v = force_whnf(mut vm, args[0])?
+        match v {
+            .Int { value } => { return .Int { value: value } }
+            .Float { raw } => { return .Int { value: std.f64.ceil(parse_nix_f64(raw, span)?).to_i64() } }
+            other => { fail .TypeError { expected: "number", got: other.type_name(), line: span.line, col: span.col } }
+        }
     }
     if name == "toString" {
         let (s, ctx) = lazy_to_string(mut vm, args[0], span)?
@@ -1734,9 +1803,10 @@ priv fn eval_expr(
             match op {
                 .Neg => match v {
                     .Int { value } => .Int { value: checked_i64(nix_util.checked_arithmetic.sub_i64(0i64, value), span)? }
+                    .Float { raw } => .Float { raw: fmt_nix_f64(-parse_nix_f64(raw, span)?) }
                     other => {
                         leave_vm(mut vm)
-                        fail .TypeError { expected: "int", got: other.type_name(), line: span.line, col: span.col }
+                        fail .TypeError { expected: "int or float", got: other.type_name(), line: span.line, col: span.col }
                     }
                 }
                 .Not => match v {
@@ -1812,6 +1882,9 @@ priv fn eval_expr(
                 match op {
                     .Add => match (lv, rv) {
                         (.Int { value: a }, .Int { value: b }) => .Int { value: checked_i64(nix_util.checked_arithmetic.add_i64(a, b), span)? }
+                        (.Float { raw: a }, .Float { raw: b }) => .Float { raw: fmt_nix_f64(parse_nix_f64(a, span)? + parse_nix_f64(b, span)?) }
+                        (.Float { raw: a }, .Int { value: b }) => .Float { raw: fmt_nix_f64(parse_nix_f64(a, span)? + b.to_f64()) }
+                        (.Int { value: a }, .Float { raw: b }) => .Float { raw: fmt_nix_f64(a.to_f64() + parse_nix_f64(b, span)?) }
                         (.Str { value: a, context: ca }, .Str { value: b, context: cb }) => {
                             let merged = ca.clone()
                             merged.merge(cb)
@@ -1819,28 +1892,57 @@ priv fn eval_expr(
                         }
                         (l, r) => {
                             leave_vm(mut vm)
-                            fail .TypeError { expected: "int or string", got: "${l.type_name()} and ${r.type_name()}", line: span.line, col: span.col }
+                            fail .TypeError { expected: "int, float, or string", got: "${l.type_name()} and ${r.type_name()}", line: span.line, col: span.col }
                         }
                     }
                     .Sub => match (lv, rv) {
                         (.Int { value: a }, .Int { value: b }) => .Int { value: checked_i64(nix_util.checked_arithmetic.sub_i64(a, b), span)? }
+                        (.Float { raw: a }, .Float { raw: b }) => .Float { raw: fmt_nix_f64(parse_nix_f64(a, span)? - parse_nix_f64(b, span)?) }
+                        (.Float { raw: a }, .Int { value: b }) => .Float { raw: fmt_nix_f64(parse_nix_f64(a, span)? - b.to_f64()) }
+                        (.Int { value: a }, .Float { raw: b }) => .Float { raw: fmt_nix_f64(a.to_f64() - parse_nix_f64(b, span)?) }
                         (l, r) => {
                             leave_vm(mut vm)
-                            fail .TypeError { expected: "int", got: "${l.type_name()} and ${r.type_name()}", line: span.line, col: span.col }
+                            fail .TypeError { expected: "int or float", got: "${l.type_name()} and ${r.type_name()}", line: span.line, col: span.col }
                         }
                     }
                     .Mul => match (lv, rv) {
                         (.Int { value: a }, .Int { value: b }) => .Int { value: checked_i64(nix_util.checked_arithmetic.mul_i64(a, b), span)? }
+                        (.Float { raw: a }, .Float { raw: b }) => .Float { raw: fmt_nix_f64(parse_nix_f64(a, span)? * parse_nix_f64(b, span)?) }
+                        (.Float { raw: a }, .Int { value: b }) => .Float { raw: fmt_nix_f64(parse_nix_f64(a, span)? * b.to_f64()) }
+                        (.Int { value: a }, .Float { raw: b }) => .Float { raw: fmt_nix_f64(a.to_f64() * parse_nix_f64(b, span)?) }
                         (l, r) => {
                             leave_vm(mut vm)
-                            fail .TypeError { expected: "int", got: "${l.type_name()} and ${r.type_name()}", line: span.line, col: span.col }
+                            fail .TypeError { expected: "int or float", got: "${l.type_name()} and ${r.type_name()}", line: span.line, col: span.col }
                         }
                     }
                     .Div => match (lv, rv) {
                         (.Int { value: a }, .Int { value: b }) => .Int { value: checked_i64(nix_util.checked_arithmetic.div_i64(a, b), span)? }
+                        (.Float { raw: a }, .Float { raw: b }) => {
+                            let fb = parse_nix_f64(b, span)?
+                            if fb == 0.0 {
+                                leave_vm(mut vm)
+                                fail .DivisionByZero { line: span.line, col: span.col }
+                            }
+                            .Float { raw: fmt_nix_f64(parse_nix_f64(a, span)? / fb) }
+                        }
+                        (.Float { raw: a }, .Int { value: b }) => {
+                            if b == 0i64 {
+                                leave_vm(mut vm)
+                                fail .DivisionByZero { line: span.line, col: span.col }
+                            }
+                            .Float { raw: fmt_nix_f64(parse_nix_f64(a, span)? / b.to_f64()) }
+                        }
+                        (.Int { value: a }, .Float { raw: b }) => {
+                            let fb = parse_nix_f64(b, span)?
+                            if fb == 0.0 {
+                                leave_vm(mut vm)
+                                fail .DivisionByZero { line: span.line, col: span.col }
+                            }
+                            .Float { raw: fmt_nix_f64(a.to_f64() / fb) }
+                        }
                         (l, r) => {
                             leave_vm(mut vm)
-                            fail .TypeError { expected: "int", got: "${l.type_name()} and ${r.type_name()}", line: span.line, col: span.col }
+                            fail .TypeError { expected: "int or float", got: "${l.type_name()} and ${r.type_name()}", line: span.line, col: span.col }
                         }
                     }
                     .Eq => .Bool { value: lazy_eq(mut vm, lv, rv)? }
@@ -1848,33 +1950,45 @@ priv fn eval_expr(
                     .Lt => match (lv, rv) {
                         (.Int { value: a }, .Int { value: b }) => .Bool { value: a < b }
                         (.Str { value: a, .. }, .Str { value: b, .. }) => .Bool { value: a < b }
-                        (l, r) => {
-                            leave_vm(mut vm)
-                            fail .TypeError { expected: "int or string", got: "${l.type_name()} and ${r.type_name()}", line: span.line, col: span.col }
+                        (l, r) => match (val_as_f64(l, span)?, val_as_f64(r, span)?) {
+                            (.Some(a), .Some(b)) => .Bool { value: a < b }
+                            _ => {
+                                leave_vm(mut vm)
+                                fail .TypeError { expected: "int, float, or string", got: "${l.type_name()} and ${r.type_name()}", line: span.line, col: span.col }
+                            }
                         }
                     }
                     .Leq => match (lv, rv) {
                         (.Int { value: a }, .Int { value: b }) => .Bool { value: a <= b }
                         (.Str { value: a, .. }, .Str { value: b, .. }) => .Bool { value: a <= b }
-                        (l, r) => {
-                            leave_vm(mut vm)
-                            fail .TypeError { expected: "int or string", got: "${l.type_name()} and ${r.type_name()}", line: span.line, col: span.col }
+                        (l, r) => match (val_as_f64(l, span)?, val_as_f64(r, span)?) {
+                            (.Some(a), .Some(b)) => .Bool { value: a <= b }
+                            _ => {
+                                leave_vm(mut vm)
+                                fail .TypeError { expected: "int, float, or string", got: "${l.type_name()} and ${r.type_name()}", line: span.line, col: span.col }
+                            }
                         }
                     }
                     .Gt => match (lv, rv) {
                         (.Int { value: a }, .Int { value: b }) => .Bool { value: a > b }
                         (.Str { value: a, .. }, .Str { value: b, .. }) => .Bool { value: a > b }
-                        (l, r) => {
-                            leave_vm(mut vm)
-                            fail .TypeError { expected: "int or string", got: "${l.type_name()} and ${r.type_name()}", line: span.line, col: span.col }
+                        (l, r) => match (val_as_f64(l, span)?, val_as_f64(r, span)?) {
+                            (.Some(a), .Some(b)) => .Bool { value: a > b }
+                            _ => {
+                                leave_vm(mut vm)
+                                fail .TypeError { expected: "int, float, or string", got: "${l.type_name()} and ${r.type_name()}", line: span.line, col: span.col }
+                            }
                         }
                     }
                     .Geq => match (lv, rv) {
                         (.Int { value: a }, .Int { value: b }) => .Bool { value: a >= b }
                         (.Str { value: a, .. }, .Str { value: b, .. }) => .Bool { value: a >= b }
-                        (l, r) => {
-                            leave_vm(mut vm)
-                            fail .TypeError { expected: "int or string", got: "${l.type_name()} and ${r.type_name()}", line: span.line, col: span.col }
+                        (l, r) => match (val_as_f64(l, span)?, val_as_f64(r, span)?) {
+                            (.Some(a), .Some(b)) => .Bool { value: a >= b }
+                            _ => {
+                                leave_vm(mut vm)
+                                fail .TypeError { expected: "int, float, or string", got: "${l.type_name()} and ${r.type_name()}", line: span.line, col: span.col }
+                            }
                         }
                     }
                     .Concat => match (lv, rv) {
@@ -1918,7 +2032,19 @@ priv fn lazy_eq(mut vm: Vm, a: LazyVal, b: LazyVal) -> bool needs { std.sys.Fs }
         (.Null, .Null) => true
         (.Bool { value: x }, .Bool { value: y }) => x == y
         (.Int { value: x }, .Int { value: y }) => x == y
-        (.Float { raw: x }, .Float { raw: y }) => x == y
+        (.Float { raw: x }, .Float { raw: y }) => {
+            let fx = std.num.parse_f64(x) catch { std.Malformed { .. } => { return x == y } }
+            let fy = std.num.parse_f64(y) catch { std.Malformed { .. } => { return x == y } }
+            fx == fy
+        }
+        (.Int { value: x }, .Float { raw: y }) => {
+            let fy = std.num.parse_f64(y) catch { std.Malformed { .. } => { return false } }
+            x.to_f64() == fy
+        }
+        (.Float { raw: x }, .Int { value: y }) => {
+            let fx = std.num.parse_f64(x) catch { std.Malformed { .. } => { return false } }
+            fx == y.to_f64()
+        }
         (.Str { value: x, .. }, .Str { value: y, .. }) => x == y
         (.Path { value: x }, .Path { value: y }) => x == y
         (.List { items: xs }, .List { items: ys }) => {
@@ -2159,6 +2285,8 @@ pub fn new_vm_with_dir(move ast: nix_expr.ast.Ast, base_dir: str, fs_enabled: bo
     register_primop(mut vm, mut builtins, "map", 2u64)
     register_primop(mut vm, mut builtins, "isFloat", 1u64)
     register_primop(mut vm, mut builtins, "isPath", 1u64)
+    register_primop(mut vm, mut builtins, "floor", 1u64)
+    register_primop(mut vm, mut builtins, "ceil", 1u64)
     register_primop(mut vm, mut builtins, "toString", 1u64)
     register_primop(mut vm, mut builtins, "addErrorContext", 2u64)
     register_primop(mut vm, mut builtins, "add", 2u64)

@@ -44,7 +44,7 @@ Single-pass recursive-descent parser producing an arena-indexed `Ast` (`ExprId =
 - **Evaluation (`thunk_eval.blood`):** Memoized `ThunkId` heap (`Unevaluated -> BlackHole -> Evaluated`), `InfiniteRecursion` blackhole detection, shared `EnvId` parent-chain arena, multi-file `asts`/`ast_dirs` (`ast_id` carried on thunks/closures), real lazy `builtins.tryEval` (propagates `abort`). (`eval_core.blood` remains as a strict reference oracle.)
 - **String contexts (`string_context.blood`):** `Opaque` (`<path>`), `DrvDeep` (`=<drvPath>`), and `Built` (`!<out>!<drvPath>`) propagated through `+`, `${...}`, `toString`, `concatStringsSep`, `replaceStrings`, `baseNameOf`, `dirOf`, `toFile`, `derivation`, and `derivationStrict`.
 - **Serialization:** canonical `nix eval` printing (`value.blood`, escapes `${` as `\${`), JSON (`json_value.blood`), and XML (`value_to_xml.blood`, verified byte-for-byte vs `builtins.toXML`).
-- **Builtins (`76` total + global aliases):**
+- **Builtins (`78` total + global aliases):**
   - Types & predicates: `typeOf`, `isNull`, `isBool`, `isInt`, `isFloat`, `isString`, `isPath`, `isList`, `isAttrs`, `isFunction`, `functionArgs`.
   - Arithmetic & bitwise: `add`, `sub`, `mul`, `div`, `lessThan`, `bitAnd`, `bitOr`, `bitXor`.
   - Lists & attrsets: `length`, `head`, `tail`, `elem`, `elemAt`, `concatLists`, `concatMap`, `genList`, `foldl'`, `map`, `filter`, `all`, `any`, `sort`, `partition`, `groupBy`, `attrNames`, `attrValues`, `hasAttr`, `getAttr`, `listToAttrs`, `removeAttrs`, `intersectAttrs`, `catAttrs`, `mapAttrs`, `zipAttrsWith`.

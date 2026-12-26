@@ -1,1 +1,1 @@
-error: type error at 1:1: expected int or string, got set and int
+error: type error at 1:1: expected int, float, or string, got set and int
