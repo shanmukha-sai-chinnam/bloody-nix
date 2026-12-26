@@ -75,6 +75,17 @@ wsl --import BloodyOS C:\BloodyOS "\\wsl$\NixOS\home\<user>\bnix\dist\os\bloodyo
 wsl -d BloodyOS
 ```
 
+Inside BloodyOS:
+
+```sh
+cat /etc/hostname
+uname -a
+bloody-switch list-generations
+bloody-nix-eval --json --file /share/bloody/os/targets/wsl-x86_64/config.nix
+```
+
+To remove it afterward (from PowerShell): `wsl --unregister BloodyOS`.
+
 The WSL2 rootfs tarball (`5.5M` compressed, bit-for-bit reproducible) bundles the 5 BloodyOS control-plane binaries (`bloody-nix-{hash,eval,store}`, `bloody-switch`, `bloody-init`), declarative `/etc` + `/share/bloody/os/`, static `busybox` `/bin/sh`, `mount` (`util-linux`), GNU `coreutils`, and required ELF runtime libraries.
 
 `scripts/check.sh` runs `blood check`, `blood lint`, `BLOOD_TEST_VM=1 blood test --release`, `blood test --engine native --release`, builds and smoke-tests the 3 Nix CLIs (`bloody-nix-hash`, `bloody-nix-eval`, `bloody-nix-store`), runs `./scripts/test_suite.sh`, enforces `sync_stats.py --check`, validates `docs/assets/bloody-nix-logo.svg`, and runs `./scripts/coverage_audit.sh`. Run `./tests/os/run.sh` for the BloodyOS rootfs E2E and isolated `unshare -rU chroot` suite.
