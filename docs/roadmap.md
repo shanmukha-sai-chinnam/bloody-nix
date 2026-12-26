@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`3`) · `nix_store` (`38`) · `nix_store_os` (`4`) · `nix_expr` (`16`) · `bloody-nix-eval` | 141 modules (334 / 334 tests) |
+| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`3`) · `nix_store` (`38`) · `nix_store_os` (`4`) · `nix_expr` (`16`) · `bloody-nix-eval` | 141 modules (335 / 335 tests) |
 | Phase A | Store engine, daemon RPC, SQLite DB & GC (`nix_store`, `nix_util_os`, `nix_store_os`) | Next |
 | Phase B | Full lazy evaluator (`${...}`, closures, thunks, contexts, `builtins.*`, `--file`) | Planned |
 | Phase C | Sandboxed Linux builder (`crates/nix-builder`, namespaces, FODs, build logs) | Planned |

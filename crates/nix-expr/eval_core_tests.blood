@@ -264,3 +264,54 @@ test "eval_str guards builtins.add/sub/mul overflow, replaceStrings length misma
     assert eval_str("builtins.sort (a: b: a < b) [ 42 ]")?.print() == "[ 42 ]"
     assert eval_str("builtins.replaceStrings [] [] \"keep\"")?.print() == "\"keep\""
 }
+
+test "eval_core 70-builtin batch: splitVersion, div overflow/zero, bitwise, zipAttrsWith, seq" {
+    assert eval_str("builtins.splitVersion \"1.2.3pre1-rc2\"")?.print() == "[ \"1\" \"2\" \"3\" \"pre\" \"1\" \"rc\" \"2\" ]"
+    assert eval_str("builtins.splitVersion \"\"")?.print() == "[ ]"
+    assert eval_str("builtins.div 7 2")?.print() == "3"
+    assert eval_str("builtins.div (-7) 2")?.print() == "-3"
+    assert eval_str("builtins.bitAnd 12 10")?.print() == "8"
+    assert eval_str("builtins.bitOr 12 10")?.print() == "14"
+    assert eval_str("builtins.bitXor 12 10")?.print() == "6"
+    assert eval_str("builtins.zipAttrsWith (n: vs: { inherit n vs; }) [ { a = 1; b = 2; } { a = 3; c = 4; } ]")?.print()
+        == "{ a = { n = \"a\"; vs = [ 1 3 ]; }; b = { n = \"b\"; vs = [ 2 ]; }; c = { n = \"c\"; vs = [ 4 ]; }; }"
+    assert eval_str("builtins.seq 1 2")?.print() == "2"
+    assert eval_str("builtins.deepSeq { a = [ 1 2 ]; } 3")?.print() == "3"
+    assert eval_str("builtins.addErrorContext \"ctx\" 42")?.print() == "42"
+    assert eval_str("builtins.hasContext \"hi\"")?.print() == "false"
+    assert eval_str("builtins.unsafeDiscardStringContext \"hi\"")?.print() == "\"hi\""
+
+    let div_zero = try {
+        let _ = eval_str("builtins.div 1 0")?
+        false
+    } catch {
+        EvalError.DivisionByZero => true
+        EvalError.IntOverflow => false
+        EvalError.Parse { .. } => false
+        EvalError.TypeError { .. } => false
+        EvalError.Lex { .. } => false
+        EvalError.UndefinedVar { .. } => false
+        EvalError.AttrMissing { .. } => false
+        EvalError.AssertionFailed => false
+        EvalError.DepthExceeded => false
+        EvalError.TrailingTokens => false
+    }
+    assert div_zero
+
+    let div_ov = try {
+        let _ = eval_str("builtins.div (-9223372036854775807 - 1) (-1)")?
+        false
+    } catch {
+        EvalError.IntOverflow => true
+        EvalError.DivisionByZero => false
+        EvalError.Parse { .. } => false
+        EvalError.TypeError { .. } => false
+        EvalError.Lex { .. } => false
+        EvalError.UndefinedVar { .. } => false
+        EvalError.AttrMissing { .. } => false
+        EvalError.AssertionFailed => false
+        EvalError.DepthExceeded => false
+        EvalError.TrailingTokens => false
+    }
+    assert div_ov
+}

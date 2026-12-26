@@ -613,6 +613,17 @@ priv fn make_builtins() -> nix_expr.value.Value {
     entries.push(primop_entry("sub", 2u64))
     entries.push(primop_entry("mul", 2u64))
     entries.push(primop_entry("lessThan", 2u64))
+    entries.push(primop_entry("splitVersion", 1u64))
+    entries.push(primop_entry("div", 2u64))
+    entries.push(primop_entry("bitAnd", 2u64))
+    entries.push(primop_entry("bitOr", 2u64))
+    entries.push(primop_entry("bitXor", 2u64))
+    entries.push(primop_entry("zipAttrsWith", 2u64))
+    entries.push(primop_entry("seq", 2u64))
+    entries.push(primop_entry("deepSeq", 2u64))
+    entries.push(primop_entry("addErrorContext", 2u64))
+    entries.push(primop_entry("hasContext", 1u64))
+    entries.push(primop_entry("unsafeDiscardStringContext", 1u64))
     .Attrs { entries: entries }
 }
 
@@ -1342,6 +1353,82 @@ priv fn eval_primop(
             }
             other => { fail .TypeError { expected: "int or string", got: other.type_name() } }
         }
+    }
+    if name == "splitVersion" {
+        let s = expect_str_val(args[0])?
+        let parts = nix_store.names.split_version(s)
+        let out = Vec.with_capacity<nix_expr.value.Value>(parts.len())
+        for i in 0..parts.len() {
+            out.push(.Str { value: parts[i].clone() })
+        }
+        return .List { items: out }
+    }
+    if name == "div" {
+        let .Int { value: a } = args[0] else { fail .TypeError { expected: "int", got: args[0].type_name() } }
+        let .Int { value: b } = args[1] else { fail .TypeError { expected: "int", got: args[1].type_name() } }
+        if b == 0i64 {
+            fail .DivisionByZero
+        }
+        return .Int { value: checked_i64(nix_util.checked_arithmetic.div_i64(a, b))? }
+    }
+    if name == "bitAnd" {
+        let .Int { value: a } = args[0] else { fail .TypeError { expected: "int", got: args[0].type_name() } }
+        let .Int { value: b } = args[1] else { fail .TypeError { expected: "int", got: args[1].type_name() } }
+        return .Int { value: a & b }
+    }
+    if name == "bitOr" {
+        let .Int { value: a } = args[0] else { fail .TypeError { expected: "int", got: args[0].type_name() } }
+        let .Int { value: b } = args[1] else { fail .TypeError { expected: "int", got: args[1].type_name() } }
+        return .Int { value: a | b }
+    }
+    if name == "bitXor" {
+        let .Int { value: a } = args[0] else { fail .TypeError { expected: "int", got: args[0].type_name() } }
+        let .Int { value: b } = args[1] else { fail .TypeError { expected: "int", got: args[1].type_name() } }
+        return .Int { value: a ^ b }
+    }
+    if name == "zipAttrsWith" {
+        let f = args[0]
+        let list = expect_list_val(args[1])?
+        let grouped = std.BTreeMap.new<str, Vec<nix_expr.value.Value>>()
+        for i in 0..list.len() {
+            let .Attrs { entries } = list[i] else {
+                fail .TypeError { expected: "set", got: list[i].type_name() }
+            }
+            for j in 0..entries.len() {
+                let k = entries[j].0
+                let v = entries[j].1
+                let bucket = match grouped.get_cloned(k) {
+                    .Some(existing) => existing
+                    .None => Vec.new<nix_expr.value.Value>()
+                }
+                bucket.push(v.clone())
+                let _ = grouped.insert(k.clone(), bucket)
+            }
+        }
+        let ents = grouped.entries_cloned()
+        let out = Vec.with_capacity<(str, nix_expr.value.Value)>(ents.len())
+        for k in 0..ents.len() {
+            let name_val: nix_expr.value.Value = .Str { value: ents[k].0.clone() }
+            let vals_val: nix_expr.value.Value = .List { items: ents[k].1.clone() }
+            let step = apply_lambda(f, name_val, depth + 1u64)?
+            let combined = apply_lambda(step, vals_val, depth + 1u64)?
+            out.push((ents[k].0.clone(), combined))
+        }
+        return .Attrs { entries: out }
+    }
+    if name == "seq" || name == "deepSeq" {
+        return args[1].clone()
+    }
+    if name == "addErrorContext" {
+        let _ = expect_str_val(args[0])?
+        return args[1].clone()
+    }
+    if name == "hasContext" {
+        let _ = value_to_nix_string(args[0])?
+        return .Bool { value: false }
+    }
+    if name == "unsafeDiscardStringContext" {
+        return .Str { value: value_to_nix_string(args[0])? }
     }
     fail .UndefinedVar { name: "builtins.${name}" }
 }

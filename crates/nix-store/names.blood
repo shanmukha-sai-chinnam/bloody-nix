@@ -120,6 +120,22 @@ priv fn components_lt(c1: str, c2: str) -> bool {
     c1 < c2
 }
 
+/// Splits a Nix version string into its numeric/alpha components
+/// (ports `nix::splitVersion` and `builtins.splitVersion`).
+pub fn split_version(v: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let p: u64 = 0u64
+    let n = v.len()
+    while p < n {
+        let (comp, next_p) = next_component(v, p)
+        p = next_p
+        if !comp.is_empty() {
+            out.push(comp)
+        }
+    }
+    out
+}
+
 /// Compares two Nix version strings, returning `-1`, `0`, or `1`
 /// (ports `nix::compareVersions` and `builtins.compareVersions`).
 pub fn compare_versions(v1: str, v2: str) -> i32 {
