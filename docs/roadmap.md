@@ -265,7 +265,8 @@ Goal: a NixOS-feature-complete OS whose control plane runs **100% in Blood** ins
   - [x] Curated `tests/lang/` differential matrix (`9` multi-feature suites) + `nix-instantiate --parse` round-trip checks wired into `scripts/test_suite.sh`.
   - [x] Recorded live `nix-daemon 2.35.6` handshake wire-capture fixture (`tests/store/daemon_handshake_v138.hex`) decoded on VM/native/sanitizers.
   - [x] Byte-oriented Nix strings (arbitrary non-NUL `Vec<u8>` bytes in `thunk_eval`, byte-indexed `substring`/`stringLength`/`replaceStrings`/`hashString`, `dedent_indented_bytes`, binary `readFile` + NUL rejection, strict `toJSON` UTF-8 validation, high-byte `tests/lang/lang_bytes.nix` verified vs `nix 2.35.6`).
-  - [ ] SBOM/checksum release artifacts for CLIs, `flake.nix` dev parity, and nightly `tests/lang/` + `--tsan` lane once concurrency lands.
+  - [x] CLI SBOM/checksum release generator (`scripts/release_artifacts.sh` -> `SHA256SUMS` + CycloneDX 1.5 `sbom.cdx.json` in `dist/release/`) and `flake.nix` dev parity (`devShells.default` reusing `shell.nix`, `formatter`, `checks.scripts-syntax`).
+  - [ ] Nightly `tests/lang/` + `--tsan` lane once multi-threaded concurrency lands.
 - **Exit gate:** `bloody-nix-eval` evaluates `lib/{trivial,lists,attrsets}.nix`, `.drv` ATerm goldens, `tests/lang/` (`9` suites), and `250/250` `scripts/diff_fuzz.py` cases vs `nix 2.35.6` *(met)*.
 
 ### Phase C — Sandboxed Linux Builder (`crates/nix-builder`)
