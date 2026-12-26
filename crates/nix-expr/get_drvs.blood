@@ -1,0 +1,283 @@
+namespace nix_expr.get_drvs
+
+// Zero-FFI port of `src/libexpr/get-drvs.cc` (`475` lines).
+//
+// Extracts `PackageInfo` metadata from evaluated Nix derivation attrsets
+// (`name`, `system`, `drvPath`, `outPath`, `outputName`, `outputs`,
+// `outputSpecified`, `meta.outputsToInstall`, and safe `check_meta` filtering),
+// bridging `nix_expr.value.Value` cleanly into `nix_store.store_path.StorePath`.
+//
+// Deferred: recursive attrset walking (`getDerivations`) over arbitrary lazy
+// thunk graphs (awaits Phase B.4 lazy thunk evaluation) and `combineChannels`.
+
+/// Errors raised while inspecting evaluated Nix derivation attrsets.
+@derive(Eq, Show)
+pub enum GetDrvsError {
+    MissingAttr { attr: str }
+    TypeError { expected: str, got: str }
+    BadMetaOutputsToInstall
+    UnknownOutput { name: str }
+    StoreDir { err: nix_store.store_dir_config.StoreDirError }
+    NotADerivationPath { err: nix_store.store_path.StorePathError }
+    DepthExceeded
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn GetDrvsError.message(err: GetDrvsError) -> str {
+    match err {
+        .MissingAttr { attr } => "derivation does not have attribute '${attr}'"
+        .TypeError { expected, got } => "expected ${expected}, got ${got}"
+        .BadMetaOutputsToInstall => "this derivation has bad 'meta.outputsToInstall'"
+        .UnknownOutput { name } => "derivation does not have output '${name}'"
+        .StoreDir { err: e } => e.message()
+        .NotADerivationPath { err: e } => e.message()
+        .DepthExceeded => "maximum metadata nesting depth exceeded"
+    }
+}
+
+/// Maximum recursion depth allowed in `check_meta` (prevents stack overflow).
+pub const MAX_META_DEPTH: u64 = 128u64
+
+/// Options passed to `query_outputs` (avoids transposing boolean flags).
+@derive(Copy, Eq, Show)
+pub struct QueryOutputsOpts {
+    pub with_paths: bool
+    pub only_outputs_to_install: bool
+}
+
+/// Returns `true` if `v` is an attrset with `type = "derivation"`.
+pub fn is_derivation(v: nix_expr.value.Value) -> bool {
+    match v.attr_get("type") {
+        .Some(.Str { value }) => value == "derivation"
+        _ => false
+    }
+}
+
+priv fn expect_str(v: nix_expr.value.Value) -> str fails { GetDrvsError } {
+    match v {
+        .Str { value } => value.clone()
+        other => { fail .TypeError { expected: "string", got: other.type_name() } }
+    }
+}
+
+priv fn coerce_store_path(
+    store_cfg: nix_store.store_dir_config.StoreDirConfig,
+    v: nix_expr.value.Value,
+) -> nix_store.store_path.StorePath fails { GetDrvsError } {
+    let raw = match v {
+        .Str { value } => value.clone()
+        .Path { value } => value.clone()
+        other => { fail .TypeError { expected: "string or path", got: other.type_name() } }
+    }
+    store_cfg.parse_store_path(raw) catch {
+        err => { fail .StoreDir { err: err } }
+    }
+}
+
+/// Reads the required `name` string attribute (ports `PackageInfo::queryName`).
+pub fn query_name(v: nix_expr.value.Value) -> str fails { GetDrvsError } {
+    let .Some(attr) = v.attr_get("name") else {
+        fail .MissingAttr { attr: "name" }
+    }
+    expect_str(attr)?
+}
+
+/// Reads `system`, defaulting to `"unknown"` when absent (ports `PackageInfo::querySystem`).
+pub fn query_system(v: nix_expr.value.Value) -> str fails { GetDrvsError } {
+    match v.attr_get("system") {
+        .Some(attr) => expect_str(attr)?
+        .None => "unknown"
+    }
+}
+
+/// Reads `outputName`, defaulting to `""` when absent (ports `PackageInfo::queryOutputName`).
+pub fn query_output_name(v: nix_expr.value.Value) -> str fails { GetDrvsError } {
+    match v.attr_get("outputName") {
+        .Some(attr) => expect_str(attr)?
+        .None => ""
+    }
+}
+
+/// Reads and validates `drvPath` (must end in `.drv`, ports `PackageInfo::queryDrvPath`).
+pub fn query_drv_path(
+    store_cfg: nix_store.store_dir_config.StoreDirConfig,
+    v: nix_expr.value.Value,
+) -> Option<nix_store.store_path.StorePath> fails { GetDrvsError } {
+    let .Some(attr) = v.attr_get("drvPath") else {
+        return .None
+    }
+    let sp = coerce_store_path(store_cfg, attr)?
+    sp.require_derivation() catch {
+        err => { fail .NotADerivationPath { err: err } }
+    }
+    .Some(sp)
+}
+
+/// Reads and parses `outPath` (ports `PackageInfo::queryOutPath`).
+pub fn query_out_path(
+    store_cfg: nix_store.store_dir_config.StoreDirConfig,
+    v: nix_expr.value.Value,
+) -> nix_store.store_path.StorePath fails { GetDrvsError } {
+    let .Some(attr) = v.attr_get("outPath") else {
+        fail .MissingAttr { attr: "outPath" }
+    }
+    coerce_store_path(store_cfg, attr)?
+}
+
+priv fn check_meta_rec(v: nix_expr.value.Value, depth: u64) -> bool fails { GetDrvsError } {
+    if depth >= MAX_META_DEPTH {
+        fail .DepthExceeded
+    }
+    match v {
+        .Int { .. } => true
+        .Bool { .. } => true
+        .Str { .. } => true
+        .Float { .. } => true
+        .List { items } => {
+            for i in 0..items.len() {
+                if !check_meta_rec(items[i], depth + 1u64)? {
+                    return false
+                }
+            }
+            true
+        }
+        .Attrs { entries } => {
+            if v.attr_get("outPath").is_some() {
+                return false
+            }
+            for i in 0..entries.len() {
+                if !check_meta_rec(entries[i].1, depth + 1u64)? {
+                    return false
+                }
+            }
+            true
+        }
+        _ => false
+    }
+}
+
+/// Validates that a metadata value contains only safe scalars/lists/attrsets
+/// without nested derivations (`outPath`), matching `PackageInfo::checkMeta`.
+pub fn check_meta(v: nix_expr.value.Value) -> bool fails { GetDrvsError } {
+    check_meta_rec(v, 0u64)?
+}
+
+/// Looks up a validated `meta.<name>` attribute (ports `PackageInfo::queryMeta`).
+pub fn query_meta(
+    v: nix_expr.value.Value,
+    name: str,
+) -> Option<nix_expr.value.Value> fails { GetDrvsError } {
+    let .Some(meta) = v.attr_get("meta") else {
+        return .None
+    }
+    if !(meta is .Attrs { .. }) {
+        return .None
+    }
+    let .Some(attr) = meta.attr_get(name) else {
+        return .None
+    }
+    if !check_meta(attr)? {
+        return .None
+    }
+    .Some(attr)
+}
+
+/// Reads `meta.<name>` as a string, or `""` if missing/invalid (ports `queryMetaString`).
+pub fn query_meta_string(v: nix_expr.value.Value, name: str) -> str fails { GetDrvsError } {
+    match query_meta(v, name)? {
+        .Some(.Str { value }) => value.clone()
+        _ => ""
+    }
+}
+
+/// Reads `meta.<name>` as an integer (also accepting legacy numeric strings),
+/// returning `default_val` if absent or non-numeric (ports `queryMetaInt`).
+pub fn query_meta_int(
+    v: nix_expr.value.Value,
+    name: str,
+    default_val: i64,
+) -> i64 fails { GetDrvsError } {
+    match query_meta(v, name)? {
+        .Some(.Int { value }) => value
+        .Some(.Str { value }) => nix_util.util.string_to_i64(value) ?? default_val
+        _ => default_val
+    }
+}
+
+/// Lists all attribute names present under `meta` (ports `PackageInfo::queryMetaNames`).
+pub fn query_meta_names(v: nix_expr.value.Value) -> Vec<str> {
+    let .Some(.Attrs { entries }) = v.attr_get("meta") else {
+        return Vec.new<str>()
+    }
+    let out = Vec.with_capacity<str>(entries.len())
+    for i in 0..entries.len() {
+        out.push(entries[i].0.clone())
+    }
+    out
+}
+
+/// Resolves derivation outputs honoring `outputs`, `outputSpecified`, and
+/// `meta.outputsToInstall` (ports `PackageInfo::queryOutputs`).
+pub fn query_outputs(
+    store_cfg: nix_store.store_dir_config.StoreDirConfig,
+    v: nix_expr.value.Value,
+    opts: QueryOutputsOpts,
+) -> std.BTreeMap<str, Option<nix_store.store_path.StorePath>> fails { GetDrvsError } {
+    let all = std.BTreeMap.new<str, Option<nix_store.store_path.StorePath>>()
+    match v.attr_get("outputs") {
+        .Some(.List { items }) => {
+            for i in 0..items.len() {
+                let out_name = expect_str(items[i])?
+                if opts.with_paths {
+                    if v.attr_get(out_name) is .Some(out_set) {
+                        if out_set.attr_get("outPath") is .Some(op) {
+                            let sp = coerce_store_path(store_cfg, op)?
+                            let _ = all.insert(out_name, .Some(sp))
+                        }
+                    }
+                } else {
+                    let _ = all.insert(out_name, .None)
+                }
+            }
+        }
+        .Some(other) => { fail .TypeError { expected: "list", got: other.type_name() } }
+        .None => {
+            let opt_p: Option<nix_store.store_path.StorePath> = if opts.with_paths {
+                .Some(query_out_path(store_cfg, v)?)
+            } else {
+                .None
+            }
+            let _ = all.insert("out", opt_p)
+        }
+    }
+
+    if !opts.only_outputs_to_install {
+        return all
+    }
+    if v.attr_get("outputSpecified") is .Some(.Bool { value: true }) {
+        let oname = query_output_name(v)?
+        let .Some(found) = all.get_cloned(oname) else {
+            fail .UnknownOutput { name: oname }
+        }
+        let filtered = std.BTreeMap.new<str, Option<nix_store.store_path.StorePath>>()
+        let _ = filtered.insert(oname, found)
+        return filtered
+    }
+    let .Some(out_ti) = query_meta(v, "outputsToInstall")? else {
+        return all
+    }
+    let .List { items: ti_items } = out_ti else {
+        fail .BadMetaOutputsToInstall
+    }
+    let filtered = std.BTreeMap.new<str, Option<nix_store.store_path.StorePath>>()
+    for i in 0..ti_items.len() {
+        let .Str { value: name } = ti_items[i] else {
+            fail .BadMetaOutputsToInstall
+        }
+        let .Some(found) = all.get_cloned(name) else {
+            fail .BadMetaOutputsToInstall
+        }
+        let _ = filtered.insert(name.clone(), found)
+    }
+    filtered
+}

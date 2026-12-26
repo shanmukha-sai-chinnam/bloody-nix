@@ -63,6 +63,7 @@ bloody-nix/
     │   ├── eval_profiler_settings.blood
     │   ├── eval_settings.blood
     │   ├── function_trace.blood
+    │   ├── get_drvs.blood
     │   ├── json_value.blood
     │   ├── lexer.blood
     │   ├── paths.blood

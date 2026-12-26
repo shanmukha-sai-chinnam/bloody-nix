@@ -1,0 +1,66 @@
+namespace nix_expr.get_drvs
+
+// Tests for `nix_expr.get_drvs`.
+
+test "get_drvs extracts derivation metadata, outputs, and respects meta.outputsToInstall" {
+    let cfg = nix_store.store_dir_config.default_config()
+    let drv = nix_expr.eval_core.eval_str(
+        "{ type = \"derivation\"; name = \"hello-1.0\"; system = \"x86_64-linux\"; drvPath = \"/nix/store/00000000000000000000000000000000-hello.drv\"; outPath = \"/nix/store/11111111111111111111111111111111-hello\"; outputName = \"out\"; outputs = [ \"out\" \"dev\" ]; out = { outPath = \"/nix/store/11111111111111111111111111111111-hello\"; }; dev = { outPath = \"/nix/store/22222222222222222222222222222222-hello-dev\"; }; meta = { description = \"Greeting\"; priority = \"5\"; outputsToInstall = [ \"out\" ]; badDrv = { outPath = \"/nix/store/33333333333333333333333333333333-bad\"; }; }; }"
+    )?
+
+    assert is_derivation(drv)
+    assert query_name(drv)? == "hello-1.0"
+    assert query_system(drv)? == "x86_64-linux"
+    assert query_output_name(drv)? == "out"
+    assert query_drv_path(cfg, drv)?.is_some()
+    assert query_out_path(cfg, drv)?.to_str() == "11111111111111111111111111111111-hello"
+
+    assert query_meta_string(drv, "description")? == "Greeting"
+    assert query_meta_int(drv, "priority", 0i64)? == 5i64
+    // Meta entry containing `outPath` is filtered out by check_meta.
+    assert query_meta(drv, "badDrv")?.is_none()
+    assert query_meta_names(drv).len() == 4u64
+
+    let all_outs = query_outputs(cfg, drv, QueryOutputsOpts { with_paths: true, only_outputs_to_install: false })?
+    assert all_outs.len() == 2u64
+    let inst_outs = query_outputs(cfg, drv, QueryOutputsOpts { with_paths: true, only_outputs_to_install: true })?
+    assert inst_outs.len() == 1u64
+    assert inst_outs.contains("out")
+}
+
+test "get_drvs rejects non-drv drvPath and bad meta.outputsToInstall" {
+    let cfg = nix_store.store_dir_config.default_config()
+    let non_drv = nix_expr.eval_core.eval_str(
+        "{ drvPath = \"/nix/store/11111111111111111111111111111111-not-a-drv\"; outputs = [ \"out\" ]; meta = { outputsToInstall = [ \"missing\" ]; }; }"
+    )?
+    assert !is_derivation(non_drv)
+    assert query_system(non_drv)? == "unknown"
+
+    let bad_path = try {
+        let _ = query_drv_path(cfg, non_drv)?
+        false
+    } catch {
+        GetDrvsError.NotADerivationPath { .. } => true
+        GetDrvsError.MissingAttr { .. } => false
+        GetDrvsError.TypeError { .. } => false
+        GetDrvsError.BadMetaOutputsToInstall => false
+        GetDrvsError.UnknownOutput { .. } => false
+        GetDrvsError.StoreDir { .. } => false
+        GetDrvsError.DepthExceeded => false
+    }
+    assert bad_path
+
+    let bad_ti = try {
+        let _ = query_outputs(cfg, non_drv, QueryOutputsOpts { with_paths: false, only_outputs_to_install: true })?
+        false
+    } catch {
+        GetDrvsError.BadMetaOutputsToInstall => true
+        GetDrvsError.MissingAttr { .. } => false
+        GetDrvsError.TypeError { .. } => false
+        GetDrvsError.UnknownOutput { .. } => false
+        GetDrvsError.StoreDir { .. } => false
+        GetDrvsError.NotADerivationPath { .. } => false
+        GetDrvsError.DepthExceeded => false
+    }
+    assert bad_ti
+}
