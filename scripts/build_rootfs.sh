@@ -34,6 +34,7 @@ esac
 
 command -v blood >/dev/null 2>&1 || { echo "error: blood not found on PATH" >&2; exit 1; }
 mkdir -p "$OUT_DIR"
+OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/bnix-rootfs-XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT

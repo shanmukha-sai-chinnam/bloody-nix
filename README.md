@@ -13,6 +13,9 @@
   <a href="https://github.com/shanmukha-sai-chinnam/bloody-nix/actions/workflows/ci.yml">
     <img src="https://github.com/shanmukha-sai-chinnam/bloody-nix/actions/workflows/ci.yml/badge.svg" alt="CI" />
   </a>
+  <a href="https://github.com/shanmukha-sai-chinnam/bloody-nix/releases/latest">
+    <img src="https://img.shields.io/github/v/release/shanmukha-sai-chinnam/bloody-nix?style=flat&color=9e0014" alt="Latest Release" />
+  </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/license-LGPL--2.1--or--later-4c1?style=flat" alt="License" />
   </a>
@@ -69,9 +72,11 @@ blood build bloody_nix_hash.main --release -o dist/bloody-nix-hash
 
 ### Try BloodyOS on WSL2
 
+Download `bloodyos-wsl-x86_64.tar.gz` directly from [Releases](https://github.com/shanmukha-sai-chinnam/bloody-nix/releases/latest) (no unzip needed), or build it locally with `./scripts/build_rootfs.sh --target wsl-x86_64`:
+
 ```powershell
-# On Windows (from PowerShell, after building dist/os/bloodyos-wsl-x86_64.tar.gz):
-wsl --import BloodyOS C:\BloodyOS "\\wsl$\NixOS\home\<user>\bnix\dist\os\bloodyos-wsl-x86_64.tar.gz"
+# On Windows (from PowerShell):
+wsl --import BloodyOS C:\BloodyOS .\bloodyos-wsl-x86_64.tar.gz
 wsl -d BloodyOS
 ```
 

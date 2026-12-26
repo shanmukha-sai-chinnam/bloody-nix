@@ -10,6 +10,7 @@ Full multi-layer testing strategy covering unit invariants, language evals, CLI 
 | End-to-end CLI integration | `tests/integration/run.sh` | `scripts/test_suite.sh` | 105 checks (`bloody-nix-hash` 5 algos × 6 chunk sizes + binary + complex NAR tree + `convert` matrix + adversarial flags; `bloody-nix-eval` flag order, depth limit, adversarial args, `lib/*.nix` `--file`; `bloody-nix-store` live `ping`, `is-valid`, `path-info --json`, `query-valid-paths`, `nar-hash` vs `nix 2.35.6`) |
 | Differential grammar fuzzer | `scripts/diff_fuzz.py` | `scripts/test_suite.sh` | 80 seeded random valid Nix exprs verified byte-for-byte vs `nix eval` & `nix eval --json` |
 | Deterministic parser/eval fuzz | `crates/*/fuzz_tests.blood` | `scripts/test_suite.sh --fuzz` / CI | 8 VM/native fuzz tests (lexer mutations, `eval_core` + `thunk_eval` random grammar fragments, `MAX_DEPTH`, `.drv` truncations, `decode_stderr_stream`, `nar.parse_dump`) |
+| BloodyOS E2E & chroot | `tests/os/run.sh` | `tests/os/run.sh` | Double-build SHA-256 determinism, symlink/mode hygiene, `4/4` extracted `os/*.nix` parity vs `nix 2.35.6`, `switch -> rollback -> boot -> gc` chaos cycle, negative checks, and isolated `unshare -rU chroot` self-containment test |
 | Benchmarks & memory checks | `scripts/bench.sh` + `--guard`/`--ubsan`/`--asan` | `scripts/check.sh --sanitizers` | Release compile times, CLI throughput, peak RSS, and 3 native sanitizer lanes |
 
 Run locally:
@@ -18,6 +19,7 @@ Run locally:
 ./scripts/check.sh              # check, lint, VM + native tests, CLI smoke, 72 golden/store/lib/lang + 105 integration + 80 diff fuzz + docs
 ./scripts/check.sh --sanitizers # also run --guard, --ubsan, --asan (all 405 tests), and VM fuzz lane (7/7)
 ./scripts/test_suite.sh --fuzz  # also run deterministic fuzz tests on the VM engine
+./tests/os/run.sh               # BloodyOS rootfs determinism, parity, chaos switch/gc, chroot self-check
 python3 ./scripts/diff_fuzz.py --eval-bin <path> --count 250 --seed 42
 ./scripts/bench.sh              # build time, CLI throughput, and peak RSS
 ```

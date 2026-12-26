@@ -17,10 +17,13 @@ bloody-nix/
 │       ├── port-nix-module/SKILL.md
 │       └── release-and-pages/SKILL.md
 ├── .github/workflows/
-│   └── ci.yml
+│   ├── ci.yml
+│   └── release.yml
 ├── scripts/
 │   ├── check.sh
 │   ├── test_suite.sh
+│   ├── build_rootfs.sh
+│   ├── release_artifacts.sh
 │   └── bench.sh
 ├── spec/
 │   ├── syntax.md
@@ -33,6 +36,9 @@ bloody-nix/
 │   ├── README.md
 │   ├── parse/
 │   ├── eval/
+│   ├── lang/
+│   ├── integration/
+│   ├── os/
 │   └── store/
 ├── docs/
 │   ├── assets/bloody-nix-logo.svg
