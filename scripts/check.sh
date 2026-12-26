@@ -122,7 +122,7 @@ check_scripts_and_docs() {
   done
   if command -v python3 >/dev/null 2>&1; then
     for p in scripts/*.py .agents/hooks/*.py; do
-      python3 -m py_compile "$p"
+      python3 -B -c "import py_compile, sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)" "$p" "$TMP_CLI/syntax.pyc"
     done
     python3 ./scripts/sync_stats.py --check
     python3 - <<'PY'

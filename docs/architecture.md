@@ -78,6 +78,7 @@ bloody-nix/
     │   ├── common_protocol.blood
     │   ├── content_address.blood
     │   ├── derivations.blood
+    │   ├── derived_path.blood
     │   ├── derived_path_map.blood
     │   ├── downstream_placeholder.blood
     │   ├── export_import.blood

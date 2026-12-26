@@ -1,0 +1,70 @@
+namespace nix_store.derived_path
+
+// Tests for `nix_store.derived_path`.
+
+test "SingleDerivedPath parses opaque, built, legacy, and enforces dynamic-derivations gate" {
+    let store = nix_store.store_dir_config.default_config()
+    let raw_opaque = "/nix/store/00000000000000000000000000000000-hello"
+    let o = parse_single(store, raw_opaque, false)?
+    assert o.chain.len() == 0u64
+    assert !o.is_dynamic_drv_output()
+    assert o.to_str(store) == raw_opaque
+    assert o.to_str_legacy(store) == raw_opaque
+
+    let raw_built = "/nix/store/11111111111111111111111111111111-hello.drv^out"
+    let b = parse_single(store, raw_built, false)?
+    assert b.chain.len() == 1u64
+    assert !b.is_dynamic_drv_output()
+    assert b.to_str(store) == raw_built
+    assert b.to_str_legacy(store) == "/nix/store/11111111111111111111111111111111-hello.drv!out"
+    assert parse_single_legacy(store, b.to_str_legacy(store), false)? == b
+
+    let raw_dyn = "/nix/store/11111111111111111111111111111111-outer.drv^inner^out"
+    let gated = try {
+        let _ = parse_single(store, raw_dyn, false)?
+        false
+    } catch {
+        DerivedPathError.DynamicDerivationsDisabled { .. } => true
+        DerivedPathError.StoreDir { .. } => false
+        DerivedPathError.Outputs { .. } => false
+        DerivedPathError.EmptyOutputName { .. } => false
+    }
+    assert gated
+
+    let dyn_ok = parse_single(store, raw_dyn, true)?
+    assert dyn_ok.is_dynamic_drv_output()
+    assert dyn_ok.to_str(store) == raw_dyn
+    assert dyn_ok.base_store_path().to_str() == "11111111111111111111111111111111-outer.drv"
+}
+
+test "DerivedPath parses outputs specs, star wildcard, legacy, and converts via from_single" {
+    let store = nix_store.store_dir_config.default_config()
+    let raw_all = "/nix/store/11111111111111111111111111111111-hello.drv^*"
+    let all = parse(store, raw_all, false)?
+    assert all.to_str(store) == raw_all
+    assert all.to_str_legacy(store) == "/nix/store/11111111111111111111111111111111-hello.drv!*"
+    assert parse_legacy(store, all.to_str_legacy(store), false)? == all
+
+    let raw_multi = "/nix/store/11111111111111111111111111111111-hello.drv^dev,out"
+    let multi = parse(store, raw_multi, false)?
+    assert multi.to_str(store) == raw_multi
+    assert multi.base_store_path().to_str() == "11111111111111111111111111111111-hello.drv"
+
+    let sdp = parse_single(store, "/nix/store/11111111111111111111111111111111-hello.drv^out", false)?
+    let dp = from_single(sdp)
+    assert dp.to_str(store) == "/nix/store/11111111111111111111111111111111-hello.drv^out"
+
+    let dyn_dp = parse(store, "/nix/store/11111111111111111111111111111111-outer.drv^inner^dev,out", true)?
+    assert dyn_dp.to_str(store) == "/nix/store/11111111111111111111111111111111-outer.drv^inner^dev,out"
+
+    let dyn_gated = try {
+        let _ = parse(store, "/nix/store/11111111111111111111111111111111-outer.drv^inner^out", false)?
+        false
+    } catch {
+        DerivedPathError.DynamicDerivationsDisabled { .. } => true
+        DerivedPathError.StoreDir { .. } => false
+        DerivedPathError.Outputs { .. } => false
+        DerivedPathError.EmptyOutputName { .. } => false
+    }
+    assert dyn_gated
+}

@@ -1,0 +1,255 @@
+namespace nix_store.derived_path
+
+// Zero-FFI port of `src/libstore/derived-path.cc` (`322` lines).
+//
+// Models `SingleDerivedPath` and `DerivedPath` (`Opaque` and `Built`, including
+// dynamic derivations `drv^out1^out2` and legacy `!` separator).
+//
+// Uses a flat isomorphic representation (`base: StorePath`, `chain: Vec<str>`)
+// for `SingleDerivedPath` so deeply chained dynamic derivations never require
+// recursive heap indirection or risk stack overflow during comparison/drop:
+// - `chain.len() == 0` -> `SingleDerivedPath::Opaque { path: base }`
+// - `chain.len() == 1` -> `SingleDerivedPath::Built { drvPath: Opaque(base), output: chain[0] }`
+// - `chain.len() >= 2` -> dynamic derivation output (`is_dynamic_drv_output() == true`).
+
+/// Errors raised when parsing or validating derived paths.
+@derive(Eq, Show)
+pub enum DerivedPathError {
+    StoreDir { err: nix_store.store_dir_config.StoreDirError }
+    Outputs { err: nix_store.outputs_spec.OutputsSpecError }
+    DynamicDerivationsDisabled { output: str, drv_name: str }
+    EmptyOutputName { raw: str }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn DerivedPathError.message(err: DerivedPathError) -> str {
+    match err {
+        .StoreDir { err: s } => s.message()
+        .Outputs { err: o } => o.message()
+        .DynamicDerivationsDisabled { output, drv_name } => "experimental feature 'dynamic-derivations' is required for building output '${output}' of '${drv_name}'"
+        .EmptyOutputName { raw } => "empty output name in derived path '${raw}'"
+    }
+}
+
+/// Either an opaque store path or a chain of single built derivation outputs
+/// (ports `nix::SingleDerivedPath`).
+@derive(Eq, Show)
+pub struct SingleDerivedPath {
+    pub base: nix_store.store_path.StorePath
+    pub chain: Vec<str>
+}
+
+/// Either an opaque store path or a derivation with an `OutputsSpec`
+/// (ports `nix::DerivedPath`).
+@derive(Eq, Show)
+pub enum DerivedPath {
+    Opaque { path: nix_store.store_path.StorePath }
+    Built { drv: SingleDerivedPath, outputs: nix_store.outputs_spec.OutputsSpec }
+}
+
+/// Constructs an opaque `SingleDerivedPath`.
+pub fn single_opaque(path: nix_store.store_path.StorePath) -> SingleDerivedPath {
+    SingleDerivedPath { base: path.clone(), chain: Vec.new<str>() }
+}
+
+/// Returns `true` when `p` represents a nested dynamic-derivation output
+/// (`chain.len() >= 2`; ports `SingleDerivedPath::isDynamicDrvOutput`).
+pub fn SingleDerivedPath.is_dynamic_drv_output(p: SingleDerivedPath) -> bool {
+    p.chain.len() >= 2u64
+}
+
+/// Returns the root `StorePath` (ports `SingleDerivedPath::getBaseStorePath`).
+pub fn SingleDerivedPath.base_store_path(p: SingleDerivedPath) -> nix_store.store_path.StorePath {
+    p.base.clone()
+}
+
+/// Renders `p` using the given separator (`"^"` canonical, `"!"` legacy).
+pub fn SingleDerivedPath.render_with(
+    p: SingleDerivedPath,
+    store: nix_store.store_dir_config.StoreDirConfig,
+    sep: str,
+) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str(store.print_store_path(p.base))
+    for i in 0..p.chain.len() {
+        out.push_str(sep)
+        out.push_str(p.chain[i])
+    }
+    std.text.from_utf8_slice(out.view_of()) catch {
+        std.Malformed { .. } => store.print_store_path(p.base)
+    }
+}
+
+/// Renders `p` in canonical `^` syntax (ports `SingleDerivedPath::to_string`).
+pub fn SingleDerivedPath.to_str(
+    p: SingleDerivedPath,
+    store: nix_store.store_dir_config.StoreDirConfig,
+) -> str {
+    p.render_with(store, "^")
+}
+
+/// Renders `p` in legacy `!` syntax (ports `SingleDerivedPath::to_string_legacy`).
+pub fn SingleDerivedPath.to_str_legacy(
+    p: SingleDerivedPath,
+    store: nix_store.store_dir_config.StoreDirConfig,
+) -> str {
+    p.render_with(store, "!")
+}
+
+priv fn rfind_byte(s: str, ch: u8) -> Option<u64> {
+    let bytes = std.bytes.of_str(s)
+    let bv = bytes.view_of()
+    let i = bv.len()
+    while i > 0u64 {
+        i -= 1u64
+        if bv[i] == ch {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn parse_single_with_sep(
+    store: nix_store.store_dir_config.StoreDirConfig,
+    raw: str,
+    sep: u8,
+    allow_dynamic: bool,
+) -> SingleDerivedPath fails { DerivedPathError } {
+    let parts_rev = Vec.new<str>()
+    let cur = raw.clone()
+    while rfind_byte(cur, sep) is .Some(pos) {
+        let seg = cur[pos + 1u64..cur.len()].clone()
+        if seg.is_empty() {
+            fail .EmptyOutputName { raw: raw.clone() }
+        }
+        parts_rev.push(seg)
+        cur = cur[0..pos].clone()
+    }
+    let base = store.parse_store_path(cur) catch {
+        err => { fail .StoreDir { err: err } }
+    }
+    if parts_rev.len() >= 2u64 && !allow_dynamic {
+        fail .DynamicDerivationsDisabled {
+            output: parts_rev[0].clone(),
+            drv_name: base.to_str(),
+        }
+    }
+    let chain = Vec.with_capacity<str>(parts_rev.len())
+    let idx = parts_rev.len()
+    while idx > 0u64 {
+        idx -= 1u64
+        chain.push(parts_rev[idx].clone())
+    }
+    SingleDerivedPath { base: base, chain: chain }
+}
+
+/// Parses a `SingleDerivedPath` using canonical `^` separator.
+pub fn parse_single(
+    store: nix_store.store_dir_config.StoreDirConfig,
+    raw: str,
+    allow_dynamic: bool,
+) -> SingleDerivedPath fails { DerivedPathError } {
+    parse_single_with_sep(store, raw, '^', allow_dynamic)?
+}
+
+/// Parses a `SingleDerivedPath` using legacy `!` separator.
+pub fn parse_single_legacy(
+    store: nix_store.store_dir_config.StoreDirConfig,
+    raw: str,
+    allow_dynamic: bool,
+) -> SingleDerivedPath fails { DerivedPathError } {
+    parse_single_with_sep(store, raw, '!', allow_dynamic)?
+}
+
+/// Converts a `SingleDerivedPath` into a `DerivedPath` (ports `DerivedPath::fromSingle`).
+pub fn from_single(sdp: SingleDerivedPath) -> DerivedPath {
+    if sdp.chain.len() == 0u64 {
+        return .Opaque { path: sdp.base.clone() }
+    }
+    let last_idx = sdp.chain.len() - 1u64
+    let parent_chain = Vec.with_capacity<str>(last_idx)
+    for i in 0..last_idx {
+        parent_chain.push(sdp.chain[i].clone())
+    }
+    let names = Vec.with_capacity<str>(1u64)
+    names.push(sdp.chain[last_idx].clone())
+    .Built {
+        drv: SingleDerivedPath { base: sdp.base.clone(), chain: parent_chain },
+        outputs: .Names { names: names },
+    }
+}
+
+/// Returns the root `StorePath` (ports `DerivedPath::getBaseStorePath`).
+pub fn DerivedPath.base_store_path(dp: DerivedPath) -> nix_store.store_path.StorePath {
+    match dp {
+        .Opaque { path } => path.clone()
+        .Built { drv, .. } => drv.base.clone()
+    }
+}
+
+/// Renders `dp` using canonical `^` syntax (ports `DerivedPath::to_string`).
+pub fn DerivedPath.to_str(
+    dp: DerivedPath,
+    store: nix_store.store_dir_config.StoreDirConfig,
+) -> str {
+    match dp {
+        .Opaque { path } => store.print_store_path(path)
+        .Built { drv, outputs } => "${drv.to_str(store)}^${outputs.to_str()}"
+    }
+}
+
+/// Renders `dp` using legacy `!` syntax (ports `DerivedPath::to_string_legacy`).
+pub fn DerivedPath.to_str_legacy(
+    dp: DerivedPath,
+    store: nix_store.store_dir_config.StoreDirConfig,
+) -> str {
+    match dp {
+        .Opaque { path } => store.print_store_path(path)
+        .Built { drv, outputs } => "${drv.to_str_legacy(store)}!${outputs.to_str()}"
+    }
+}
+
+priv fn parse_derived_with_sep(
+    store: nix_store.store_dir_config.StoreDirConfig,
+    raw: str,
+    sep: u8,
+    allow_dynamic: bool,
+) -> DerivedPath fails { DerivedPathError } {
+    let .Some(pos) = rfind_byte(raw, sep) else {
+        let p = store.parse_store_path(raw) catch {
+            err => { fail .StoreDir { err: err } }
+        }
+        return .Opaque { path: p }
+    }
+    let drv_part = raw[0..pos].clone()
+    let out_part = raw[pos + 1u64..raw.len()].clone()
+    let drv = parse_single_with_sep(store, drv_part, sep, allow_dynamic)?
+    if drv.chain.len() >= 1u64 && !allow_dynamic {
+        fail .DynamicDerivationsDisabled {
+            output: drv.chain[drv.chain.len() - 1u64].clone(),
+            drv_name: drv.base.to_str(),
+        }
+    }
+    let outputs = nix_store.outputs_spec.parse(out_part) catch {
+        err => { fail .Outputs { err: err } }
+    }
+    .Built { drv: drv, outputs: outputs }
+}
+
+/// Parses a `DerivedPath` using canonical `^` separator (ports `DerivedPath::parse`).
+pub fn parse(
+    store: nix_store.store_dir_config.StoreDirConfig,
+    raw: str,
+    allow_dynamic: bool,
+) -> DerivedPath fails { DerivedPathError } {
+    parse_derived_with_sep(store, raw, '^', allow_dynamic)?
+}
+
+/// Parses a `DerivedPath` using legacy `!` separator (ports `DerivedPath::parseLegacy`).
+pub fn parse_legacy(
+    store: nix_store.store_dir_config.StoreDirConfig,
+    raw: str,
+    allow_dynamic: bool,
+) -> DerivedPath fails { DerivedPathError } {
+    parse_derived_with_sep(store, raw, '!', allow_dynamic)?
+}
