@@ -302,34 +302,14 @@ pub fn EvalCacheDb.get_attr(
         .Misc => .Misc
         .Failed => .Failed
         .Bool => {
-            let b_val = match rs.cell(0u64, 2u64) {
-                .Some(v) => match v.as_i64() {
-                    .Some(n) => n != 0i64
-                    .None => match v.as_str() {
-                        .Some(s) => s != "0" && !s.is_empty()
-                        .None => false
-                    }
-                }
-                .None => false
-            }
-            .Bool { value: b_val }
+            .Bool { value: nix_store_os.sqlite_helpers.cell_bool_coerced(rs, 0u64, 2u64) }
         }
         .ListOfStrings => {
             let raw = cell_opt_str(rs, 0u64, 2u64) ?? ""
             .ListOfStrings { items: split_tabs(raw) }
         }
         .Int => {
-            let n_val = match rs.cell(0u64, 2u64) {
-                .Some(v) => match v.as_i64() {
-                    .Some(n) => n
-                    .None => match v.as_str() {
-                        .Some(s) => nix_util.util.string_to_i64(s) ?? 0i64
-                        .None => 0i64
-                    }
-                }
-                .None => 0i64
-            }
-            .Int { value: n_val }
+            .Int { value: nix_store_os.sqlite_helpers.cell_i64_coerced(rs, 0u64, 2u64) }
         }
     }
     .Some((row_id, val))

@@ -28,3 +28,31 @@ pub fn cell_i64(rs: bsqlite.RowSet, row: u64, col: u64) -> Option<i64> {
 pub fn cell_opt_i64(rs: bsqlite.RowSet, row: u64, col: u64) -> Option<i64> {
     cell_i64(rs, row, col)
 }
+
+/// Reads an integer-or-text cell as a boolean (`0` or `""` -> `false`).
+pub fn cell_bool_coerced(rs: bsqlite.RowSet, row: u64, col: u64) -> bool {
+    match rs.cell(row, col) {
+        .Some(v) => match v.as_i64() {
+            .Some(n) => n != 0i64
+            .None => match v.as_str() {
+                .Some(s) => s != "0" && !s.is_empty()
+                .None => false
+            }
+        }
+        .None => false
+    }
+}
+
+/// Reads an integer-or-text cell as a 64-bit integer (defaults to `0`).
+pub fn cell_i64_coerced(rs: bsqlite.RowSet, row: u64, col: u64) -> i64 {
+    match rs.cell(row, col) {
+        .Some(v) => match v.as_i64() {
+            .Some(n) => n
+            .None => match v.as_str() {
+                .Some(s) => nix_util.util.string_to_i64(s) ?? 0i64
+                .None => 0i64
+            }
+        }
+        .None => 0i64
+    }
+}

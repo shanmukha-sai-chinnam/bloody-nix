@@ -43,14 +43,24 @@ for d in crates/nix-util crates/nix-util-os crates/nix-store crates/nix-store-os
   done
 done
 echo "  total without own *_tests.blood: $missing"
+if [[ "$missing" -gt 0 ]]; then
+  echo "error: $missing module(s) lack a dedicated *_tests.blood file" >&2
+  exit 1
+fi
 
-echo "==> static smell scan"
+echo "==> static smell & duplication scan"
 smells="$(grep -rnE "TODO|FIXME|HACK" crates/ tests/ 2>/dev/null | wc -l | tr -d ' ' || true)"
 asserts="$(grep -rnE '^[[:space:]]*assert ' crates/*/*.blood 2>/dev/null | grep -v '_tests\.blood:' | wc -l | tr -d ' ' || true)"
 spec_files="$(find crates -type f \( -name '*_spec.blood' -o -name '*_test.blood' \) | wc -l | tr -d ' ')"
-printf "  TODO/FIXME/HACK=%s  non-test assert=%s  reserved *_spec/_test=%s\n" "$smells" "$asserts" "$spec_files"
+dup_cell="$(grep -rn "match rs\.cell(" crates/nix-store-os/*.blood 2>/dev/null | grep -v 'sqlite_helpers\.blood:' | wc -l | tr -d ' ' || true)"
+printf "  TODO/FIXME/HACK=%s  non-test assert=%s  reserved *_spec/_test=%s  dup rs.cell=%s\n" \
+  "$smells" "$asserts" "$spec_files" "$dup_cell"
 if [[ "$spec_files" -gt 0 ]]; then
   echo "error: blood build skips *_spec.blood / *_test.blood; rename them!" >&2
   find crates -type f \( -name '*_spec.blood' -o -name '*_test.blood' \) >&2
+  exit 1
+fi
+if [[ "$smells" -gt 0 || "$asserts" -gt 0 || "$dup_cell" -gt 0 ]]; then
+  echo "error: smell/duplication gate failed" >&2
   exit 1
 fi

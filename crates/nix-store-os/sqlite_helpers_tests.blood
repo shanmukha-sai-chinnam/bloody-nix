@@ -14,6 +14,10 @@ priv fn verify_cells(db_path: str) needs { std.sys.Fs } fails { bsqlite.Error } 
     assert cell_str(rs, 0u64, 1u64).is_none()
     assert cell_i64(rs, 0u64, 0u64).is_none()
     assert cell_str(rs, 9u64, 0u64).is_none()
+    assert cell_bool_coerced(rs, 0u64, 1u64)
+    assert !cell_bool_coerced(rs, 0u64, 2u64)
+    assert cell_i64_coerced(rs, 0u64, 1u64) == 42i64
+    assert cell_i64_coerced(rs, 0u64, 2u64) == 0i64
 }
 
 test "sqlite_helpers safely decode present, null, mismatched, and OOB cells" {

@@ -43,6 +43,41 @@ def count_workspace(root):
     return mods, tests, sum(mods.values()), sum(tests.values())
 
 
+def count_builtins(root):
+    path = os.path.join(root, "crates/nix-expr/thunk_eval.blood")
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    reg = len(re.findall(r'register_primop\(mut vm, mut builtins, "[^"]+",', text))
+    ins = len(re.findall(r'builtins\.insert\("[^"]+",', text))
+    return reg + ins
+
+
+def count_fixtures(root):
+    eval_all = glob.glob(os.path.join(root, "tests/eval/*.nix"))
+    eval_pos = sum(1 for p in eval_all if not os.path.basename(p).startswith("err_"))
+    eval_err = sum(1 for p in eval_all if os.path.basename(p).startswith("err_"))
+    parse_err = len(glob.glob(os.path.join(root, "tests/parse/err_*.nix")))
+    fuzz_t = 0
+    for p in glob.glob(os.path.join(root, "crates/*/fuzz_tests.blood")):
+        with open(p, encoding="utf-8") as f:
+            fuzz_t += sum(1 for line in f if line.startswith('test "'))
+    return eval_pos, eval_err + parse_err, fuzz_t
+
+
+def check_workspace_in_agents(root):
+    ws_path = os.path.join(root, "workspace.blood")
+    agents_path = os.path.join(root, "AGENTS.md")
+    with open(ws_path, encoding="utf-8") as f:
+        members = re.findall(r'"(crates/[^"]+)"', f.read())
+    with open(agents_path, encoding="utf-8") as f:
+        agents_text = f.read()
+    return [
+        f"AGENTS.md: missing workspace member '{m}'"
+        for m in members
+        if m not in agents_text
+    ]
+
+
 def replace_exact(path, replacements, write):
     with open(path, encoding="utf-8") as f:
         orig = f.read()
@@ -77,6 +112,8 @@ def main():
 
     root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
     mods, tests, total_m, total_t = count_workspace(root)
+    builtin_n = count_builtins(root)
+    eval_pos, total_err, fuzz_t = count_fixtures(root)
     crate_n = len(CRATES)
     phase6_summary = (
         f"6.1–6.6 `nix_util` (`{mods['nix_util']}`) · "
@@ -142,6 +179,27 @@ def main():
                 r"\| Phase 6 \| .*? \| \d+ modules \(\d+ / \d+ tests\) \|",
                 f"| Phase 6 | {phase6_summary} | {total_m} modules ({total_t} / {total_t} tests) |",
             ),
+            (
+                "Phase B.4 builtin count",
+                r"\*\*\d+ builtins\*\*",
+                f"**{builtin_n} builtins**",
+            ),
+            (
+                "Phase 6.6 eval builtin count",
+                r"lazy `thunk_eval` VM, `\d+` builtins",
+                f"lazy `thunk_eval` VM, `{builtin_n}` builtins",
+            ),
+        ],
+        write,
+    )
+    errors += replace_exact(
+        os.path.join(root, "spec/syntax.md"),
+        [
+            (
+                "spec builtin count",
+                r"\*\*Builtins \(`\d+` total",
+                f"**Builtins (`{builtin_n}` total",
+            ),
         ],
         write,
     )
@@ -185,6 +243,26 @@ def main():
                 f"| {total_t} / {total_t} across all {crate_n} library crates",
             ),
             (
+                "golden positive count",
+                r"\| \d+ multi-feature `\.nix` programs",
+                f"| {eval_pos} multi-feature `.nix` programs",
+            ),
+            (
+                "golden builtin count",
+                r"`\d+` builtins, multi-output `derivation`",
+                f"`{builtin_n}` builtins, multi-output `derivation`",
+            ),
+            (
+                "negative fixture count",
+                r"\| \d+ error fixtures \(",
+                f"| {total_err} error fixtures (",
+            ),
+            (
+                "fuzz test count",
+                r"\| \d+ VM/native fuzz tests \(",
+                f"| {fuzz_t} VM/native fuzz tests (",
+            ),
+            (
                 "sanitizers comment",
                 r"\(all \d+ tests\)",
                 f"(all {total_t} tests)",
@@ -192,6 +270,7 @@ def main():
         ],
         write,
     )
+    errors += check_workspace_in_agents(root)
 
     if errors:
         for e in errors:
@@ -202,7 +281,7 @@ def main():
     action = "synced" if write else "ok"
     print(
         f"stats {action}: {total_m} modules ({', '.join(f'{k}={v}' for k, v in mods.items())}), "
-        f"{total_t}/{total_t} tests"
+        f"{total_t}/{total_t} tests, {builtin_n} builtins, {eval_pos} eval/{total_err} err/{fuzz_t} fuzz"
     )
 
 
