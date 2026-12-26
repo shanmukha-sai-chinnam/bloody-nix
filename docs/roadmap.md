@@ -254,6 +254,11 @@ Goal: a NixOS-feature-complete OS whose control plane runs **100% in Blood** ins
   - Add fuzzing for `worker_protocol_connection.decode_stderr_stream` + recorded `nix-daemon` / `--serve` wire-capture fixtures.
   - Give the `7` remaining `nix_util` modules (`ansicolor`, `base16`, `compute_levels`, `exit`, `merkle_files`, `repair_flag`, `source_accessor`) dedicated `*_tests.blood` files; spot-check `len() -` invariants in `lru_cache`, `base_nix32`, and `os_canon_path`.
   - Pin GitHub Actions in `.github/workflows/{ci,pages}.yml` to full commit SHAs (already on Node 24 majors `v7`/`v6`/`v5`, 0 CI warnings) and add a nightly `tests/lang/` + `--tsan` lane once concurrency lands.
+  - Byte-oriented Nix strings (arbitrary non-NUL bytes, byte-indexed `substring`/`stringLength`, UTF-8 multibyte + high-byte fixtures vs `nix 2.35.6`).
+  - IEEE 754 float parity (`-0.0`, `1e20`, `int + float`, `floor`/`ceil`, `toJSON`/`toXML` precision + `diff_fuzz.py` float rules).
+  - `__structuredAttrs` + `builtins.derivationStrict` parity.
+  - Parser/evaluator diagnostic-span snapshots (`file:line:col` + trace stack) + `nix-instantiate --parse` round-trip checks.
+  - Fuzzing on `nar`, `derivations.parse`, and `decode_stderr_stream`; SBOM/checksum release artifacts for CLIs and `flake.nix` dev parity.
 - **Exit gate:** `bloody-nix-eval` evaluates `lib/{trivial,lists,attrsets}.nix`, harvested `tests/lang/` subset, `.drv` ATerm goldens, and a minimal module system natively with `200+` passing `scripts/diff_fuzz.py` cases vs `nix 2.35.6`.
 
 ### Phase C — Sandboxed Linux Builder (`crates/nix-builder`)
