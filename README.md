@@ -30,7 +30,7 @@
 | Phase 3 | Hashing + NAR (`hash`, `nar` via `std.crypto` + `std.hash.Blake3`) | Complete · verified vs `nix 2.35.6` |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Complete · see [benchmarks](docs/benchmarks.md) |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Complete · 145 / 145 tests |
-| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`2`) · `nix_store` (`32`) · `nix_store_os` (`4`) · `nix_expr` (`16`) · `bloody-nix-eval` | 134 modules · 318 / 318 tests |
+| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`2`) · `nix_store` (`32`) · `nix_store_os` (`4`) · `nix_expr` (`16`) · `bloody-nix-eval` | 134 modules · 319 / 319 tests |
 
 | Package | Contents | Verification |
 |---|---|---|

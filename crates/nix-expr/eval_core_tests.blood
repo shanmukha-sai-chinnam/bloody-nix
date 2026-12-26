@@ -217,3 +217,50 @@ test "eval_str computes derivation hashes and blake3 hashString identically to n
     let b3 = eval_str("builtins.hashString \"blake3\" \"abc\"")?
     assert b3 == .Str { value: "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85" }
 }
+
+test "eval_str guards builtins.add/sub/mul overflow, replaceStrings length mismatch, and sort edges" {
+    let ov_exprs: [str; 3] = [
+        "builtins.add 9223372036854775807 1",
+        "builtins.sub (-9223372036854775807 - 1) 1",
+        "builtins.mul 9223372036854775807 2",
+    ]
+    for i in 0..ov_exprs.len() {
+        let ov = try {
+            let _ = eval_str(ov_exprs[i])?
+            false
+        } catch {
+            EvalError.IntOverflow => true
+            EvalError.Parse { .. } => false
+            EvalError.TypeError { .. } => false
+            EvalError.Lex { .. } => false
+            EvalError.UndefinedVar { .. } => false
+            EvalError.AttrMissing { .. } => false
+            EvalError.AssertionFailed => false
+            EvalError.DivisionByZero => false
+            EvalError.DepthExceeded => false
+            EvalError.TrailingTokens => false
+        }
+        assert ov
+    }
+
+    let len_err = try {
+        let _ = eval_str("builtins.replaceStrings [ \"a\" ] [] \"ab\"")?
+        false
+    } catch {
+        EvalError.Parse { .. } => true
+        EvalError.TypeError { .. } => false
+        EvalError.Lex { .. } => false
+        EvalError.UndefinedVar { .. } => false
+        EvalError.AttrMissing { .. } => false
+        EvalError.AssertionFailed => false
+        EvalError.IntOverflow => false
+        EvalError.DivisionByZero => false
+        EvalError.DepthExceeded => false
+        EvalError.TrailingTokens => false
+    }
+    assert len_err
+
+    assert eval_str("builtins.sort (a: b: a < b) []")?.print() == "[ ]"
+    assert eval_str("builtins.sort (a: b: a < b) [ 42 ]")?.print() == "[ 42 ]"
+    assert eval_str("builtins.replaceStrings [] [] \"keep\"")?.print() == "\"keep\""
+}

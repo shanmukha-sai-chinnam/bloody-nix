@@ -1318,17 +1318,17 @@ priv fn eval_primop(
     if name == "add" {
         let .Int { value: a } = args[0] else { fail .TypeError { expected: "int", got: args[0].type_name() } }
         let .Int { value: b } = args[1] else { fail .TypeError { expected: "int", got: args[1].type_name() } }
-        return .Int { value: a + b }
+        return .Int { value: checked_i64(nix_util.checked_arithmetic.add_i64(a, b))? }
     }
     if name == "sub" {
         let .Int { value: a } = args[0] else { fail .TypeError { expected: "int", got: args[0].type_name() } }
         let .Int { value: b } = args[1] else { fail .TypeError { expected: "int", got: args[1].type_name() } }
-        return .Int { value: a - b }
+        return .Int { value: checked_i64(nix_util.checked_arithmetic.sub_i64(a, b))? }
     }
     if name == "mul" {
         let .Int { value: a } = args[0] else { fail .TypeError { expected: "int", got: args[0].type_name() } }
         let .Int { value: b } = args[1] else { fail .TypeError { expected: "int", got: args[1].type_name() } }
-        return .Int { value: a * b }
+        return .Int { value: checked_i64(nix_util.checked_arithmetic.mul_i64(a, b))? }
     }
     if name == "lessThan" {
         match args[0] {
