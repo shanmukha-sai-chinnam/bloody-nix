@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`3`) · `nix_store` (`44`) · `nix_store_os` (`4`) · `nix_expr` (`16`) · `bloody-nix-eval` | 147 modules (347 / 347 tests) |
+| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`3`) · `nix_store` (`44`) · `nix_store_os` (`4`) · `nix_expr` (`17`) · `bloody-nix-eval` | 148 modules (349 / 349 tests) |
 | Phase A | Store engine, daemon RPC, SQLite DB & GC (`nix_store`, `nix_util_os`, `nix_store_os`) | Next |
 | Phase B | Full lazy evaluator (`${...}`, closures, thunks, contexts, `builtins.*`, `--file`) | Planned |
 | Phase C | Sandboxed Linux builder (`crates/nix-builder`, namespaces, FODs, build logs) | Planned |
@@ -215,6 +215,7 @@ Remaining in 6.2 (deferred POSIX/`nix-util-os`):
 | `eval-error.cc` | `crates/nix-expr/eval_error.blood` | 154 | `eval_error_tests.blood` (14 error classes, traces, suggestions, exit status) |
 | `paths.cc` *(pure subset)* | `crates/nix-expr/paths.blood` | 117 | `paths_tests.blood` (`root_canon_path`, `store_canon_path`, lazy-path hash check) |
 | `print-ambiguous.cc` | `crates/nix-expr/print_ambiguous.blood` | 114 | `print_ambiguous_tests.blood` (`<LAMBDA>`, `<PRIMOP>`, `<PRIMOP-APP>`, sorted attrs, `«repeated»`, depth guard) |
+| `eval-cache.cc` | `crates/nix-expr/eval_cache.blood` | 832 | `eval_cache_tests.blood` (`eval-cache-v6` `AttrType` `0..8` tags, `set_attrs` sealing + stale `Missing` purge, context strings) |
 
 ### 6.6 — `libcmd` / `nix` CLI *(started)*
 - `bloody-nix-hash` (`file`, `path`, `convert`; `376 KB`, zero C FFI)

@@ -1,0 +1,272 @@
+namespace nix_expr.eval_cache
+
+// Zero-FFI port of `src/libexpr/eval-cache.cc` (`832` lines) and
+// `src/libexpr/include/nix/expr/eval-cache.hh` (`177` lines).
+//
+// In-memory model of Nix's `eval-cache-v6` attribute-path evaluation cache:
+// - Exact upstream `AttrType` tag codes (`0..8`).
+// - `cache_db_rel_path(fingerprint)` -> `"eval-cache-v6/<hex>.sqlite"`.
+// - `set_attrs` seals attribute names, purges stale `Missing` (tag 3) children,
+//   and inserts `Placeholder` (tag 0) rows without overwriting cached entries.
+// - Supports `String` (with optional context list), `Bool`, `Int`,
+//   `ListOfStrings`, `Missing`, `Misc`, and `Failed`.
+//
+// Deferred: on-disk SQLite persistence (awaits `nix_store_os.sqlite` / `bsqlite`)
+// and lazy `AttrCursor::forceValue` thunk evaluation hooks.
+
+/// Cache schema directory matching upstream `eval-cache-v6`.
+pub const EVAL_CACHE_VERSION_DIR: str = "eval-cache-v6"
+
+/// Exact integer tags stored in `Attributes.type` (ports `nix::eval_cache::AttrType`).
+@derive(Copy, Eq, Show)
+pub enum AttrType {
+    Placeholder
+    FullAttrs
+    String
+    Missing
+    Misc
+    Failed
+    Bool
+    ListOfStrings
+    Int
+}
+
+/// Encodes `AttrType` to its exact `eval-cache-v6` integer tag (`0..8`).
+pub fn AttrType.to_code(t: AttrType) -> u64 {
+    match t {
+        .Placeholder => 0u64
+        .FullAttrs => 1u64
+        .String => 2u64
+        .Missing => 3u64
+        .Misc => 4u64
+        .Failed => 5u64
+        .Bool => 6u64
+        .ListOfStrings => 7u64
+        .Int => 8u64
+    }
+}
+
+/// Decodes an `eval-cache-v6` integer tag back to `AttrType`.
+pub fn attr_type_from_code(code: u64) -> Option<AttrType> {
+    if code == 0u64 { return .Some(.Placeholder) }
+    if code == 1u64 { return .Some(.FullAttrs) }
+    if code == 2u64 { return .Some(.String) }
+    if code == 3u64 { return .Some(.Missing) }
+    if code == 4u64 { return .Some(.Misc) }
+    if code == 5u64 { return .Some(.Failed) }
+    if code == 6u64 { return .Some(.Bool) }
+    if code == 7u64 { return .Some(.ListOfStrings) }
+    if code == 8u64 { return .Some(.Int) }
+    .None
+}
+
+/// Cached attribute payload matching `eval_cache::AttrValue`.
+@derive(Eq, Show)
+pub enum CachedValue {
+    Placeholder
+    FullAttrs { names: Vec<str> }
+    Str { value: str, context: Vec<str> }
+    Missing
+    Misc
+    Failed
+    Bool { value: bool }
+    ListOfStrings { items: Vec<str> }
+    Int { value: i64 }
+}
+
+/// Returns the `AttrType` tag corresponding to `v`.
+pub fn CachedValue.attr_type(v: CachedValue) -> AttrType {
+    match v {
+        .Placeholder => .Placeholder
+        .FullAttrs { .. } => .FullAttrs
+        .Str { .. } => .String
+        .Missing => .Missing
+        .Misc => .Misc
+        .Failed => .Failed
+        .Bool { .. } => .Bool
+        .ListOfStrings { .. } => .ListOfStrings
+        .Int { .. } => .Int
+    }
+}
+
+/// Single row stored in the in-memory `Attributes` table.
+@derive(Eq, Show)
+pub struct AttrRow {
+    pub row_id: u64
+    pub parent: u64
+    pub name: str
+    pub value: CachedValue
+}
+
+/// Errors raised by `EvalCache` lookups.
+@derive(Eq, Show)
+pub enum EvalCacheError {
+    CachedFailure { attr_path: str }
+    NotAnAttrSet { attr_path: str }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn EvalCacheError.message(err: EvalCacheError) -> str {
+    match err {
+        .CachedFailure { attr_path } => "cached failure of attribute '${attr_path}'"
+        .NotAnAttrSet { attr_path } => "expected attribute set at '${attr_path}'"
+    }
+}
+
+/// In-memory `eval-cache-v6` database.
+pub struct AttrDb {
+    pub fingerprint: nix_util.hash.Hash
+    pub next_row_id: u64
+    pub rows: std.BTreeMap<str, AttrRow>
+    pub children_by_parent: std.BTreeMap<str, Vec<str>>
+}
+
+/// Computes the relative SQLite cache path (`"eval-cache-v6/<base16>.sqlite"`).
+pub fn cache_db_rel_path(fingerprint: nix_util.hash.Hash) -> str {
+    "${EVAL_CACHE_VERSION_DIR}/${fingerprint.to_str(.Base16, false)}.sqlite"
+}
+
+/// Creates a fresh empty `AttrDb` keyed by `fingerprint`.
+pub fn new_db(fingerprint: nix_util.hash.Hash) -> AttrDb {
+    AttrDb {
+        fingerprint: fingerprint.clone(),
+        next_row_id: 1u64,
+        rows: std.BTreeMap.new<str, AttrRow>(),
+        children_by_parent: std.BTreeMap.new<str, Vec<str>>(),
+    }
+}
+
+priv fn key_for(parent: u64, name: str) -> str {
+    "${parent}:${name}"
+}
+
+priv fn parent_key(parent: u64) -> str {
+    "${parent}"
+}
+
+priv fn track_child(mut db: AttrDb, parent: u64, name: str) {
+    let pk = parent_key(parent)
+    let list = match db.children_by_parent.get_cloned(pk) {
+        .Some(existing) => existing
+        .None => Vec.new<str>()
+    }
+    for i in 0..list.len() {
+        if list[i] == name {
+            return
+        }
+    }
+    list.push(name.clone())
+    let _ = db.children_by_parent.insert(pk, list)
+}
+
+priv fn upsert_row(mut db: AttrDb, parent: u64, name: str, value: CachedValue) -> u64 {
+    let k = key_for(parent, name)
+    let row_id = match db.rows.get_cloned(k) {
+        .Some(existing) => existing.row_id
+        .None => {
+            let assigned = db.next_row_id
+            db.next_row_id += 1u64
+            assigned
+        }
+    }
+    let _ = db.rows.insert(k, AttrRow {
+        row_id: row_id,
+        parent: parent,
+        name: name.clone(),
+        value: value.clone(),
+    })
+    track_child(mut db, parent, name)
+    row_id
+}
+
+/// Seals `(parent, name)` as `FullAttrs`, deletes stale `Missing` children,
+/// and inserts `Placeholder` rows for any unknown children
+/// (ports `AttrDb::setAttrs`).
+pub fn AttrDb.set_attrs(mut db: AttrDb, parent: u64, name: str, attrs: [str]) -> u64 {
+    let row_id = upsert_row(mut db, parent, name, .FullAttrs { names: Vec.new<str>() })
+    // Copy names and rebuild children removing stale Missing (tag 3) entries.
+    let pk = parent_key(row_id)
+    let existing_names = match db.children_by_parent.get_cloned(pk) {
+        .Some(v) => v
+        .None => Vec.new<str>()
+    }
+    let kept = Vec.new<str>()
+    for i in 0..existing_names.len() {
+        let cname = existing_names[i]
+        let ck = key_for(row_id, cname)
+        if db.rows.get_cloned(ck) is .Some(crow) {
+            if crow.value == .Missing {
+                let _ = db.rows.remove(ck)
+            } else {
+                kept.push(cname.clone())
+            }
+        }
+    }
+    let _ = db.children_by_parent.insert(pk, kept)
+
+    let sealed_names = Vec.with_capacity<str>(attrs.len())
+    for j in 0..attrs.len() {
+        let cname = attrs[j]
+        sealed_names.push(cname.clone())
+        let ck = key_for(row_id, cname)
+        if !db.rows.contains(ck) {
+            let _ = upsert_row(mut db, row_id, cname, .Placeholder)
+        }
+    }
+    let _ = upsert_row(mut db, parent, name, .FullAttrs { names: sealed_names })
+    row_id
+}
+
+/// Stores a cached string value with optional string-context entries.
+pub fn AttrDb.set_string(
+    mut db: AttrDb,
+    parent: u64,
+    name: str,
+    value: str,
+    context: [str],
+) -> u64 {
+    let ctx_vec = Vec.with_capacity<str>(context.len())
+    for i in 0..context.len() {
+        ctx_vec.push(context[i].clone())
+    }
+    upsert_row(mut db, parent, name, .Str { value: value.clone(), context: ctx_vec })
+}
+
+/// Stores a cached boolean value.
+pub fn AttrDb.set_bool(mut db: AttrDb, parent: u64, name: str, value: bool) -> u64 {
+    upsert_row(mut db, parent, name, .Bool { value: value })
+}
+
+/// Stores a cached integer value.
+pub fn AttrDb.set_int(mut db: AttrDb, parent: u64, name: str, value: i64) -> u64 {
+    upsert_row(mut db, parent, name, .Int { value: value })
+}
+
+/// Stores a cached list of strings.
+pub fn AttrDb.set_list_of_strings(mut db: AttrDb, parent: u64, name: str, items: [str]) -> u64 {
+    let out = Vec.with_capacity<str>(items.len())
+    for i in 0..items.len() {
+        out.push(items[i].clone())
+    }
+    upsert_row(mut db, parent, name, .ListOfStrings { items: out })
+}
+
+/// Marks an attribute as `Missing`.
+pub fn AttrDb.set_missing(mut db: AttrDb, parent: u64, name: str) -> u64 {
+    upsert_row(mut db, parent, name, .Missing)
+}
+
+/// Marks an attribute as `Failed`.
+pub fn AttrDb.set_failed(mut db: AttrDb, parent: u64, name: str) -> u64 {
+    upsert_row(mut db, parent, name, .Failed)
+}
+
+/// Looks up `(parent, name)` in the cache.
+pub fn AttrDb.get_attr(db: AttrDb, parent: u64, name: str) -> Option<AttrRow> {
+    db.rows.get_cloned(key_for(parent, name))
+}
+
+/// Lists all tracked child attribute names under `parent`.
+pub fn AttrDb.get_attrs(db: AttrDb, parent: u64) -> Vec<str> {
+    db.children_by_parent.get_cloned(parent_key(parent)) ?? Vec.new<str>()
+}

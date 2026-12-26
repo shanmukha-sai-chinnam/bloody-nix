@@ -1,0 +1,64 @@
+namespace nix_expr.eval_cache
+
+// Tests for `nix_expr.eval_cache`.
+
+test "eval_cache AttrType codes match upstream eval-cache-v6" {
+    assert AttrType.Placeholder.to_code() == 0u64
+    assert AttrType.FullAttrs.to_code() == 1u64
+    assert AttrType.String.to_code() == 2u64
+    assert AttrType.Missing.to_code() == 3u64
+    assert AttrType.Misc.to_code() == 4u64
+    assert AttrType.Failed.to_code() == 5u64
+    assert AttrType.Bool.to_code() == 6u64
+    assert AttrType.ListOfStrings.to_code() == 7u64
+    assert AttrType.Int.to_code() == 8u64
+
+    for code in 0u64..9u64 {
+        let .Some(t) = attr_type_from_code(code) else {
+            assert false
+            return
+        }
+        assert t.to_code() == code
+    }
+    assert attr_type_from_code(9u64).is_none()
+}
+
+test "eval_cache seals FullAttrs, preserves existing values, and purges stale Missing rows" {
+    let fp = nix_util.hash.hash_str(.SHA256, "flake-lock")
+    assert cache_db_rel_path(fp) == "eval-cache-v6/${fp.to_str(.Base16, false)}.sqlite"
+
+    let db = new_db(fp)
+    let root_id = db.set_attrs(0u64, "", ["name", "version"])
+    assert db.get_attrs(root_id) == ["name", "version"]
+
+    let _ = db.set_string(root_id, "name", "bloody-nix", ["/nix/store/000-src"])
+    let _ = db.set_int(root_id, "count", 42i64)
+    let _ = db.set_bool(root_id, "ok", true)
+    let _ = db.set_list_of_strings(root_id, "tags", ["a", "b"])
+    let _ = db.set_missing(root_id, "gone")
+    let _ = db.set_failed(root_id, "boom")
+
+    // Re-sealing preserves cached `name` and purges stale `gone` (Missing).
+    let root_id2 = db.set_attrs(0u64, "", ["name", "extra"])
+    assert root_id2 == root_id
+    assert db.get_attr(root_id, "gone").is_none()
+
+    let .Some(name_row) = db.get_attr(root_id, "name") else {
+        assert false
+        return
+    }
+    assert name_row.value == .Str { value: "bloody-nix", context: ["/nix/store/000-src"] }
+    assert name_row.value.attr_type() == .String
+
+    let .Some(extra_row) = db.get_attr(root_id, "extra") else {
+        assert false
+        return
+    }
+    assert extra_row.value == .Placeholder
+
+    let .Some(boom_row) = db.get_attr(root_id, "boom") else {
+        assert false
+        return
+    }
+    assert boom_row.value == .Failed
+}

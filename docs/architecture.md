@@ -56,6 +56,7 @@ bloody-nix/
     │   ├── package.blood
     │   ├── attr_path.blood
     │   ├── diagnose.blood
+    │   ├── eval_cache.blood
     │   ├── eval_core.blood
     │   ├── eval_error.blood
     │   ├── eval_profiler_settings.blood
