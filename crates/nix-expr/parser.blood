@@ -711,6 +711,84 @@ priv fn parse_atom(mut s: State) -> nix_expr.ast.ExprId fails { ParseError } {
     }
 }
 
+/// Dedents a Nix indented (`''...''`) string matching upstream `stripIndentation`.
+pub fn dedent_indented(s: str) -> str {
+    let bytes = std.bytes.of_str(s)
+    let bv = bytes.view_of()
+    let n = bv.len()
+    let has_nl = for k in 0..n {
+        if bv[k] == '\n' {
+            break true
+        }
+    } else {
+        false
+    }
+    if !has_nl {
+        return s.clone()
+    }
+    let start: u64 = 0u64
+    let first_eol: u64 = 0u64
+    let only_ws = true
+    while first_eol < n && bv[first_eol] != '\n' {
+        if bv[first_eol] != ' ' && bv[first_eol] != '\t' {
+            only_ws = false
+        }
+        first_eol += 1u64
+    }
+    if only_ws && first_eol < n {
+        start = first_eol + 1u64
+    }
+    let min_indent: u64 = 100000u64
+    let i = start
+    while i < n {
+        let line_ws: u64 = 0u64
+        let j = i
+        while j < n && bv[j] == ' ' {
+            line_ws += 1u64
+            j += 1u64
+        }
+        if j < n && bv[j] != '\n' {
+            if line_ws < min_indent {
+                min_indent = line_ws
+            }
+        }
+        while j < n && bv[j] != '\n' {
+            j += 1u64
+        }
+        if j < n {
+            j += 1u64
+        }
+        i = j
+    }
+    if min_indent == 100000u64 {
+        min_indent = 0u64
+    }
+    let out = std.bytes.Bytes.with_capacity(n)
+    let p_idx = start
+    while p_idx < n {
+        let eol = p_idx
+        while eol < n && bv[eol] != '\n' {
+            eol += 1u64
+        }
+        let strip = min_indent
+        let line_pos = p_idx
+        while strip > 0u64 && line_pos < eol && bv[line_pos] == ' ' {
+            strip -= 1u64
+            line_pos += 1u64
+        }
+        if eol > line_pos {
+            out.push_bytes(bv[line_pos..eol])
+        }
+        if eol < n && bv[eol] == '\n' {
+            out.push_byte('\n')
+            p_idx = eol + 1u64
+        } else {
+            p_idx = eol
+        }
+    }
+    out.into_str_lossy()
+}
+
 /// Parses a Nix expression string into a complete arena-indexed `Ast`.
 pub fn parse_str(src: str) -> nix_expr.ast.Ast fails { ParseError } {
     let tokens = nix_expr.lexer.tokenize(src) catch {

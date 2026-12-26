@@ -1,0 +1,30 @@
+namespace nix_store_os.sqlite_helpers
+
+// Shared typed cell-decoding helpers for pure-Blood `bsqlite` store modules
+// (`sqlite_store`, `nar_info_disk_cache_sqlite`, `eval_cache_sqlite`).
+
+/// Reads a required UTF-8 text column at `(row, col)`.
+pub fn cell_str(rs: bsqlite.RowSet, row: u64, col: u64) -> Option<str> {
+    match rs.cell(row, col) {
+        .Some(v) => v.as_str()
+        .None => .None
+    }
+}
+
+/// Reads an optional UTF-8 text column at `(row, col)`.
+pub fn cell_opt_str(rs: bsqlite.RowSet, row: u64, col: u64) -> Option<str> {
+    cell_str(rs, row, col)
+}
+
+/// Reads a required 64-bit integer column at `(row, col)`.
+pub fn cell_i64(rs: bsqlite.RowSet, row: u64, col: u64) -> Option<i64> {
+    match rs.cell(row, col) {
+        .Some(v) => v.as_i64()
+        .None => .None
+    }
+}
+
+/// Reads an optional 64-bit integer column at `(row, col)`.
+pub fn cell_opt_i64(rs: bsqlite.RowSet, row: u64, col: u64) -> Option<i64> {
+    cell_i64(rs, row, col)
+}

@@ -1,0 +1,26 @@
+namespace nix_store_os.sqlite_helpers
+
+// Dedicated tests for `nix_store_os.sqlite_helpers`.
+
+priv fn verify_cells(db_path: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(db_path)?
+    defer db.close()
+    let _ = db.exec("create table t (s text, n integer, u text); insert into t values ('hi', 42, null);")?
+    let rs = db.query("select s, n, u from t;")?
+    assert cell_str(rs, 0u64, 0u64) == .Some("hi")
+    assert cell_i64(rs, 0u64, 1u64) == .Some(42i64)
+    assert cell_opt_str(rs, 0u64, 2u64).is_none()
+    assert cell_opt_i64(rs, 0u64, 2u64).is_none()
+    assert cell_str(rs, 0u64, 1u64).is_none()
+    assert cell_i64(rs, 0u64, 0u64).is_none()
+    assert cell_str(rs, 9u64, 0u64).is_none()
+}
+
+test "sqlite_helpers safely decode present, null, mismatched, and OOB cells" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bnix-sqlhelp-")?
+        defer tmp.close_quiet()
+        let p = tmp.join("t.sqlite")?
+        verify_cells(p)?
+    }
+}

@@ -73,37 +73,19 @@ pub fn DiskCacheDb.init_schema(mut d: DiskCacheDb) needs { std.sys.Fs } fails { 
 }
 
 priv fn cell_str(rs: bsqlite.RowSet, row: u64, col: u64, col_name: str) -> str fails { DiskCacheDbError } {
-    let .Some(v) = rs.cell(row, col) else {
-        fail .CorruptColumn { col: col_name.clone() }
-    }
-    match v.as_str() {
-        .Some(t) => t.clone()
-        .None => { fail .CorruptColumn { col: col_name.clone() } }
-    }
+    nix_store_os.sqlite_helpers.cell_str(rs, row, col) ?? fail .CorruptColumn { col: col_name.clone() }
 }
 
 priv fn cell_opt_str(rs: bsqlite.RowSet, row: u64, col: u64) -> Option<str> {
-    match rs.cell(row, col) {
-        .Some(v) => v.as_str()
-        .None => .None
-    }
+    nix_store_os.sqlite_helpers.cell_opt_str(rs, row, col)
 }
 
 priv fn cell_i64(rs: bsqlite.RowSet, row: u64, col: u64, col_name: str) -> i64 fails { DiskCacheDbError } {
-    let .Some(v) = rs.cell(row, col) else {
-        fail .CorruptColumn { col: col_name.clone() }
-    }
-    match v.as_i64() {
-        .Some(n) => n
-        .None => { fail .CorruptColumn { col: col_name.clone() } }
-    }
+    nix_store_os.sqlite_helpers.cell_i64(rs, row, col) ?? fail .CorruptColumn { col: col_name.clone() }
 }
 
 priv fn cell_opt_i64(rs: bsqlite.RowSet, row: u64, col: u64) -> Option<i64> {
-    match rs.cell(row, col) {
-        .Some(v) => v.as_i64()
-        .None => .None
-    }
+    nix_store_os.sqlite_helpers.cell_opt_i64(rs, row, col)
 }
 
 /// Inserts or refreshes a `BinaryCaches` row and returns its stable integer `id`.

@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`3`) · `nix_store` (`44`) · `nix_store_os` (`7`) · `nix_expr` (`23`) · `bloody-nix-eval` | 157 modules (376 / 376 tests) |
+| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`3`) · `nix_store` (`44`) · `nix_store_os` (`8`) · `nix_expr` (`23`) · `bloody-nix-eval` | 158 modules (378 / 378 tests) |
 | Phase A | Store engine, daemon RPC, SQLite DB & GC (`nix_store`, `nix_util_os`, `nix_store_os`) | Next |
 | Phase B | Full lazy evaluator (`${...}`, closures, thunks, contexts, `builtins.*`, `--file`) | Planned |
 | Phase C | Sandboxed Linux builder (`crates/nix-builder`, namespaces, FODs, build logs) | Planned |
@@ -226,9 +226,10 @@ Remaining in 6.2 (deferred POSIX/`nix-util-os`):
 | `parser/` *(single-pass AST)* | `crates/nix-expr/parser.blood` | — | `parser_tests.blood` (precedence, lambdas, `let`/`rec`/`inherit`/`with`, `${...}`, exact `line:col` spans) |
 | `eval.cc` *(lazy thunk VM)* | `crates/nix-expr/thunk_eval.blood` | — | `thunk_eval_tests.blood` (lazy attrs/lists/let, mutual recursion, blackhole `InfiniteRecursion`, memoization, real lazy `tryEval`) |
 
-### 6.6 — `libcmd` / `nix` CLI *(started)*
-- `bloody-nix-hash` (`file`, `path`, `convert`; `376 KB`, zero C FFI)
-- `bloody-nix-eval` (`--expr`, `--json`, `--version`; `273 KB`, zero C FFI, verified vs `nix eval`)
+### 6.6 — `libcmd` / `nix` CLI *(3 CLIs live)*
+- `bloody-nix-hash` (`file`, `path`, `convert`; zero C FFI, `13/13` vs `nix 2.35.6`)
+- `bloody-nix-eval` (`--expr`, `--file`, `--json`, `--version`; zero C FFI, lazy `thunk_eval` VM, `76` builtins, verified vs `nix eval` & `250/250` diff fuzz)
+- `bloody-nix-store` (`ping`, `is-valid`, `path-info [--json]`, `query-valid-paths [--substitute]`, `nar-hash [--type]`; live `nix-daemon` RPC v1.38 verified vs `nix 2.35.6`)
 
 ---
 

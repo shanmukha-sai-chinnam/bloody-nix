@@ -10,14 +10,14 @@ Reference specification of the Nix expression language implemented in [`crates/n
 - **Identifiers & Keywords:** `[A-Za-z_][A-Za-z0-9_'-]*`; keywords `if`, `then`, `else`, `assert`, `with`, `let`, `in`, `rec`, `inherit`, `or`.
 - **Numbers:** Signed `i64` integers (`IntOverflow` on overflow) and floats (`[0-9]+\.[0-9]+`, `[eE][+-]?[0-9]+`).
 - **Strings:**
-  - Double-quoted `"..."` with `\n`, `\r`, `\t`, `\\`, `\"`, `\${` escapes and brace-/quote-aware `${expr}` interpolation.
-  - Indented `''...''` with `''$`, `'''`, `''\n`, `''\r`, `''\t`, `${expr}` interpolation, and `nix 2.35.6`-compatible leading-whitespace dedent.
+  - Double-quoted `"..."` with `\n`, `\r`, `\t`, `\\`, `\"`, `\${` escapes and brace-/quote-aware `${expr}` interpolation (parsed once into `ast.StringPart` nodes from raw source slices).
+  - Indented `''...''` with `''$`, `'''`, `''\n`, `''\r`, `''\t`, `${expr}` interpolation, and `nix 2.35.6`-compatible leading-whitespace dedent (`parser.dedent_indented`).
 - **Paths & Search Paths:** `./foo`, `../foo`, `/abs/path` (`TokenKind.PathLit`) and `<nixpkgs>` (`TokenKind.SPath`).
 - **Operators & Punctuation:** `==`, `!=`, `<=`, `>=`, `&&`, `||`, `->`, `//`, `++`, `...`, `${`, `(`, `)`, `[`, `]`, `{`, `}`, `:`, `;`, `=`, `.`, `,`, `@`, `!`, `?`, `+`, `-`, `*`, `/`, `<`, `>`.
 
-## 2. Grammar & Precedence (`crates/nix-expr/eval_core.blood`)
+## 2. Grammar & Precedence (`crates/nix-expr/parser.blood`, `ast.blood`)
 
-Listed from lowest to highest precedence (matching `parser.y`):
+Single-pass recursive-descent parser producing an arena-indexed `Ast` (`ExprId = u32`) with exact source spans on every node (lowest to highest precedence, matching `parser.y`):
 
 | Level | Form | Associativity | Status |
 |---|---|---|---|
@@ -31,7 +31,7 @@ Listed from lowest to highest precedence (matching `parser.y`):
 | 8 | `a // b` | right | Supported |
 | 9 | `!a` | prefix | Supported |
 | 10 | `a ++ b` | right | Supported |
-| 11 | `a + b`, `a - b` | left | Supported (checked `i64` + string concat) |
+| 11 | `a + b`, `a - b` | left | Supported (checked `i64` + string concat w/ context merge) |
 | 12 | `a * b`, `a / b` | left | Supported (checked `i64`) |
 | 13 | `-a` | prefix | Supported |
 | 14 | `s ? a.b` | left | Supported |
@@ -39,14 +39,22 @@ Listed from lowest to highest precedence (matching `parser.y`):
 | 16 | `s.a.${expr}.b`, `s.a or default` | left | Supported |
 | 17 | Literals, paths, identifiers, `(e)`, `[ e... ]`, `{ inherit ...; k = v; }`, `rec { ... }` | atom | Supported |
 
-## 3. Values, Builtins & Serialization
+## 3. Runtime, Values & Builtins (`thunk_eval.blood`, `string_context.blood`)
 
-- **Values (`value.blood`):** `Null`, `Bool`, `Int` (`i64`), `Float`, `Str`, `Path`, `List`, `Attrs`, `Lambda`, `PrimOp`.
+- **Evaluation (`thunk_eval.blood`):** Memoized `ThunkId` heap (`Unevaluated -> BlackHole -> Evaluated`), `InfiniteRecursion` blackhole detection, shared `EnvId` parent-chain arena, multi-file `asts`/`ast_dirs` (`ast_id` carried on thunks/closures), real lazy `builtins.tryEval` (propagates `abort`). (`eval_core.blood` remains as a strict reference oracle.)
+- **String contexts (`string_context.blood`):** `Opaque` (`<path>`), `DrvDeep` (`=<drvPath>`), and `Built` (`!<out>!<drvPath>`) propagated through `+`, `${...}`, `toString`, `concatStringsSep`, `replaceStrings`, `baseNameOf`, `dirOf`, `toFile`, `derivation`, and `derivationStrict`.
 - **Serialization:** canonical `nix eval` printing (`value.blood`, escapes `${` as `\${`), JSON (`json_value.blood`), and XML (`value_to_xml.blood`, verified byte-for-byte vs `builtins.toXML`).
-- **Builtins (`44` curried primops + global aliases):** `typeOf`, `isNull`/`isBool`/`isInt`/`isFloat`/`isString`/`isPath`/`isList`/`isAttrs`/`isFunction`, `length`, `head`, `tail`, `elem`, `elemAt`, `concatLists`, `concatMap`, `genList`, `foldl'`, `map`, `filter`, `all`, `any`, `concatStringsSep`, `substring`, `baseNameOf`, `dirOf`, `removeAttrs`, `attrNames`, `hasAttr`, `getAttr`, `listToAttrs`, `toJSON`, `fromJSON`, `toXML`, `toString`, `stringLength`, `compareVersions`, `parseDrvName`, `hashString`, `toFile`, `derivation`, `throw`, `abort`.
+- **Builtins (`76` total + global aliases):**
+  - Types & predicates: `typeOf`, `isNull`, `isBool`, `isInt`, `isFloat`, `isString`, `isPath`, `isList`, `isAttrs`, `isFunction`, `functionArgs`.
+  - Arithmetic & bitwise: `add`, `sub`, `mul`, `div`, `lessThan`, `bitAnd`, `bitOr`, `bitXor`.
+  - Lists & attrsets: `length`, `head`, `tail`, `elem`, `elemAt`, `concatLists`, `concatMap`, `genList`, `foldl'`, `map`, `filter`, `all`, `any`, `sort`, `partition`, `groupBy`, `attrNames`, `attrValues`, `hasAttr`, `getAttr`, `listToAttrs`, `removeAttrs`, `intersectAttrs`, `catAttrs`, `mapAttrs`, `zipAttrsWith`.
+  - Strings, paths & contexts: `toString`, `stringLength`, `substring`, `concatStringsSep`, `replaceStrings`, `baseNameOf`, `dirOf`, `compareVersions`, `parseDrvName`, `splitVersion`, `hashString`, `placeholder`, `hasContext`, `unsafeDiscardStringContext`, `storeDir`.
+  - Serialization, evaluation & derivations: `toJSON`, `fromJSON`, `toXML`, `toFile`, `derivation` (multi-output + transitive `inputMaskDerivation` + `__structuredAttrs`), `derivationStrict`, `seq`, `deepSeq`, `tryEval`, `addErrorContext`, `throw`, `abort`.
+  - Filesystem (enabled via `eval_str_lazy_fs` / `eval_file_lazy`, disabled in pure `eval_str_lazy`): `import` (incl. `default.nix` + caching), `readFile`, `pathExists`, `readDir`.
 - **`lib/*.nix`:** `lib/trivial.nix`, `lib/lists.nix`, and `lib/attrsets.nix` all evaluate natively via `bloody-nix-eval --file`.
 
 ## 4. Remaining / Deferred
 
-- Phase B.4: lazy thunks, memoization, shared environment arena / GC (avoids cloning `captured_env` across closures), and string contexts.
-- `import`, `builtins.toFile`, full `libexpr/primops.cc` (`5,412` lines) tail, and URI literals.
+- Byte-oriented Nix strings (arbitrary non-NUL bytes) and full IEEE 754 float arithmetic/formatting parity.
+- `upstream/nix/tests/functional/lang/` compatibility matrix and full `libexpr/primops.cc` (`5,412` lines) tail.
+- URI literals and search-path `<nixpkgs>` lookup resolution against `NIX_PATH`.

@@ -50,7 +50,8 @@ Derive([outputs],[inputDrvs],[inputSrcs],"platform","builder",[args],[env])
 - `outputs`, `inputDrvs`, `inputSrcs`, and `env` keys must be strictly sorted.
 - String escapes allow `\n`, `\r`, `\t`, `\\`, `\"`; invalid escapes fail with `DerivationError.Format`.
 - Trailing bytes after the closing `)` are rejected.
-- Derivation store path hashes the masked ATerm (`sha256` compressed to 20 bytes in Nix32).
+- Derivation store path hashes the input-masked ATerm (`sha256` compressed to 20 bytes in Nix32); `Derivation.unparse_masked` substitutes transitive `input_drvs` with their input-masked SHA-256 digests (`inputMaskDerivation`).
+- Supports multi-output `outputs = [ "out" "dev" ]`, `builtins.derivationStrict`, and `__structuredAttrs = true` (`__json` env serialization).
 - **Example verified vs `nix 2.35.6`:** [`tests/store/bloody-test.drv`](../tests/store/bloody-test.drv) → `/nix/store/4cc4b40kmlcb550hrw60ccwsq1n6fmgy-bloody-test.drv`.
 
 ## 6. `.narinfo` & Ed25519 Signatures (`crates/nix-store/nar_info.blood`, `path_info.blood`)

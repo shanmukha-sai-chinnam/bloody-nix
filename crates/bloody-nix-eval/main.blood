@@ -1,6 +1,6 @@
 namespace bloody_nix_eval
 
-// Zero-FFI `nix eval` CLI built on `nix_expr.eval_core` and `nix_expr.json_value`.
+// Zero-FFI `nix eval` CLI built on `nix_expr.thunk_eval` and `nix_expr.json_value`.
 // Usage:
 //   bloody-nix-eval --expr '<nix-expr>'
 //   bloody-nix-eval --file <path>

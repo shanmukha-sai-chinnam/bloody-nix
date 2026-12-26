@@ -132,3 +132,70 @@ test "property: arithmetic identities and canonical value formatting" {
         assert nix_expr.json_value.to_json_str(lhs) == nix_expr.json_value.to_json_str(rhs)
     }
 }
+
+test "fuzz: thunk_eval never panics on random grammar fragments and catches deep nesting" {
+    provide { std.sys.SystemFs } {
+        let state: u64 = 0xa0761d6478bd642fu64
+        let evaluated_ok: u64 = 0u64
+        for _ in 0..300u64 {
+            let pieces = (next_u64(mut state) % 20u64) + 1u64
+            let src = build_fuzz_expr(mut state, pieces)
+            let ok = try {
+                let v = nix_expr.thunk_eval.eval_str_lazy(src)?
+                let printed = v.print()
+                let json = nix_expr.json_value.to_json_str(v)
+                evaluated_ok += 1u64
+                !printed.is_empty() && !json.is_empty()
+            } catch {
+                nix_expr.thunk_eval.LazyEvalError.Parse { .. } => true
+                nix_expr.thunk_eval.LazyEvalError.InfiniteRecursion { .. } => true
+                nix_expr.thunk_eval.LazyEvalError.TypeError { .. } => true
+                nix_expr.thunk_eval.LazyEvalError.UndefinedVar { .. } => true
+                nix_expr.thunk_eval.LazyEvalError.AttrMissing { .. } => true
+                nix_expr.thunk_eval.LazyEvalError.AssertionFailed { .. } => true
+                nix_expr.thunk_eval.LazyEvalError.IntOverflow { .. } => true
+                nix_expr.thunk_eval.LazyEvalError.DivisionByZero { .. } => true
+                nix_expr.thunk_eval.LazyEvalError.Thrown { .. } => true
+                nix_expr.thunk_eval.LazyEvalError.Aborted { .. } => true
+                nix_expr.thunk_eval.LazyEvalError.MissingArg { .. } => true
+                nix_expr.thunk_eval.LazyEvalError.UnexpectedArg { .. } => true
+                nix_expr.thunk_eval.LazyEvalError.IndexOutOfBounds { .. } => true
+                nix_expr.thunk_eval.LazyEvalError.EmptyList => true
+                nix_expr.thunk_eval.LazyEvalError.DepthExceeded => true
+            }
+            assert ok
+        }
+        assert evaluated_ok > 0u64
+
+        // Deep nesting check on single-pass AST parser.
+        let open = std.bytes.Bytes.with_capacity(200u64)
+        let close = std.bytes.Bytes.with_capacity(200u64)
+        for _ in 0..160u64 {
+            open.push_byte('(')
+            close.push_byte(')')
+        }
+        let deep = "${open.into_str_lossy()}1${close.into_str_lossy()}"
+        let hit_depth = try {
+            let _ = nix_expr.thunk_eval.eval_str_lazy(deep)?
+            false
+        } catch {
+            nix_expr.thunk_eval.LazyEvalError.Parse { err: nix_expr.parser.ParseError.DepthExceeded { .. } } => true
+            nix_expr.thunk_eval.LazyEvalError.Parse { .. } => false
+            nix_expr.thunk_eval.LazyEvalError.InfiniteRecursion { .. } => false
+            nix_expr.thunk_eval.LazyEvalError.TypeError { .. } => false
+            nix_expr.thunk_eval.LazyEvalError.UndefinedVar { .. } => false
+            nix_expr.thunk_eval.LazyEvalError.AttrMissing { .. } => false
+            nix_expr.thunk_eval.LazyEvalError.AssertionFailed { .. } => false
+            nix_expr.thunk_eval.LazyEvalError.IntOverflow { .. } => false
+            nix_expr.thunk_eval.LazyEvalError.DivisionByZero { .. } => false
+            nix_expr.thunk_eval.LazyEvalError.Thrown { .. } => false
+            nix_expr.thunk_eval.LazyEvalError.Aborted { .. } => false
+            nix_expr.thunk_eval.LazyEvalError.MissingArg { .. } => false
+            nix_expr.thunk_eval.LazyEvalError.UnexpectedArg { .. } => false
+            nix_expr.thunk_eval.LazyEvalError.IndexOutOfBounds { .. } => false
+            nix_expr.thunk_eval.LazyEvalError.EmptyList => false
+            nix_expr.thunk_eval.LazyEvalError.DepthExceeded => true
+        }
+        assert hit_depth
+    }
+}

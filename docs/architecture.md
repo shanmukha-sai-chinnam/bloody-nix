@@ -134,6 +134,7 @@ bloody-nix/
     │   ├── optimise_store.blood
     │   ├── path_locks.blood
     │   ├── posix_fs_canonicalise.blood
+    │   ├── sqlite_helpers.blood
     │   ├── sqlite_store.blood
     │   ├── uds_remote_store.blood
     │   └── *_tests.blood
@@ -322,6 +323,7 @@ bloody-nix/
 | `nix_util_os.stream_descriptor` | Boost.Asio `awaitable<void>` / cancellation | Isolated in `nix_util_os` using linear `AutoCloseStreamFd` wrapping `std.os.Fd`; synchronous `4096`-byte `drain_fd`, `read_exact_fd`, `write_all_fd`, `EINTR` retry, `max_bytes` guard |
 | `nix_util_os.linux_namespaces` | `unshare(CLONE_NEWNS)`, `mount(2)`, `setns(2)`, live `CLONE_NEWUSER` fork probe | Linux namespace/mount constants (verified vs glibc), `statvfs -> mount(2)` flag translation, private-mount-ns remount guard, live `/proc` namespace probe (syscalls deferred to Phase C `nix_builder`) |
 | `nix_store_os.uds_remote_store` | `STDERR_READ` / `STDERR_WRITE` build-hook callbacks, `AddIndirectRoot` | Isolated in `nix_store_os` using `std.sys.Unix.connect` + linear `DaemonConn`; live `worker_protocol` v1.38 handshake, `STDERR_*` loop, `IsValidPath`, `QueryPathInfo`, `QueryValidPaths`, `AddTempRoot`, streaming `NarFromPath` verified vs `nix-daemon 2.35.6` |
+| `nix_store_os.sqlite_helpers` | Repeated `sqlite3_column_*` calls | Shared typed `bsqlite.RowSet` cell decoders (`cell_str`, `cell_opt_str`, `cell_i64`, `cell_opt_i64`) reused by all 3 SQLite store modules |
 | `nix_store_os.nar_info_disk_cache_sqlite` | `sqlite3` C FFI + `Sync<State>` | On-disk `binary-cache-v8.sqlite` (`BinaryCaches`, `NARs`, `BuildTrace`, `LastPurge`) powered by pure-Blood `bsqlite` (zero C FFI); reuses `nix_store.nar_info_disk_cache` TTLs and purge floors |
 | `nix_store_os.eval_cache_sqlite` | `sqlite3` C FFI + `Sync<State>` | On-disk `eval-cache-v6` `Attributes` table powered by pure-Blood `bsqlite` (zero C FFI); exact `context` (`' '`) & `ListOfStrings` (`'\t'`) encodings, reuses `nix_expr.eval_cache` `AttrType`/`CachedValue` |
 | `nix_store.store_path` | `StorePath::random` | Zero-FFI `nix_store` crate; exact `check_name`/`parse`/`from_hash`/`is_derivation` rules |
@@ -343,10 +345,10 @@ bloody-nix/
 | `nix_expr.attr_path` | `findAlongAttrPath` (needs `EvalState`) | `parse` (dotted + double-quoted segments, unclosed quote error) + `format` reusing `print_identifier` |
 | `nix_expr.lexer` | `${...}` antiquotation, URI/path literals | Zero-FFI tokenizer with 1-based `(line, col)` spans, comments, keywords, ints/floats, strings, indented `''...''`, `<spath>`, ops |
 | `nix_expr.value` | Thunks, closures, GC | Strict `Value` enum (`Null`/`Bool`/`Int`/`Float`/`Str`/`Path`/`List`/`Attrs`), `type_name`, `attr_get`, canonical `print` |
-| `nix_expr.eval_core` | Lazy thunks, lambdas, `with`, `inherit`, primops | Recursive-descent parser + strict evaluator (short-circuit `if`/`&&`/`||`/`->`, `let`/`rec`, checked i64 arithmetic, verified vs `nix eval`) |
+| `nix_expr.eval_core` | Lazy thunks, lambdas, `with`, `inherit`, primops | Strict reference oracle kept for dual-engine differential checks (`bloody-nix-eval` now runs on `nix_expr.thunk_eval`) |
 | `nix_expr.string_context` | `NixStringContextElem` raw variant + `xpSettings` global | Zero-FFI `Opaque`/`DrvDeep`/`Built` reusing `nix_store.derived_path.SingleDerivedPath` + sorted deduplicated `StringContext` |
-| `nix_expr.ast` + `nix_expr.parser` | Bison `parser.y` + heap `Expr*` tree | Flat arena-indexed `Ast` (`ExprId = u32`) with exact `Span` per node; single-pass parse of `${...}` string interpolations & lambda bodies |
-| `nix_expr.thunk_eval` | Boehm-GC `Value` thunks & `Env*` linked list | Memoized `ThunkId` heap (`Unevaluated -> BlackHole -> Evaluated`), shared `EnvId` parent chain, blackhole `InfiniteRecursion`, `StringContext` propagation, real lazy `builtins.tryEval` |
+| `nix_expr.ast` + `nix_expr.parser` | Bison `parser.y` + heap `Expr*` tree | Flat arena-indexed `Ast` (`ExprId = u32`) with exact `Span` per node; single-pass parse of `${...}` string interpolations & lambda bodies; shared `dedent_indented` |
+| `nix_expr.thunk_eval` | Boehm-GC `Value` thunks & `Env*` linked list | Live evaluator for `bloody-nix-eval`: multi-file `asts` + `import`/`readFile`/`pathExists`/`readDir`, memoized `ThunkId` heap (`Unevaluated -> BlackHole -> Evaluated`), shared `EnvId` chain, `StringContext` propagation, multi-output `derivation` + `derivationStrict` + `__structuredAttrs`, exact `inputMaskDerivation`, real lazy `builtins.tryEval`, **76 builtins** |
 | `nix_expr.json_value` | Store path copying context | `from_json`/`to_json` matching Nix `i64` range, NUL-byte rejection, and sorted keys |
 
 ## Toolchain Notes
