@@ -39,7 +39,8 @@ test "hermetic multi-step derivation (d1 -> d2) builds reproducibly with referen
             input_srcs: [],
             platform: "x86_64-linux",
             builder: "/bin/sh",
-            args: ["-c", "mkdir \"$$out\"; cat \"$$NIX_INPUT_0\" > \"$$out/msg\"; echo \"$$DEP\" > \"$$out/ref\""],
+            // Pure POSIX shell builtins (works hermetically under PATH=/path-not-set on NixOS bash and Ubuntu dash).
+            args: ["-c", "IFS= read -r msg < \"$$NIX_INPUT_0\" && printf '%s\\n%s\\n' \"$$msg\" \"$$DEP\" > \"$$out\""],
             env: [
                 ("name", "step2"),
                 ("DEP", store.print_store_path(d1_sp)),
