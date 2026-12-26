@@ -8,6 +8,7 @@ Usage:
 import argparse
 import glob
 import os
+import pathlib
 import re
 import sys
 
@@ -133,6 +134,37 @@ def replace_exact(path, replacements, write):
     if write and text != orig:
         with open(path, "w", encoding="utf-8") as f:
             f.write(text)
+    return errors
+
+
+def check_markdown_links(root) -> list[str]:
+    base = pathlib.Path(root)
+    docs = [
+        base / "README.md",
+        base / "AGENTS.md",
+        base / "SECURITY.md",
+        base / "tests" / "README.md",
+        *sorted((base / "docs").glob("*.md")),
+        *sorted((base / "spec").glob("*.md")),
+    ]
+    errors: list[str] = []
+    link_re = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
+    for doc in docs:
+        if not doc.exists():
+            continue
+        in_fence = False
+        for lineno, line in enumerate(doc.read_text(encoding="utf-8").splitlines(), 1):
+            if line.strip().startswith("```"):
+                in_fence = not in_fence
+                continue
+            if in_fence:
+                continue
+            for m in link_re.finditer(line):
+                target = m.group(1).strip().split("#", 1)[0]
+                if not target or "://" in target or target.startswith(("mailto:", "/")):
+                    continue
+                if not (doc.parent / target).exists():
+                    errors.append(f"{doc.relative_to(base)}:{lineno}: broken link '{target}'")
     return errors
 
 
@@ -307,6 +339,7 @@ def main():
     errors += check_workspace_in_agents(root)
     errors += check_architecture_tree(root)
     errors += check_cli_subcommands(root)
+    errors += check_markdown_links(root)
 
     if errors:
         for e in errors:

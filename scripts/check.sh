@@ -126,6 +126,7 @@ check_scripts_and_docs() {
       python3 -B -c "import py_compile, sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)" "$p" "$TMP_CLI/syntax.pyc"
     done
     python3 ./scripts/sync_stats.py --check
+    python3 -B ./scripts/test_hooks.py
     python3 - <<'PY'
 import re, xml.etree.ElementTree as ET
 ET.parse("docs/assets/bloody-nix-logo.svg")

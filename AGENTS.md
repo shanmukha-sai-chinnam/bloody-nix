@@ -76,3 +76,6 @@ Keep doc counts synced automatically with `python3 ./scripts/sync_stats.py --wri
 - Top-level constants use `pub const`, not `pub let`.
 - `std.bytes.Bytes.view_of()` replaces `.as_slice()`; `std.text.from_utf8_slice` reads `[u8]`.
 - `blood build` excludes `*_spec.blood` / `*_test.blood` (only `blood check`/`test` load them); never name library modules `*_spec.blood`.
+- `std.sig` quick-ref: `std.bytes.of_str(s)` returns `Vec<u8>`; `std.sys.Fs.read(p)` returns `Vec<u8>`; `std.time.Duration { ns: ms * 1_000_000i64 }`; temp dirs use `std.r#test.TempDir.with_prefix("pfx-")` (needs `SystemFs` + `SystemEnv`); pure VM fuzz/no-FS tests use `layer std.sys.Fs.Empty`; `std.sys.Stat` lacks `.uid` (use `std.sys.FsSys.lstat` + `std.sys.stat_uid(st)`); `std.os.current_euid()` needs no effect; literal `$` in strings is `$$`.
+- Note: `blood test --engine vm -k "fuzz:"` refuses any test that provides `std.sys.SystemFs` — use `std.sys.Fs.Empty` for pure VM fuzz tests.
+- Reusable helpers: `nix_util.file_system.dir_of`, `nix_util.strings.contains_byte`, `nix_util.hash.{hash_bytes, parse_hash_algo}`, `nix_util.util.{string_to_i64, string_to_u64}`, `nix_expr.parser.{dedent_indented, dedent_indented_bytes}`, `nix_store_os.sqlite_helpers`.
