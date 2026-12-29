@@ -1,0 +1,32 @@
+namespace bloodyos.targets.wsl_x86_64
+
+// Declarative Blood reference configuration for BloodyOS on WSL2 (`wsl-x86_64`).
+// Mirrors `os/targets/wsl-x86_64/config.nix` and `crates/bloody-switch/native_config.blood`.
+//
+// Zero-Nix usage:
+//   bloody-switch rebuild --native wsl-x86_64
+//   bloody-switch init-config wsl-x86_64 ./my-os
+//   bloody-switch rebuild --json ./my-os/config.json
+
+pub const TARGET: str = "wsl-x86_64"
+pub const FORMAT: str = "tar.gz"
+pub const WSL_CONF: str = "/etc/wsl.conf"
+pub const INIT_BIN: str = "/sbin/bloody-init"
+pub const STATE_VERSION: str = "0.1"
+pub const PACKAGE_COUNT: u64 = 19u64
+
+pub const HOSTNAME: str = "bloodyos"
+pub const TIMEZONE: str = "UTC"
+pub const WSL_INTEROP: bool = true
+pub const WSL_DEFAULT_USER: str = "bloody"
+pub const WSL_APPEND_WINDOWS_PATH: bool = true
+pub const SSH_ENABLED: bool = true
+pub const SSH_PERMIT_ROOT_LOGIN: bool = false
+pub const USE_DHCP: bool = true
+pub const FIREWALL_ENABLED: bool = true
+pub const FIREWALL_ALLOWED_TCP_PORTS: [u16; 1] = [22u16]
+
+// Package list source of truth: `crates/bloody-switch/pkg_manifest.blood`
+// (`bloody_switch.pkg_manifest.default_os_packages()`, 19 minimal packages).
+// Users: `bloody` (uid=1000, gid=100, /home/bloody, /bin/sh),
+//        `root`   (uid=0,    gid=0,   /root,        /bin/sh).

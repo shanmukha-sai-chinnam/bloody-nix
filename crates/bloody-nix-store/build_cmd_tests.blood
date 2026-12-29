@@ -170,3 +170,315 @@ test "run_build end-to-end eval -> .drv -> local build -> sqlite register" {
         quiet_remove_tree(store_dir)
     }
 }
+
+priv fn make_ia_drv(
+    store_cfg: nix_store.store_dir_config.StoreDirConfig,
+    drv_name: str,
+    input_drvs: Vec<nix_store.derivations.InputDrv>,
+    input_srcs: Vec<nix_store.store_path.StorePath>,
+    args: Vec<str>,
+    extra_env: Vec<(str, str)>,
+) -> (nix_store.store_path.StorePath, nix_store.store_path.StorePath, str) fails { BuildCmdError } {
+    let env_map = std.BTreeMap.new<str, str>()
+    for i in 0..extra_env.len() {
+        let _ = env_map.insert(extra_env[i].0.clone(), extra_env[i].1.clone())
+    }
+    let _ = env_map.insert("builder", "/bin/sh")
+    let _ = env_map.insert("name", drv_name.clone())
+    let _ = env_map.insert("out", "")
+    let _ = env_map.insert("system", "x86_64-linux")
+
+    let pre = nix_store.derivations.Derivation {
+        name: drv_name.clone(),
+        outputs: [nix_store.derivations.NamedOutput { name: "out", output: .Deferred }],
+        input_drvs: input_drvs.clone(),
+        input_srcs: input_srcs.clone(),
+        platform: "x86_64-linux",
+        builder: "/bin/sh",
+        args: args.clone(),
+        env: env_map.entries_cloned(),
+    }
+    let pre_aterm = pre.unparse(store_cfg) catch {
+        err => { fail .InvalidDerivation { message: err.message() } }
+    }
+    let out_sp = store_cfg.make_output_path("out", nix_util.hash.hash_str(.SHA256, pre_aterm), drv_name) catch {
+        err => { fail .InvalidDerivation { message: err.message() } }
+    }
+    let _ = env_map.insert("out", store_cfg.print_store_path(out_sp))
+    let final_drv = nix_store.derivations.Derivation {
+        name: drv_name.clone(),
+        outputs: [nix_store.derivations.NamedOutput { name: "out", output: .InputAddressed { path: out_sp.clone() } }],
+        input_drvs: input_drvs.clone(),
+        input_srcs: input_srcs.clone(),
+        platform: "x86_64-linux",
+        builder: "/bin/sh",
+        args: args.clone(),
+        env: env_map.entries_cloned(),
+    }
+    let aterm = final_drv.unparse(store_cfg) catch {
+        err => { fail .InvalidDerivation { message: err.message() } }
+    }
+    let drv_sp = nix_store.derivations.compute_store_path(store_cfg, final_drv) catch {
+        err => { fail .InvalidDerivation { message: err.message() } }
+    }
+    (drv_sp, out_sp, aterm)
+}
+
+test "run_build_report builds 2-step .drv DAG, tracks references, and skips rebuilt dep" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.with_prefix("bnix-m23-dag-")?
+        defer tmp.close_quiet()
+
+        let store_dir = tmp.join("store")?
+        let db_path = tmp.join("var/db.sqlite")?
+        let marker = tmp.join("dep-built.marker")?
+        let ext_dir = tmp.join("external")?
+        std.sys.Fs.make_dir_all(store_dir)?
+        std.sys.Fs.make_dir_all(ext_dir)?
+
+        let cfg = nix_store.store_dir_config.with_store_dir(store_dir)
+
+        // Step 1: dep.drv fails if executed more than once (marker guard).
+        let (dep_drv_sp, dep_out_sp, dep_aterm) = make_ia_drv(
+            cfg,
+            "dep",
+            [],
+            [],
+            ["-c", "if [ -e \"${marker}\" ]; then exit 99; fi; : > \"${marker}\"; printf dep-payload > \"$$out\""],
+            [],
+        )?
+        let _ = write_drv_file(store_dir, dep_drv_sp, dep_aterm)?
+        let dep_out_path = cfg.print_store_path(dep_out_sp)
+
+        // Step 2: app.drv reads $$dep and embeds both path and payload into $$out.
+        let (app_drv_sp, app_out_sp, app_aterm) = make_ia_drv(
+            cfg,
+            "app",
+            [nix_store.derivations.InputDrv { path: dep_drv_sp.clone(), outputs: ["out"] }],
+            [],
+            ["-c", "IFS= read -r v < \"$$dep\" || true; printf '%s:%s' \"$$dep\" \"$$v\" > \"$$out\""],
+            [("dep", dep_out_path.clone())],
+        )?
+        let app_ext_path = nix_util.fs_nar.join_path(ext_dir, app_drv_sp.base_name)
+        std.sys.Fs.write(app_ext_path, std.bytes.of_str(app_aterm))?
+
+        let parsed = BuildArgs {
+            store_dir: store_dir.clone(),
+            db_path: .Some(db_path.clone()),
+            no_sandbox: true,
+            file_path: app_ext_path,
+        }
+        let report_1 = run_build_report(parsed)?
+        let app_out_path = cfg.print_store_path(app_out_sp)
+        assert report_1.out_path == app_out_path
+        assert report_1.built_count == 2u64
+        assert report_1.skipped_count == 0u64
+        assert std.sys.Fs.read_text(app_out_path)? == "${dep_out_path}:dep-payload"
+        assert std.sys.Fs.exists(nix_util.fs_nar.join_path(store_dir, app_drv_sp.base_name))?
+
+        let db = nix_store_os.sqlite_store.open_ro(db_path)?
+        let all_valid: Vec<str> = try {
+            db.query_all_valid_paths()?
+        } catch {
+            nix_store_os.sqlite_store.SqliteStoreError.Sql { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.StoreDir { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.BadHash { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.PathInfo { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.ContentAddress { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.MissingRow { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.CorruptColumn { .. } => Vec.new<str>()
+        }
+        let app_info_opt: Option<nix_store.path_info.ValidPathInfo> = try {
+            db.query_path_info(cfg, app_out_sp)?
+        } catch {
+            nix_store_os.sqlite_store.SqliteStoreError.Sql { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.StoreDir { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.BadHash { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.PathInfo { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.ContentAddress { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.MissingRow { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.CorruptColumn { .. } => .None
+        }
+        let app_drv_info_opt: Option<nix_store.path_info.ValidPathInfo> = try {
+            db.query_path_info(cfg, app_drv_sp)?
+        } catch {
+            nix_store_os.sqlite_store.SqliteStoreError.Sql { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.StoreDir { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.BadHash { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.PathInfo { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.ContentAddress { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.MissingRow { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.CorruptColumn { .. } => .None
+        }
+        nix_store_os.sqlite_store.SqliteStore.close(move db)
+
+        assert all_valid.len() == 4u64
+        let .Some(app_info) = app_info_opt else {
+            assert false
+            return ()
+        }
+        assert app_info.deriver == .Some(app_drv_sp.clone())
+        assert app_info.references.len() == 1u64
+        assert app_info.references[0] == dep_out_sp
+
+        let .Some(app_drv_info) = app_drv_info_opt else {
+            assert false
+            return ()
+        }
+        assert app_drv_info.references.len() == 1u64
+        assert app_drv_info.references[0] == dep_drv_sp
+
+        // Rebuild directly from the in-store app.drv: both skipped, dep marker untouched.
+        let in_store_parsed = BuildArgs {
+            store_dir: store_dir.clone(),
+            db_path: .Some(db_path.clone()),
+            no_sandbox: true,
+            file_path: cfg.print_store_path(app_drv_sp),
+        }
+        let report_2 = run_build_report(in_store_parsed)?
+        assert report_2.out_path == app_out_path
+        assert report_2.built_count == 0u64
+        assert report_2.skipped_count == 2u64
+
+        // Remove only app_out and rebuild: app rebuilds, dep is skipped (marker guard passes).
+        quiet_remove_tree(app_out_path)
+        let report_3 = run_build_report(in_store_parsed)?
+        assert report_3.out_path == app_out_path
+        assert report_3.built_count == 1u64
+        assert report_3.skipped_count == 1u64
+        assert std.sys.Fs.read_text(app_out_path)? == "${dep_out_path}:dep-payload"
+
+        quiet_remove_tree(store_dir)
+    }
+}
+
+test "run_build_report rejects mutual .drv cycle and missing input_src cleanly" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.with_prefix("bnix-m23-err-")?
+        defer tmp.close_quiet()
+
+        let store_dir = tmp.join("store")?
+        std.sys.Fs.make_dir_all(store_dir)?
+        let cfg = nix_store.store_dir_config.with_store_dir(store_dir)
+
+        // Mutual cycle: a.drv -> b.drv -> a.drv.
+        let a_sp = nix_store.store_path.parse("00000000000000000000000000000000-cyc-a.drv")?
+        let b_sp = nix_store.store_path.parse("11111111111111111111111111111111-cyc-b.drv")?
+        let a_out = nix_store.store_path.parse("22222222222222222222222222222222-cyc-a")?
+        let b_out = nix_store.store_path.parse("33333333333333333333333333333333-cyc-b")?
+
+        let a_drv = nix_store.derivations.Derivation {
+            name: "cyc-a",
+            outputs: [nix_store.derivations.NamedOutput { name: "out", output: .InputAddressed { path: a_out.clone() } }],
+            input_drvs: [nix_store.derivations.InputDrv { path: b_sp.clone(), outputs: ["out"] }],
+            input_srcs: [],
+            platform: "x86_64-linux",
+            builder: "/bin/sh",
+            args: ["-c", "echo a > $$out"],
+            env: [("builder", "/bin/sh"), ("name", "cyc-a"), ("out", cfg.print_store_path(a_out)), ("system", "x86_64-linux")],
+        }
+        let b_drv = nix_store.derivations.Derivation {
+            name: "cyc-b",
+            outputs: [nix_store.derivations.NamedOutput { name: "out", output: .InputAddressed { path: b_out.clone() } }],
+            input_drvs: [nix_store.derivations.InputDrv { path: a_sp.clone(), outputs: ["out"] }],
+            input_srcs: [],
+            platform: "x86_64-linux",
+            builder: "/bin/sh",
+            args: ["-c", "echo b > $$out"],
+            env: [("builder", "/bin/sh"), ("name", "cyc-b"), ("out", cfg.print_store_path(b_out)), ("system", "x86_64-linux")],
+        }
+        let a_disk = write_drv_file(store_dir, a_sp, a_drv.unparse(cfg)?)?
+        let _ = write_drv_file(store_dir, b_sp, b_drv.unparse(cfg)?)?
+
+        let cyc_res: Result<BuildReport, BuildCmdError> = try {
+            .Ok(run_build_report(BuildArgs {
+                store_dir: store_dir.clone(),
+                db_path: .None,
+                no_sandbox: true,
+                file_path: a_disk,
+            })?)
+        } catch {
+            err => .Err(err)
+        }
+        match cyc_res {
+            .Err(.CycleDetected { drv_path }) => {
+                assert drv_path == cfg.print_store_path(a_sp)
+            }
+            .Err(_) => {
+                assert false
+            }
+            .Ok(_) => {
+                assert false
+            }
+        }
+
+        // Missing input_src.
+        let missing_src = nix_store.store_path.parse("44444444444444444444444444444444-missing.txt")?
+        let (src_drv_sp, _, src_aterm) = make_ia_drv(
+            cfg,
+            "uses-missing-src",
+            [],
+            [missing_src.clone()],
+            ["-c", "echo x > $$out"],
+            [],
+        )?
+        let src_drv_disk = write_drv_file(store_dir, src_drv_sp, src_aterm)?
+        let src_res: Result<BuildReport, BuildCmdError> = try {
+            .Ok(run_build_report(BuildArgs {
+                store_dir: store_dir.clone(),
+                db_path: .None,
+                no_sandbox: true,
+                file_path: src_drv_disk,
+            })?)
+        } catch {
+            err => .Err(err)
+        }
+        match src_res {
+            .Err(.MissingInput { path }) => {
+                assert path == cfg.print_store_path(missing_src)
+                assert BuildCmdError.MissingInput { path: path }.message().contains("missing input")
+            }
+            .Err(_) => {
+                assert false
+            }
+            .Ok(_) => {
+                assert false
+            }
+        }
+
+        // Missing input_drv.
+        let missing_drv = nix_store.store_path.parse("55555555555555555555555555555555-ghost.drv")?
+        let (orphan_drv_sp, _, orphan_aterm) = make_ia_drv(
+            cfg,
+            "uses-missing-drv",
+            [nix_store.derivations.InputDrv { path: missing_drv.clone(), outputs: ["out"] }],
+            [],
+            ["-c", "echo x > $$out"],
+            [],
+        )?
+        let orphan_drv_disk = write_drv_file(store_dir, orphan_drv_sp, orphan_aterm)?
+        let drv_res: Result<BuildReport, BuildCmdError> = try {
+            .Ok(run_build_report(BuildArgs {
+                store_dir: store_dir.clone(),
+                db_path: .None,
+                no_sandbox: true,
+                file_path: orphan_drv_disk,
+            })?)
+        } catch {
+            err => .Err(err)
+        }
+        match drv_res {
+            .Err(.MissingInput { path }) => {
+                assert path == cfg.print_store_path(missing_drv)
+            }
+            .Err(_) => {
+                assert false
+            }
+            .Ok(_) => {
+                assert false
+            }
+        }
+
+        quiet_remove_tree(store_dir)
+    }
+}

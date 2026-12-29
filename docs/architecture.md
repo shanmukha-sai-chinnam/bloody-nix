@@ -98,6 +98,7 @@ bloody-nix/
     │   ├── etc_builder.blood
     │   ├── generation.blood
     │   ├── native_config.blood
+    │   ├── pkg_manifest.blood
     │   ├── main.blood
     │   └── *_tests.blood
     ├── bloody-nix-hash/

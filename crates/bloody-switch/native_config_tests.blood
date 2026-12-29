@@ -73,3 +73,62 @@ test "validate_system_config rejects bad fields and unknown target" {
     }
     assert bad_dup
 }
+
+test "target_config_to_json round-trips wsl and qemu targets bit-for-bit" {
+    let targets = ["wsl-x86_64", "qemu-x86_64"]
+    for i in 0..targets.len() {
+        let target = targets[i]
+        let native_cfg = native_target_config(target)?
+        let native_files = bloody_switch.etc_builder.render_etc_files(native_cfg)?
+        let encoded = target_config_to_json(target, native_cfg)?
+        let doc = std.json.Value.parse(encoded) catch { _ => { assert false; return } }
+        assert nix_util.json_utils.get_string(nix_util.json_utils.value_at(doc, "target")?)? == target
+        assert nix_util.json_utils.get_unsigned(nix_util.json_utils.value_at(doc, "packageCount")?)? == 19u64
+        let parsed_cfg = bloody_switch.etc_builder.config_to_system(doc)?
+        let parsed_files = bloody_switch.etc_builder.render_etc_files(parsed_cfg)?
+        assert bloody_switch.etc_builder.system_store_dir("/nix/store", native_files)
+            == bloody_switch.etc_builder.system_store_dir("/nix/store", parsed_files)
+    }
+}
+
+test "write_init_config emits valid config.json and canonical bloody.lock v1" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bnix-initcfg-")?
+        defer tmp.close_quiet()
+        let out_dir = tmp.join("starter")?
+        write_init_config("wsl-x86_64", out_dir)?
+
+        let cfg_raw = std.sys.Fs.read_text(nix_util.fs_nar.join_path(out_dir, "config.json"))?
+        let cfg_doc = std.json.Value.parse(cfg_raw) catch { _ => { assert false; return } }
+        let cfg = bloody_switch.etc_builder.config_to_system(cfg_doc)?
+        let native_files = bloody_switch.etc_builder.render_etc_files(native_target_config("wsl-x86_64")?)?
+        let cfg_files = bloody_switch.etc_builder.render_etc_files(cfg)?
+        assert bloody_switch.etc_builder.system_store_dir("/nix/store", native_files)
+            == bloody_switch.etc_builder.system_store_dir("/nix/store", cfg_files)
+
+        let lock_raw = std.sys.Fs.read_text(nix_util.fs_nar.join_path(out_dir, "bloody.lock"))?
+        let os_lock_raw = std.sys.Fs.read_text("os/bloody.lock")?
+        assert lock_raw == os_lock_raw
+        let lock_doc = std.json.Value.parse(lock_raw) catch { _ => { assert false; return } }
+        assert nix_util.json_utils.get_unsigned(nix_util.json_utils.value_at(lock_doc, "version")?)? == 1u64
+        assert nix_util.json_utils.get_string(nix_util.json_utils.value_at(lock_doc, "root")?)? == "bloodyos"
+        let sources = nix_util.json_utils.get_object(nix_util.json_utils.value_at(lock_doc, "sources")?)?
+        assert sources.len() == 0u64
+
+        let pkgs_raw = std.sys.Fs.read_text(nix_util.fs_nar.join_path(out_dir, "packages.json"))?
+        let pkgs_doc = std.json.Value.parse(pkgs_raw) catch { _ => { assert false; return } }
+        let pkgs_arr = nix_util.json_utils.get_array(nix_util.json_utils.value_at(pkgs_doc, "packages")?)?
+        assert pkgs_arr.len() == 19u64
+
+        let bad_dir = tmp.join("bad")?
+        let bad_target = try {
+            write_init_config("mips-unknown", bad_dir)?
+            false
+        } catch {
+            bloody_switch.etc_builder.EtcError.Config { .. } => true
+            bloody_switch.etc_builder.EtcError.InvalidPath { .. } => false
+            bloody_switch.etc_builder.EtcError.Io { .. } => false
+        }
+        assert bad_target
+    }
+}
