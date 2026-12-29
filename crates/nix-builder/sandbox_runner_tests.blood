@@ -1,0 +1,288 @@
+namespace nix_builder.sandbox_runner
+
+test "build_unshare_args and build_sandbox_command reflect sandbox_plan network gate" {
+    let store = nix_store.store_dir_config.default_config()
+    let sp = store.parse_store_path("/nix/store/q790zdjk75hm2cn42nh77pqw4gbv1b88-hello.txt")?
+    let inputs: Vec<nix_store.store_path.StorePath> = [sp]
+
+    let hermetic_spec = nix_builder.sandbox_plan.build_sandbox_spec(
+        .HermeticOffline,
+        store,
+        inputs.view_of(),
+        "/tmp/bnix-build",
+        "/tmp/bnix-root",
+        true,
+        1000u32,
+        100u32,
+    )
+    let hermetic_args = build_unshare_args(hermetic_spec)
+    assert hermetic_args.contains("-r")
+    assert hermetic_args.contains("-U")
+    assert hermetic_args.contains("-m")
+    assert hermetic_args.contains("--propagation")
+    assert hermetic_args.contains("private")
+    assert hermetic_args.contains("-u")
+    assert hermetic_args.contains("-i")
+    assert hermetic_args.contains("-p")
+    assert hermetic_args.contains("-f")
+    assert hermetic_args.contains("-n")
+
+    let fod_spec = nix_builder.sandbox_plan.build_sandbox_spec(
+        .FixedOutputNetwork,
+        store,
+        inputs.view_of(),
+        "/tmp/bnix-build",
+        "/tmp/bnix-root",
+        false,
+        0u32,
+        0u32,
+    )
+    let fod_args = build_unshare_args(fod_spec)
+    assert !fod_args.contains("-r")
+    assert !fod_args.contains("-U")
+    assert !fod_args.contains("-n")
+    assert fod_args.contains("-m")
+    assert fod_args.contains("-p")
+
+    let tools = SandboxTools {
+        unshare: "/usr/bin/unshare",
+        mount: "/usr/bin/mount",
+        umount: "/usr/bin/umount",
+        chroot: "/usr/bin/chroot",
+        mkdir: "/usr/bin/mkdir",
+        pivot_root: .Some("/usr/bin/pivot_root"),
+        hostname: .Some("/usr/bin/hostname"),
+    }
+    let env_map = std.BTreeMap.new<str, str>()
+    let _ = env_map.insert("PATH", "/path-not-set")
+    let cmd = build_sandbox_command(
+        tools,
+        hermetic_spec,
+        "/tmp/bnix-outputs",
+        [("/tmp/store/hello.txt", "bnix-inputs/hello.txt")],
+        env_map,
+        "/bin/sh",
+        ["-c", "true"],
+        true,
+    )
+    assert cmd.program == "/usr/bin/unshare"
+    assert cmd.args.contains("/usr/bin/pivot_root")
+    assert cmd.args.contains("/tmp/bnix-build")
+    assert cmd.args.contains("/tmp/bnix-outputs")
+    assert cmd.args.contains("bnix-inputs/hello.txt")
+    assert cmd.args.contains("/dev/null")
+    assert cmd.args.contains("/bin/sh")
+}
+
+test "sandbox_runner executes hermetic derivation reproducibly across two stores and fails closed when unavailable" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.with_prefix("bnix-sandbox-repro-")?
+        defer tmp.close_quiet()
+
+        let store = nix_store.store_dir_config.default_config()
+        let d1_sp = store.parse_store_path("/nix/store/11111111111111111111111111111111-sandbox-step1")?
+        let d2_sp = store.parse_store_path("/nix/store/22222222222222222222222222222222-sandbox-step2")?
+
+        let d1 = nix_store.derivations.Derivation {
+            name: "sandbox-step1",
+            outputs: [
+                nix_store.derivations.NamedOutput {
+                    name: "out",
+                    output: .InputAddressed { path: d1_sp.clone() },
+                },
+            ],
+            input_drvs: [],
+            input_srcs: [],
+            platform: "x86_64-linux",
+            builder: "/bin/sh",
+            args: ["-c", "printf 'sandboxed-repro-payload\\n' > \"$$out\""],
+            env: [("name", "sandbox-step1")],
+        }
+
+        let d2 = nix_store.derivations.Derivation {
+            name: "sandbox-step2",
+            outputs: [
+                nix_store.derivations.NamedOutput {
+                    name: "out",
+                    output: .InputAddressed { path: d2_sp.clone() },
+                },
+            ],
+            input_drvs: [
+                nix_store.derivations.InputDrv { path: d1_sp.clone(), outputs: ["out"] },
+            ],
+            input_srcs: [],
+            platform: "x86_64-linux",
+            builder: "/bin/sh",
+            args: ["-c", "IFS= read -r msg < \"$$NIX_INPUT_0\" && printf '%s\\n%s\\n' \"$$msg\" \"$$DEP\" > \"$$out\""],
+            env: [
+                ("name", "sandbox-step2"),
+                ("DEP", store.print_store_path(d1_sp)),
+            ],
+        }
+
+        // Builtin policy is explicitly rejected.
+        let builtin_drv = nix_store.derivations.Derivation {
+            name: "builtin-step",
+            outputs: [],
+            input_drvs: [],
+            input_srcs: [],
+            platform: "builtin",
+            builder: "builtin:fetchurl",
+            args: [],
+            env: [("name", "builtin-step")],
+        }
+        let store_a = tmp.join("store-a")?
+        let work_builtin = tmp.join("work-builtin")?
+        let builtin_rejected = try {
+            let _ = build_derivation_sandboxed(builtin_drv, store, store_a, work_builtin, [])?
+            false
+        } catch {
+            SandboxError.UnsupportedPolicy { policy } => policy == .Builtin
+            SandboxError.Unavailable { .. } => false
+            SandboxError.Derivation { .. } => false
+            SandboxError.BuilderFailed { .. } => false
+            SandboxError.OutputScan { .. } => false
+            SandboxError.Io { .. } => false
+        }
+        assert builtin_rejected
+
+        if !sandbox_available() {
+            // Fail-closed contract: must return SandboxError.Unavailable, never fall back.
+            let work_closed = tmp.join("work-closed")?
+            let closed = try {
+                let _ = build_derivation_sandboxed(d1, store, store_a, work_closed, [])?
+                false
+            } catch {
+                SandboxError.Unavailable { .. } => true
+                SandboxError.UnsupportedPolicy { .. } => false
+                SandboxError.Derivation { .. } => false
+                SandboxError.BuilderFailed { .. } => false
+                SandboxError.OutputScan { .. } => false
+                SandboxError.Io { .. } => false
+            }
+            assert closed
+            return
+        }
+
+        let store_b = tmp.join("store-b")?
+        let r1_a = build_derivation_sandboxed(d1, store, store_a, tmp.join("work-1a")?, [])?
+        let r2_a = build_derivation_sandboxed(d2, store, store_a, tmp.join("work-2a")?, [d1_sp.clone()])?
+        let r1_b = build_derivation_sandboxed(d1, store, store_b, tmp.join("work-1b")?, [])?
+        let r2_b = build_derivation_sandboxed(d2, store, store_b, tmp.join("work-2b")?, [d1_sp.clone()])?
+
+        // Bit-for-bit identical NAR hash & size across independent sandboxed builds.
+        assert r1_a.outputs[0].nar_hash == r1_b.outputs[0].nar_hash
+        assert r1_a.outputs[0].nar_size == r1_b.outputs[0].nar_size
+        assert r2_a.outputs[0].nar_hash == r2_b.outputs[0].nar_hash
+        assert r2_a.outputs[0].nar_size == r2_b.outputs[0].nar_size
+        assert r2_a.outputs[0].references == [d1_sp.clone()]
+
+        // Non-zero exit from sandboxed builder maps to BuilderFailed with captured log.
+        let bad = nix_store.derivations.Derivation {
+            name: "sandbox-fail",
+            outputs: [
+                nix_store.derivations.NamedOutput {
+                    name: "out",
+                    output: .InputAddressed { path: d1_sp.clone() },
+                },
+            ],
+            input_drvs: [],
+            input_srcs: [],
+            platform: "x86_64-linux",
+            builder: "/bin/sh",
+            args: ["-c", "echo sandbox-boom >&2; exit 42"],
+            env: [("name", "sandbox-fail")],
+        }
+        let work_bad = tmp.join("work-bad")?
+        let failed = try {
+            let _ = build_derivation_sandboxed(bad, store, store_a, work_bad, [])?
+            false
+        } catch {
+            SandboxError.BuilderFailed { drv_name, status, log } => {
+                drv_name == "sandbox-fail" && status == .Code { code: 42u8 } && log.contains("sandbox-boom")
+            }
+            SandboxError.Unavailable { .. } => false
+            SandboxError.UnsupportedPolicy { .. } => false
+            SandboxError.Derivation { .. } => false
+            SandboxError.OutputScan { .. } => false
+            SandboxError.Io { .. } => false
+        }
+        assert failed
+
+        nix_store_os.posix_fs_canonicalise.make_writable_tree(store_a)?
+        nix_store_os.posix_fs_canonicalise.make_writable_tree(store_b)?
+    }
+}
+
+test "sandbox_runner isolates host sentinel file and blocks writes outside /build" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.with_prefix("bnix-sandbox-iso-")?
+        defer tmp.close_quiet()
+
+        let sentinel = tmp.join("host-sentinel.txt")?
+        std.sys.Fs.write(sentinel, std.bytes.of_str("top-secret-host-sentinel\n"))?
+
+        let store = nix_store.store_dir_config.default_config()
+        let in_sp = store.parse_store_path("/nix/store/33333333333333333333333333333333-ro-input")?
+        let out_sp = store.parse_store_path("/nix/store/44444444444444444444444444444444-iso-out")?
+
+        let store_dir = tmp.join("store")?
+        std.sys.Fs.make_dir_all(store_dir)?
+        let in_file = nix_util.fs_nar.join_path(store_dir, in_sp.base_name)
+        std.sys.Fs.write(in_file, std.bytes.of_str("immutable-input\n"))?
+
+        // Negative isolation probes executed inside the sandbox:
+        // 1. Host sentinel file outside /build is unreadable (not mounted in sandbox root).
+        // 2. Writes to /, /nix/store, and the read-only input mount all fail.
+        // 3. Working directory is /build and /proc/self is present.
+        let iso_script = "set -e\nif (IFS= read -r _ < \"$$HOST_SENTINEL\") 2>/dev/null; then echo LEAK_SENTINEL >&2; exit 10; fi\nif (echo escape > /bnix-escape-probe) 2>/dev/null; then echo LEAK_ROOT_WRITE >&2; exit 11; fi\nif (echo escape > /nix/store/.bnix-escape-probe) 2>/dev/null; then echo LEAK_STORE_WRITE >&2; exit 12; fi\nif (echo escape > \"$$NIX_INPUT_0\") 2>/dev/null; then echo LEAK_INPUT_WRITE >&2; exit 13; fi\n[ \"$$PWD\" = \"/build\" ] || { echo \"BAD_PWD=$$PWD\" >&2; exit 14; }\n[ -d /proc/self ] || { echo NO_PROC >&2; exit 15; }\necho ok > /build/scratch.txt\nprintf 'isolated-ok\\n' > \"$$out\"\n"
+
+        let drv = nix_store.derivations.Derivation {
+            name: "iso-out",
+            outputs: [
+                nix_store.derivations.NamedOutput {
+                    name: "out",
+                    output: .InputAddressed { path: out_sp.clone() },
+                },
+            ],
+            input_drvs: [
+                nix_store.derivations.InputDrv { path: in_sp.clone(), outputs: ["out"] },
+            ],
+            input_srcs: [],
+            platform: "x86_64-linux",
+            builder: "/bin/sh",
+            args: ["-c", iso_script],
+            env: [
+                ("name", "iso-out"),
+                ("HOST_SENTINEL", sentinel.clone()),
+            ],
+        }
+
+        let work_iso = tmp.join("work-iso")?
+        if !sandbox_available() {
+            let closed = try {
+                let _ = build_derivation_sandboxed(drv, store, store_dir, work_iso, [in_sp.clone()])?
+                false
+            } catch {
+                SandboxError.Unavailable { .. } => true
+                SandboxError.UnsupportedPolicy { .. } => false
+                SandboxError.Derivation { .. } => false
+                SandboxError.BuilderFailed { .. } => false
+                SandboxError.OutputScan { .. } => false
+                SandboxError.Io { .. } => false
+            }
+            assert closed
+            return
+        }
+
+        let outcome = build_derivation_sandboxed(drv, store, store_dir, work_iso, [in_sp.clone()])?
+        assert nix_util.processes.status_ok(outcome.status)
+        assert outcome.outputs.len() == 1u64
+
+        // Host sentinel remains intact.
+        let got_sentinel = std.sys.Fs.read_text(sentinel)?
+        assert got_sentinel == "top-secret-host-sentinel\n"
+
+        nix_store_os.posix_fs_canonicalise.make_writable_tree(store_dir)?
+    }
+}
