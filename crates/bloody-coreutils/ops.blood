@@ -140,3 +140,109 @@ pub fn read_file_text(path: str) -> str needs { std.sys.Fs } fails { CoreError }
         _ => { fail .Utf8 { path: path.clone() } }
     }
 }
+
+/// Options controlling `sort_lines`.
+@derive(Copy, Eq, Show)
+pub struct SortOptions {
+    pub reverse: bool
+    pub unique: bool
+}
+
+/// Sorts lines in `text` according to `opts`.
+pub fn sort_lines(text: str, opts: SortOptions) -> str {
+    if text.is_empty() {
+        return ""
+    }
+    let lines = split_lines(text)
+    lines.sort()
+    if opts.reverse {
+        let rev = Vec.with_capacity<str>(lines.len())
+        let i = lines.len()
+        while i > 0u64 {
+            i -= 1u64
+            rev.push(lines[i].clone())
+        }
+        lines = rev
+    }
+    let out = Vec.new<str>()
+    for j in 0u64..lines.len() {
+        if opts.unique && out.len() > 0u64 && out[out.len() - 1u64] == lines[j] {
+            continue
+        }
+        out.push(lines[j].clone())
+    }
+    "${nix_util.strings.concat_sep("\n", out.view_of())}\n"
+}
+
+/// Collapses adjacent duplicate lines in `text` (optionally prefixing counts).
+pub fn uniq_lines(text: str, show_count: bool) -> str {
+    if text.is_empty() {
+        return ""
+    }
+    let lines = split_lines(text)
+    let out = Vec.new<str>()
+    let i: u64 = 0u64
+    while i < lines.len() {
+        let cur = lines[i]
+        let count: u64 = 1u64
+        while i + count < lines.len() && lines[i + count] == cur {
+            count += 1u64
+        }
+        if show_count {
+            out.push("${count} ${cur}")
+        } else {
+            out.push(cur.clone())
+        }
+        i += count
+    }
+    "${nix_util.strings.concat_sep("\n", out.view_of())}\n"
+}
+
+/// Extracts 1-indexed field `field` split on single-byte delimiter `delim`
+/// from each line in `text`.
+pub fn cut_field(text: str, delim: str, field: u64) -> str fails { CoreError } {
+    if field == 0u64 {
+        fail .InvalidArg { msg: "field number must be >= 1" }
+    }
+    if delim.is_empty() {
+        fail .InvalidArg { msg: "delimiter must not be empty" }
+    }
+    if text.is_empty() {
+        return ""
+    }
+    let lines = split_lines(text)
+    let out = Vec.with_capacity<str>(lines.len())
+    for i in 0u64..lines.len() {
+        let parts = std.text.split(lines[i], delim)
+        let idx = field - 1u64
+        if idx < parts.len() {
+            out.push(parts[idx].clone())
+        } else {
+            out.push("")
+        }
+    }
+    "${nix_util.strings.concat_sep("\n", out.view_of())}\n"
+}
+
+/// Generates an inclusive integer sequence from `first` to `last` by `step`.
+pub fn seq_lines(first: i64, last: i64, step: i64) -> Vec<i64> fails { CoreError } {
+    if step == 0i64 {
+        fail .InvalidArg { msg: "step must not be 0" }
+    }
+    let out = Vec.new<i64>()
+    let cur = first
+    if step > 0i64 {
+        while cur <= last {
+            out.push(cur)
+            if cur > 9223372036854775807i64 - step { break }
+            cur += step
+        }
+    } else {
+        while cur >= last {
+            out.push(cur)
+            if cur < -9223372036854775808i64 - step { break }
+            cur += step
+        }
+    }
+    out
+}

@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Assemble a deterministic BloodyOS control-plane rootfs for wsl-x86_64 or qemu-x86_64.
 # Usage:
-#   ./scripts/build_rootfs.sh [--target wsl-x86_64|qemu-x86_64] [--out DIR] [--hostname NAME] [--shell PATH]
+#   ./scripts/build_rootfs.sh [--target wsl-x86_64|qemu-x86_64] [--out DIR] [--hostname NAME] [--shell PATH] [--prebuilt-dir DIR]
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
@@ -12,6 +12,7 @@ TARGET="wsl-x86_64"
 OUT_DIR="$ROOT_DIR/dist/os"
 HOSTNAME="bloodyos"
 SHELL_BIN=""
+PREBUILT_DIR=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -19,6 +20,7 @@ while [[ $# -gt 0 ]]; do
     --out) OUT_DIR="$2"; shift 2 ;;
     --hostname) HOSTNAME="$2"; shift 2 ;;
     --shell) SHELL_BIN="$2"; shift 2 ;;
+    --prebuilt-dir) PREBUILT_DIR="$2"; shift 2 ;;
     --help|-h)
       sed -n '4,6p' "$0" | sed 's/^# \?//'
       exit 0
@@ -49,13 +51,26 @@ mkdir -p \
   "$ROOTFS/tmp" "$ROOTFS/root" "$ROOTFS/home/bloody" \
   "$ROOTFS/share/bloody/os"
 
-echo "==> building BloodyOS control-plane binaries (--release --lto thin)"
-blood build bloody_nix_hash.main --release --lto thin -o "$BIN_DIR/bloody-nix-hash"
-blood build bloody_nix_eval.main --release --lto thin -o "$BIN_DIR/bloody-nix-eval"
-blood build bloody_nix_store.main --release --lto thin -o "$BIN_DIR/bloody-nix-store"
-blood build bloody_switch.main --release --lto thin -o "$BIN_DIR/bloody-switch"
-blood build bloody_init.main --release --lto thin -o "$SBIN_DIR/bloody-init"
-blood build bloody_coreutils.main --release --lto thin -o "$BIN_DIR/bloody-coreutils"
+if [[ -n "$PREBUILT_DIR" ]]; then
+  echo "==> copying prebuilt BloodyOS control-plane binaries from $PREBUILT_DIR"
+  for b in bloody-nix-hash bloody-nix-eval bloody-nix-store bloody-switch bloody-coreutils; do
+    test -x "$PREBUILT_DIR/$b" || { echo "error: missing prebuilt binary $PREBUILT_DIR/$b" >&2; exit 1; }
+    cp "$PREBUILT_DIR/$b" "$BIN_DIR/$b"
+    chmod 0755 "$BIN_DIR/$b"
+  done
+  test -x "$PREBUILT_DIR/bloody-init" || { echo "error: missing prebuilt binary $PREBUILT_DIR/bloody-init" >&2; exit 1; }
+  cp "$PREBUILT_DIR/bloody-init" "$SBIN_DIR/bloody-init"
+  chmod 0755 "$SBIN_DIR/bloody-init"
+else
+  # Sequential builds win (~7.8s vs ~45s parallel) because Blood already uses BLOOD_JOBS internally.
+  echo "==> building BloodyOS control-plane binaries (--release --lto thin)"
+  blood build bloody_nix_hash.main --release --lto thin -o "$BIN_DIR/bloody-nix-hash"
+  blood build bloody_nix_eval.main --release --lto thin -o "$BIN_DIR/bloody-nix-eval"
+  blood build bloody_nix_store.main --release --lto thin -o "$BIN_DIR/bloody-nix-store"
+  blood build bloody_switch.main --release --lto thin -o "$BIN_DIR/bloody-switch"
+  blood build bloody_init.main --release --lto thin -o "$SBIN_DIR/bloody-init"
+  blood build bloody_coreutils.main --release --lto thin -o "$BIN_DIR/bloody-coreutils"
+fi
 
 # Copy declarative OS modules & target manifest evaluated by bloody-nix-eval.
 cp -r "$ROOT_DIR/os/modules" "$ROOT_DIR/os/pkgs" "$ROOT_DIR/os/targets" "$ROOTFS/share/bloody/os/"

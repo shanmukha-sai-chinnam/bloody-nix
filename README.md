@@ -25,7 +25,7 @@
 
 - **174 modules · 405 / 405 tests** across 7 library crates (`nix_util`, `nix_util_os`, `nix_store`, `nix_store_os`, `nix_expr`, `nix_builder`, `nix_fetchers`), `78` builtins, and zero C FFI in the pure crates.
 - **Verified parity** vs `nix 2.35.6` — live `nix-daemon` RPC (`worker_protocol 1.38`), pure-Blood SQLite readers, exact NAR/SRI hashes, and `250/250` differential eval fuzz.
-- **Boots for real** — reproducible **BloodyOS** WSL2 rootfs (`18M`, HTTPS `curl`, `ssh`, `jq`, `nano`, `ip`, self-rebuilding `bloody-switch rebuild`) and QEMU Linux `6.18.68` initramfs (`~3s` to root shell), with **5/5 bit-for-bit** double-bootstrap self-hosting on Blood `0.0.26`.
+- **Boots for real** — reproducible **BloodyOS** WSL2 rootfs (`21M`, HTTPS `curl`, `ssh`, `jq`, `nano`, `ip`, 29-cmd zero-FFI `bloody-coreutils`, incremental `bloody-switch rebuild`/`diff`), QEMU Linux `6.18.68` initramfs (`~3s` to root shell), and **6/6 bit-for-bit** double-bootstrap self-hosting on Blood `0.0.26`.
 
 ## Status
 

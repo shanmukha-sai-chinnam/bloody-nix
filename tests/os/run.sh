@@ -156,6 +156,11 @@ if command -v unshare >/dev/null 2>&1 && command -v chroot >/dev/null 2>&1 && un
   run_chroot_probe "bloody-coreutils --version" unshare -rU chroot "$EX" /bin/bloody-coreutils --version
   unshare -rU chroot "$EX" /bin/bloody-coreutils sha256sum /etc/hostname | grep -q '^[0-9a-f]\{64\}  /etc/hostname$' || { echo "FAIL: bloody-coreutils sha256sum" >&2; exit 1; }
   unshare -rU chroot "$EX" /bin/bloody-coreutils grep bloodyos /etc/hostname | grep -q '^bloodyos$' || { echo "FAIL: bloody-coreutils grep" >&2; exit 1; }
+  unshare -rU chroot "$EX" /bin/bloody-coreutils uname -m | grep -q '^x86_64$' || { echo "FAIL: bloody-coreutils uname" >&2; exit 1; }
+  unshare -rU chroot "$EX" /bin/bloody-coreutils id | grep -q '^uid=' || { echo "FAIL: bloody-coreutils id" >&2; exit 1; }
+  unshare -rU chroot "$EX" /bin/bloody-coreutils stat /etc/hostname | grep -q 'kind=symlink' || { echo "FAIL: bloody-coreutils stat" >&2; exit 1; }
+  unshare -rU chroot "$EX" /bin/bloody-coreutils seq 1 3 | grep -q '^2$' || { echo "FAIL: bloody-coreutils seq" >&2; exit 1; }
+  unshare -rU chroot "$EX" /bin/bloody-coreutils cut -d : -f 1 /etc/passwd | grep -q '^bloody$' || { echo "FAIL: bloody-coreutils cut" >&2; exit 1; }
   unshare -rU chroot "$EX" /bin/bloody-switch list-generations --profile /nix/var/nix/profiles/system | grep -q '^1 (current) -> ' || { echo "FAIL: bloody-switch list-generations" >&2; exit 1; }
   run_chroot_probe "bloody-init --check" unshare -rU chroot "$EX" /sbin/bloody-init --check /etc/bloody/services.tsv
   touch "$EX/dev/null"
@@ -175,12 +180,20 @@ if command -v unshare >/dev/null 2>&1 && command -v chroot >/dev/null 2>&1 && un
     bloody-switch rebuild --store /tmp/s --profile /tmp/p/system --current /tmp/cur --etc /tmp/etc --native wsl-x86_64 | grep -q "^unchanged (generation 1): "
     test "$(cat /tmp/etc/hostname)" = "bloodyos"
     sed -i "s/\"bloodyos\"/\"bloodyos-v2\"/" /tmp/os-mut/modules/system.nix
-    bloody-switch rebuild --store /tmp/s --profile /tmp/p/system --current /tmp/cur --etc /tmp/etc /tmp/os-mut/targets/wsl-x86_64/config.nix | grep -q "^rebuilt and switched to generation 2 "
+    bloody-switch rebuild --store /tmp/s --profile /tmp/p/system --current /tmp/cur --etc /tmp/etc /tmp/os-mut/targets/wsl-x86_64/config.nix | grep -q "reload=network"
     test "$(cat /tmp/etc/hostname)" = "bloodyos-v2"
-    bloody-switch rollback --profile /tmp/p/system --current /tmp/cur --etc /tmp/etc | grep -q "^rolled back to generation 1$"
+    bloody-switch rebuild --store /tmp/s --profile /tmp/p/system --current /tmp/cur --etc /tmp/etc --native wsl-x86_64 --hostname bloodyos-v3 | grep -q "reload=network"
+    test "$(cat /tmp/etc/hostname)" = "bloodyos-v3"
+    G1="$(readlink /tmp/p/system-1-link)"
+    G3="$(readlink /tmp/p/system-3-link)"
+    bloody-switch diff "$G1" "$G3" | grep -q "^~ /etc/hostname$"
+    bloody-switch diff "$G1" "$G3" | grep -q "^reload: network"
+    bloody-nix-eval --json --file /share/bloody/os/targets/wsl-x86_64/config.nix > /tmp/cfg.json
+    bloody-switch rebuild --store /tmp/s --profile /tmp/p/system --current /tmp/cur --etc /tmp/etc --json /tmp/cfg.json | grep -q "reload=network"
     test "$(cat /tmp/etc/hostname)" = "bloodyos"
+    bloody-switch rollback --profile /tmp/p/system --current /tmp/cur --etc /tmp/etc | grep -q "^rolled back to generation 3$"
     bloody-switch gc --profile /tmp/p/system --keep 1 >/dev/null
-    rm -rf /tmp/os-mut /tmp/s /tmp/p /tmp/cur /tmp/etc
+    rm -rf /tmp/os-mut /tmp/s /tmp/p /tmp/cur /tmp/etc /tmp/cfg.json
   '
   echo "ok: self-contained chroot passed (/bin/sh + tools + curl/ip/CA + rebuild mutation/rollback/gc)"
 else

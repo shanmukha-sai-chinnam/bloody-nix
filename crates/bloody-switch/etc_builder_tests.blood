@@ -116,5 +116,35 @@ test "write_system_etc_cached reuses unchanged units and activate_etc_incrementa
         assert act2.linked == files2.len()
         assert act2.removed == 0u64
         assert std.sys.Fs.read_text(nix_util.fs_nar.join_path(etc_dir, "timezone"))? == "Asia/Kolkata\n"
+
+        // Diff detects changed timezone and maps it to affected service reload.
+        let m1 = load_unit_manifest(sys1)?
+        let m2 = load_unit_manifest(sys2)?
+        let changes = diff_etc_manifests(m1, m2)
+        assert changes.len() == 1u64
+        assert changes[0].0 == "~"
+        assert changes[0].1 == "timezone"
+        let reload = affected_services(changes.view_of())
+        assert reload.len() == 1u64
+        assert reload[0] == "timezone"
     }
+}
+
+test "diff_etc_manifests and affected_services classify added, removed, modified files" {
+    let a = std.BTreeMap.new<str, str>()
+    let _ = a.insert("hostname", "h1")
+    let _ = a.insert("bloody/services.conf", "s1")
+    let _ = a.insert("bloody/old.conf", "o1")
+
+    let b = std.BTreeMap.new<str, str>()
+    let _ = b.insert("hostname", "h2")
+    let _ = b.insert("bloody/services.conf", "s1")
+    let _ = b.insert("bloody/firewall.conf", "f1")
+
+    let changes = diff_etc_manifests(a, b)
+    assert changes.len() == 3u64
+    let reload = affected_services(changes.view_of())
+    assert reload.len() == 2u64
+    assert reload[0] == "firewall"
+    assert reload[1] == "network"
 }

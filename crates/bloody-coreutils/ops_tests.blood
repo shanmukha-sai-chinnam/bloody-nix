@@ -40,3 +40,41 @@ test "sha256_hex, base_name, and dir_name match POSIX and RFC vectors" {
     assert dir_name("foo") == "."
     assert dir_name("") == "."
 }
+
+test "sort_lines, uniq_lines, cut_field, and seq_lines cover normal and boundary cases" {
+    let unsorted = "cherry\napple\nbanana\napple\n"
+    assert sort_lines(unsorted, SortOptions { reverse: false, unique: false }) == "apple\napple\nbanana\ncherry\n"
+    assert sort_lines(unsorted, SortOptions { reverse: false, unique: true }) == "apple\nbanana\ncherry\n"
+    assert sort_lines(unsorted, SortOptions { reverse: true, unique: true }) == "cherry\nbanana\napple\n"
+    assert sort_lines("", SortOptions { reverse: false, unique: false }) == ""
+
+    assert uniq_lines("a\na\nb\na\n", false) == "a\nb\na\n"
+    assert uniq_lines("a\na\nb\na\n", true) == "2 a\n1 b\n1 a\n"
+    assert uniq_lines("", true) == ""
+
+    assert cut_field("root:x:0:0\nbloody:x:1000:100\n", ":", 3u64)? == "0\n1000\n"
+    assert cut_field("a,b\nc\n", ",", 2u64)? == "b\n\n"
+    let bad_field = try {
+        let _ = cut_field("a:b", ":", 0u64)?
+        false
+    } catch {
+        CoreError.InvalidArg { .. } => true
+        CoreError.Io { .. } => false
+        CoreError.Utf8 { .. } => false
+    }
+    assert bad_field
+
+    let s1 = seq_lines(1i64, 5i64, 2i64)?
+    assert s1.len() == 3u64 && s1[0] == 1i64 && s1[1] == 3i64 && s1[2] == 5i64
+    let s2 = seq_lines(3i64, 1i64, -1i64)?
+    assert s2.len() == 3u64 && s2[0] == 3i64 && s2[2] == 1i64
+    let bad_step = try {
+        let _ = seq_lines(1i64, 3i64, 0i64)?
+        false
+    } catch {
+        CoreError.InvalidArg { .. } => true
+        CoreError.Io { .. } => false
+        CoreError.Utf8 { .. } => false
+    }
+    assert bad_step
+}

@@ -45,7 +45,7 @@ test "daemon_server handshake, IsValidPath, QueryPathInfo, and QueryValidPaths o
         assert nix_store.worker_protocol.decode_daemon_greeting(s_greet.view_of())? == proto_c
         let _s_feats = nix_store_os.uds_remote_store.read_strings_fd(client_fd, "daemon_features")?
         let s_ver = nix_store_os.uds_remote_store.read_string_fd(client_fd, "daemon_nix_version")?
-        assert s_ver == "bloody-nix-0.3.0"
+        assert s_ver == "bloody-nix-0.4.0"
         assert nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)? == 1u64
         nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
 
@@ -102,6 +102,56 @@ test "daemon_server handshake, IsValidPath, QueryPathInfo, and QueryValidPaths o
         let got_all = nix_store_os.uds_remote_store.read_strings_fd(client_fd, "all_valid")?
         assert got_all.len() == 1u64
         assert got_all[0] == store_cfg.print_store_path(sp)
+
+        // Op.QueryPathFromHashPart (29) finds registered path by 32-char Nix32 hash part.
+        let qhp_w = nix_util.serialise.writer()
+        qhp_w.write_u64_le(29u64)
+        qhp_w.write_str("00000000000000000000000000000000")
+        let qhp_req = qhp_w.into_vec()
+        nix_util_os.stream_descriptor.write_all_fd(client_fd, qhp_req.view_of())?
+        assert serve_one_op(server_fd, proto_c, mut db, srv_cfg)?
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+        assert nix_store_os.uds_remote_store.read_string_fd(client_fd, "hash_part_path")? == store_cfg.print_store_path(sp)
+
+        // Op.QueryReferrers (6) returns empty list for unreferenced path.
+        let qref_w = nix_util.serialise.writer()
+        qref_w.write_u64_le(6u64)
+        qref_w.write_str(store_cfg.print_store_path(sp))
+        let qref_req = qref_w.into_vec()
+        nix_util_os.stream_descriptor.write_all_fd(client_fd, qref_req.view_of())?
+        assert serve_one_op(server_fd, proto_c, mut db, srv_cfg)?
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+        assert nix_store_os.uds_remote_store.read_strings_fd(client_fd, "referrers")?.len() == 0u64
+
+        // Op.QueryDeriver (18) and Op.QueryValidDerivers (33) return empty when no deriver set.
+        let qdrv_w = nix_util.serialise.writer()
+        qdrv_w.write_u64_le(18u64)
+        qdrv_w.write_str(store_cfg.print_store_path(sp))
+        let qdrv_req = qdrv_w.into_vec()
+        nix_util_os.stream_descriptor.write_all_fd(client_fd, qdrv_req.view_of())?
+        assert serve_one_op(server_fd, proto_c, mut db, srv_cfg)?
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+        assert nix_store_os.uds_remote_store.read_string_fd(client_fd, "deriver")? == ""
+
+        let qvd_w = nix_util.serialise.writer()
+        qvd_w.write_u64_le(33u64)
+        qvd_w.write_str(store_cfg.print_store_path(sp))
+        let qvd_req = qvd_w.into_vec()
+        nix_util_os.stream_descriptor.write_all_fd(client_fd, qvd_req.view_of())?
+        assert serve_one_op(server_fd, proto_c, mut db, srv_cfg)?
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+        assert nix_store_os.uds_remote_store.read_strings_fd(client_fd, "valid_derivers")?.len() == 0u64
+
+        // Op.QuerySubstitutablePaths (32) returns empty list cleanly.
+        let qsub_w = nix_util.serialise.writer()
+        qsub_w.write_u64_le(32u64)
+        let qsub_paths: [str; 1] = [store_cfg.print_store_path(missing)]
+        qsub_w.write_strings(qsub_paths)
+        let qsub_req = qsub_w.into_vec()
+        nix_util_os.stream_descriptor.write_all_fd(client_fd, qsub_req.view_of())?
+        assert serve_one_op(server_fd, proto_c, mut db, srv_cfg)?
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+        assert nix_store_os.uds_remote_store.read_strings_fd(client_fd, "substitutable")?.len() == 0u64
 
         // Op.QueryMissing (40) reports the missing path in unknown.
         let qm_w = nix_util.serialise.writer()

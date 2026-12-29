@@ -2,6 +2,19 @@
 
 Notable changes to `bloody-nix` and **BloodyOS**.
 
+## [v0.4.0] - 2026-12-29
+
+- **Phase I complete (Native Blood config & fast incremental switching):**
+  - Added compile-checked `crates/bloody-switch/native_config.blood` (`bloody-switch rebuild --native wsl-x86_64|qemu-x86_64`), JSON config input (`--json`), and `--hostname`/`--timezone` overrides.
+  - Added content-addressed `.bloody-units/` hard-linking (`write_system_etc_cached`), diff-only symlink activation (`activate_etc_incremental`), no-op fast path, `bloody-switch diff <sys-a> <sys-b>`, and automatic `reload=<services>` classification.
+  - Fresh Blood `0.0.26` (`--lto thin`) vs `nix 2.35.6` benchmarks in `docs/benchmarks.md`: `eval --expr` **29.8× faster** (`0.57 ms`), `hash path sha256` **30.8× faster** (`0.52 ms`), `rebuild` cold `9.23 ms` (**3.7×**), 1-field edit `5.96 ms` (**5.8×**), no-op `.nix` `0.88 ms` (**39.2×**), no-op `--native` `0.56 ms` (**61.6×**).
+  - Added `--prebuilt-dir` to `scripts/build_rootfs.sh` and pinned `--lto thin` across Stage 1/2 (**6/6 bit-for-bit double-bootstrap** on both NixOS and Ubuntu 24.04).
+- **Phase H complete (Blood-native daemon RPC & `bloody-coreutils`):**
+  - Expanded `nix_store_os.daemon_server` (`worker_protocol 1.38`, `bloody-nix-0.4.0`) to 13 opcodes (`SetOptions`, `IsValidPath`, `QueryReferrers`, `AddTempRoot`, `QueryDeriver`, `QueryAllValidPaths`, `QueryPathInfo`, `QueryPathFromHashPart`, `QueryValidPaths`, `QuerySubstitutablePaths`, `QueryValidDerivers`, `NarFromPath`, `QueryMissing`).
+  - Added zero-C-FFI `crates/bloody-coreutils` (**29** pure-Blood commands: `echo`, `true`, `false`, `pwd`, `cat`, `ls`, `mkdir`, `rm`, `cp`, `mv`, `ln`, `touch`, `stat`, `basename`, `dirname`, `head`, `tail`, `wc`, `sha256sum`, `readlink`, `grep`, `printenv`, `hostname`, `uname`, `id`, `sort`, `uniq`, `seq`, `cut`).
+  - Hardened daemon framing (`MAX_DAEMON_COLLECTION_LEN = 65536`) and `bloody-init` supervisor validation.
+- **4-job parallel GitHub Actions CI green:** `verify` (incl. live Nix differential parity & daemon RPC), `sanitizers` (`--guard`/`--ubsan`/`--asan`/VM `fuzz:`), `os-e2e` (`tests/os/run.sh` + 6/6 bootstrap), and `qemu-boot` (real Linux `bzImage`).
+
 ## [v0.3.0] - 2026-12-29
 
 - **Upgraded toolchain to Blood `0.0.26`:** updated `bsqlite` lockfile, fixed 3 `v0.0.26` borrow/exhaustiveness checks (`http_binary_cache_store.blood`, `error.blood`, `pool.blood`), and verified `410/410` across VM, native, `--guard`, `--ubsan`, and `--asan` plus `7/7` VM fuzz.

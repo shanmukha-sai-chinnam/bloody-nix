@@ -8,10 +8,15 @@ namespace nix_store_os.daemon_server
 // Supported ops:
 // - `Op.SetOptions` (`19`)
 // - `Op.IsValidPath` (`1`)
+// - `Op.QueryReferrers` (`6`)
+// - `Op.AddTempRoot` (`11`)
+// - `Op.QueryDeriver` (`18`)
 // - `Op.QueryAllValidPaths` (`23`)
 // - `Op.QueryPathInfo` (`26`)
+// - `Op.QueryPathFromHashPart` (`29`)
 // - `Op.QueryValidPaths` (`31`)
-// - `Op.AddTempRoot` (`11`)
+// - `Op.QuerySubstitutablePaths` (`32`)
+// - `Op.QueryValidDerivers` (`33`)
 // - `Op.NarFromPath` (`38`)
 // - `Op.QueryMissing` (`40`)
 //
@@ -34,7 +39,7 @@ pub struct DaemonServerConfig {
 /// Returns the default `DaemonServerConfig` speaking `worker_protocol 1.38`.
 pub fn default_config(store_cfg: nix_store.store_dir_config.StoreDirConfig) -> DaemonServerConfig {
     DaemonServerConfig {
-        nix_version: "bloody-nix-0.3.0",
+        nix_version: "bloody-nix-0.4.0",
         proto_version: nix_store.worker_protocol.PROTOCOL_VERSION,
         trusted: .Some(true),
         store_cfg: store_cfg.clone(),
@@ -284,6 +289,81 @@ pub fn serve_one_op(
         }
         write_stderr_last(fd)?
         write_strs_fd(fd, all.view_of())?
+        return true
+    }
+    if op == .QueryReferrers {
+        let p_str = nix_store_os.uds_remote_store.read_string_fd(fd, "store_path") catch {
+            err => { fail .Daemon { err: err } }
+        }
+        let sp = cfg.store_cfg.parse_store_path(p_str) catch {
+            err => {
+                write_stderr_error(fd, proto, err.message())?
+                return true
+            }
+        }
+        let refs = db.query_referrers(cfg.store_cfg, sp) catch {
+            err => { fail .Db { err: err } }
+        }
+        write_stderr_last(fd)?
+        write_strs_fd(fd, refs.view_of())?
+        return true
+    }
+    if op == .QueryDeriver {
+        let p_str = nix_store_os.uds_remote_store.read_string_fd(fd, "store_path") catch {
+            err => { fail .Daemon { err: err } }
+        }
+        let sp = cfg.store_cfg.parse_store_path(p_str) catch {
+            err => {
+                write_stderr_error(fd, proto, err.message())?
+                return true
+            }
+        }
+        let d = db.query_deriver(cfg.store_cfg, sp) catch {
+            err => { fail .Db { err: err } }
+        }
+        write_stderr_last(fd)?
+        write_str_fd(fd, d ?? "")?
+        return true
+    }
+    if op == .QueryPathFromHashPart {
+        let hash_part = nix_store_os.uds_remote_store.read_string_fd(fd, "hash_part") catch {
+            err => { fail .Daemon { err: err } }
+        }
+        let found = db.query_path_from_hash_part(cfg.store_cfg, hash_part) catch {
+            err => { fail .Db { err: err } }
+        }
+        write_stderr_last(fd)?
+        write_str_fd(fd, found ?? "")?
+        return true
+    }
+    if op == .QuerySubstitutablePaths {
+        let _paths = nix_store_os.uds_remote_store.read_strings_fd(fd, "paths") catch {
+            err => { fail .Daemon { err: err } }
+        }
+        let empty = Vec.new<str>()
+        write_stderr_last(fd)?
+        write_strs_fd(fd, empty.view_of())?
+        return true
+    }
+    if op == .QueryValidDerivers {
+        let p_str = nix_store_os.uds_remote_store.read_string_fd(fd, "store_path") catch {
+            err => { fail .Daemon { err: err } }
+        }
+        let sp = cfg.store_cfg.parse_store_path(p_str) catch {
+            err => {
+                write_stderr_error(fd, proto, err.message())?
+                return true
+            }
+        }
+        let d = db.query_deriver(cfg.store_cfg, sp) catch {
+            err => { fail .Db { err: err } }
+        }
+        let out = Vec.new<str>()
+        if d is .Some(drv_path) {
+            out.push(drv_path)
+        }
+        write_stderr_last(fd)?
+        write_strs_fd(fd, out.view_of())?
         return true
     }
     if op == .QueryMissing {

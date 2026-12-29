@@ -37,9 +37,9 @@ blood build bloody_nix_hash.main --release -o dist/bloody-nix-hash
 | `bloody_nix_hash` | Standalone CLI (`file`, `path`, `convert`; zero C FFI) | 13 / 13 vs `nix 2.35.6` |
 | `bloody_nix_eval` | Standalone CLI (`--expr`, `--file`, `--json`; zero C FFI) | `250/250` diff fuzz vs `nix eval` |
 | `bloody_nix_store` | Standalone CLI (`ping`, `is-valid`, `path-info`, `query-valid-paths`, `nar-hash`, `fetch-cache`, `daemon`) | Exact match vs `nix 2.35.6` + Blood daemon & cache pull |
-| `bloody_switch` | Declarative OS manager (`init-etc`, `rebuild`, `switch`, `boot`, `rollback`, `list-generations`, `gc`) | Live WSL2 eval → switch → rollback |
+| `bloody_switch` | Declarative OS manager (`init-etc`, `rebuild [--native\|--json]`, `diff`, `switch`, `boot`, `rollback`, `list-generations`, `gc`) | Live WSL2 eval → switch → rollback |
 | `bloody_init` | Minimal PID 1 supervisor (`--boot`, `--plan`, `--check`, `--run`) | Verified in WSL2 & QEMU Linux `6.18.68` |
-| `bloody_coreutils` | Zero-FFI Blood-native coreutils (`echo`, `true`, `false`, `pwd`, `cat`, `ls`, `mkdir`, `rm`, `cp`, `mv`, `touch`, `basename`, `dirname`, `head`, `tail`, `wc`, `sha256sum`, `readlink`, `grep`, `printenv`, `hostname`) | Unit + isolated chroot verified |
+| `bloody_coreutils` | Zero-FFI Blood-native coreutils (29 commands: `echo`, `true`, `false`, `pwd`, `cat`, `ls`, `mkdir`, `rm`, `cp`, `mv`, `ln`, `touch`, `stat`, `basename`, `dirname`, `head`, `tail`, `wc`, `sha256sum`, `readlink`, `grep`, `printenv`, `hostname`, `uname`, `id`, `sort`, `uniq`, `seq`, `cut`) | Unit + isolated chroot verified |
 
 Reference C++ commit: `NixOS/nix` `1e58ec10a440517a3ff81decac8d501f369ac3d6`.
 
@@ -50,10 +50,10 @@ Download `bloodyos-wsl-x86_64.tar.gz` from [Releases](https://github.com/shanmuk
 ```sh
 ./scripts/build_rootfs.sh --target wsl-x86_64   # -> dist/os/bloodyos-wsl-x86_64.tar.gz
 ./tests/os/run.sh                               # determinism, parity, chaos switch/gc, chroot suite
-./scripts/bootstrap_check.sh                    # Stage 1 -> Stage 2 double-bootstrap (5/5 bit-for-bit SHA-256)
+./scripts/bootstrap_check.sh                    # Stage 1 -> Stage 2 double-bootstrap (6/6 bit-for-bit SHA-256)
 ```
 
-The tarball (`18M`, bit-for-bit reproducible) self-builds generation 1 via `bloody-switch rebuild` and bundles all 5 control-plane binaries, declarative `/etc` (incl. `fstab`, `nsswitch.conf`, `profile` with `SSL_CERT_FILE`, `generateResolvConf = true`, CA bundle), `/share/bloody/os/`, static `busybox` `/bin/sh`, `mount`, GNU `coreutils`, `grep`/`sed`/`awk`/`find`/`xargs`/`tar`/`gzip`, `xz`/`zstd`/`bzip2`, `diff`/`cmp`/`patch`/`less`/`which`/`ps`/`free`/`jq`/`nano`, `curl`, `ip`, `ssh`, `openssl`, glibc NSS DNS libs, and runtime ELF libs.
+The tarball (`21M`, bit-for-bit reproducible) self-builds generation 1 via `bloody-switch rebuild` and bundles all 6 Blood binaries (incl. `bloody-coreutils`), declarative `/etc` (incl. `fstab`, `nsswitch.conf`, `profile` with `SSL_CERT_FILE`, `generateResolvConf = true`, CA bundle), `/share/bloody/os/`, static `busybox` `/bin/sh`, `mount`, GNU `coreutils`, `grep`/`sed`/`awk`/`find`/`xargs`/`tar`/`gzip`, `xz`/`zstd`/`bzip2`, `diff`/`cmp`/`patch`/`less`/`which`/`ps`/`free`/`jq`/`nano`, `curl`, `ip`, `ssh`, `openssl`, glibc NSS DNS libs, and runtime ELF libs.
 
 ### Import & Verify (Windows PowerShell)
 

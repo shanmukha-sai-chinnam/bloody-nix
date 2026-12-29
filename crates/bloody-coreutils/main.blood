@@ -6,7 +6,7 @@ namespace bloody_coreutils
 pub const VERSION: str = "bloody-coreutils 0.1.0 (Blood 0.0.26, zero C FFI)"
 
 priv fn usage() -> str {
-    "usage: bloody-coreutils (echo|true|false|pwd|cat|ls|mkdir|rm|cp|mv|touch|basename|dirname|head|tail|wc|sha256sum|readlink|grep|printenv|hostname) [args...] | --version"
+    "usage: bloody-coreutils (echo|true|false|pwd|cat|ls|mkdir|rm|cp|mv|ln|touch|stat|basename|dirname|head|tail|wc|sha256sum|readlink|grep|printenv|hostname|uname|id|sort|uniq|seq|cut) [args...] | --version"
 }
 
 fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
@@ -244,6 +244,134 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys
             std.sys.Stdio.write_out("${hits[i]}\n")?
         }
         return if hits.len() > 0u64 { 0u8 } else { 1u8 }
+    }
+    if cmd == "id" {
+        let uid = std.os.current_euid()
+        std.sys.Stdio.write_out("uid=${uid}\n")?
+        return 0u8
+    }
+    if cmd == "uname" {
+        let host = std.sys.Env.hostname() catch {
+            std.sys.IoError { .. } => "bloodyos"
+        }
+        let flag = if args.len() >= 2u64 { args[1] } else { "-s" }
+        if flag == "-a" {
+            std.sys.Stdio.write_out("Linux ${host} x86_64 BloodyOS\n")?
+        } else if flag == "-n" {
+            std.sys.Stdio.write_out("${host}\n")?
+        } else if flag == "-m" {
+            std.sys.Stdio.write_out("x86_64\n")?
+        } else {
+            std.sys.Stdio.write_out("Linux\n")?
+        }
+        return 0u8
+    }
+    if cmd == "ln" {
+        if args.len() == 4u64 && args[1] == "-s" {
+            std.sys.Fs.symlink(args[2], args[3]) catch {
+                err => { std.sys.Stdio.eprintln("ln: ${err.path}"); return 1u8 }
+            }
+            return 0u8
+        }
+        if args.len() == 3u64 {
+            std.sys.Fs.link_os(std.path.OsPath.from_str(args[1]), std.path.OsPath.from_str(args[2])) catch {
+                err => { std.sys.Stdio.eprintln("ln: ${err.path}"); return 1u8 }
+            }
+            return 0u8
+        }
+        std.sys.Stdio.eprintln("error: ln requires [-s] <target> <link>")
+        return 1u8
+    }
+    if cmd == "stat" {
+        if args.len() != 2u64 { std.sys.Stdio.eprintln("error: stat requires <path>"); return 1u8 }
+        let st = std.sys.Fs.lstat(args[1]) catch {
+            err => { std.sys.Stdio.eprintln("stat: ${err.path}"); return 1u8 }
+        }
+        let kind_s = match st.kind {
+            .File => "file"
+            .Dir => "dir"
+            .Symlink => "symlink"
+            .Other => "other"
+        }
+        std.sys.Stdio.write_out("${args[1]} kind=${kind_s} size=${st.len}\n")?
+        return 0u8
+    }
+    if cmd == "sort" {
+        let rev = false
+        let uniq = false
+        let path_opt: Option<str> = .None
+        for i in 1u64..args.len() {
+            if args[i] == "-r" { rev = true }
+            else if args[i] == "-u" { uniq = true }
+            else { path_opt = .Some(args[i].clone()) }
+        }
+        let .Some(p) = path_opt else { std.sys.Stdio.eprintln("error: sort requires [-r] [-u] <file>"); return 1u8 }
+        let text = bloody_coreutils.ops.read_file_text(p) catch {
+            err => { std.sys.Stdio.eprintln("sort: ${err.message()}"); return 1u8 }
+        }
+        std.sys.Stdio.write_out(bloody_coreutils.ops.sort_lines(text, bloody_coreutils.ops.SortOptions { reverse: rev, unique: uniq }))?
+        return 0u8
+    }
+    if cmd == "uniq" {
+        let show_count = false
+        let path_idx: u64 = 1u64
+        if args.len() >= 3u64 && args[1] == "-c" { show_count = true; path_idx = 2u64 }
+        if path_idx >= args.len() { std.sys.Stdio.eprintln("error: uniq requires [-c] <file>"); return 1u8 }
+        let text = bloody_coreutils.ops.read_file_text(args[path_idx]) catch {
+            err => { std.sys.Stdio.eprintln("uniq: ${err.message()}"); return 1u8 }
+        }
+        std.sys.Stdio.write_out(bloody_coreutils.ops.uniq_lines(text, show_count))?
+        return 0u8
+    }
+    if cmd == "cut" {
+        if args.len() != 6u64 || args[1] != "-d" || args[3] != "-f" {
+            std.sys.Stdio.eprintln("error: cut requires -d <delim> -f <n> <file>")
+            return 1u8
+        }
+        let .Some(field) = nix_util.util.string_to_u64(args[4]) else {
+            std.sys.Stdio.eprintln("cut: invalid field '${args[4]}'")
+            return 1u8
+        }
+        let text = bloody_coreutils.ops.read_file_text(args[5]) catch {
+            err => { std.sys.Stdio.eprintln("cut: ${err.message()}"); return 1u8 }
+        }
+        let out = bloody_coreutils.ops.cut_field(text, args[2], field) catch {
+            err => { std.sys.Stdio.eprintln("cut: ${err.message()}"); return 1u8 }
+        }
+        std.sys.Stdio.write_out(out)?
+        return 0u8
+    }
+    if cmd == "seq" {
+        if args.len() < 2u64 || args.len() > 4u64 {
+            std.sys.Stdio.eprintln("error: seq requires <last> | <first> <last> | <first> <step> <last>")
+            return 1u8
+        }
+        let first: i64 = 1i64
+        let step: i64 = 1i64
+        let last: i64 = 1i64
+        if args.len() == 2u64 {
+            let .Some(v) = nix_util.util.string_to_i64(args[1]) else { std.sys.Stdio.eprintln("seq: invalid '${args[1]}'"); return 1u8 }
+            last = v
+        } else if args.len() == 3u64 {
+            let .Some(a) = nix_util.util.string_to_i64(args[1]) else { std.sys.Stdio.eprintln("seq: invalid '${args[1]}'"); return 1u8 }
+            let .Some(b) = nix_util.util.string_to_i64(args[2]) else { std.sys.Stdio.eprintln("seq: invalid '${args[2]}'"); return 1u8 }
+            first = a
+            last = b
+        } else {
+            let .Some(a) = nix_util.util.string_to_i64(args[1]) else { std.sys.Stdio.eprintln("seq: invalid '${args[1]}'"); return 1u8 }
+            let .Some(s) = nix_util.util.string_to_i64(args[2]) else { std.sys.Stdio.eprintln("seq: invalid '${args[2]}'"); return 1u8 }
+            let .Some(b) = nix_util.util.string_to_i64(args[3]) else { std.sys.Stdio.eprintln("seq: invalid '${args[3]}'"); return 1u8 }
+            first = a
+            step = s
+            last = b
+        }
+        let nums = bloody_coreutils.ops.seq_lines(first, last, step) catch {
+            err => { std.sys.Stdio.eprintln("seq: ${err.message()}"); return 1u8 }
+        }
+        for i in 0u64..nums.len() {
+            std.sys.Stdio.write_out("${nums[i]}\n")?
+        }
+        return 0u8
     }
     std.sys.Stdio.eprintln("error: unknown command '${cmd}'\n${usage()}")
     1u8

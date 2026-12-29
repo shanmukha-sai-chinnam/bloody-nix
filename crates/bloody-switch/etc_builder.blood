@@ -289,6 +289,106 @@ priv fn read_unit_manifest(path: str) -> std.BTreeMap<str, str> needs { std.sys.
     out
 }
 
+/// Loads the per-unit SHA-256 manifest for a generation tree (`system_dir`).
+/// Reads `<system_dir>/etc/.bloody-unit-manifest` when present, otherwise
+/// hashes the files under `<system_dir>/etc` on demand.
+pub fn load_unit_manifest(system_dir: str) -> std.BTreeMap<str, str> needs { std.sys.Fs } fails { EtcError } {
+    let etc_root = nix_util.fs_nar.join_path(system_dir, "etc")
+    let manifest_path = nix_util.fs_nar.join_path(etc_root, UNIT_MANIFEST_NAME)
+    let has_manifest = std.sys.Fs.exists(manifest_path) catch {
+        err => { fail .Io { op: "stat unit manifest", err: err } }
+    }
+    if has_manifest {
+        return read_unit_manifest(manifest_path)
+    }
+    let out = std.BTreeMap.new<str, str>()
+    let has_etc = std.sys.Fs.exists(etc_root) catch {
+        err => { fail .Io { op: "stat system etc", err: err } }
+    }
+    if !has_etc {
+        return out
+    }
+    let rels = Vec.new<str>()
+    collect_rel_files(etc_root, "", mut rels)?
+    for i in 0..rels.len() {
+        let rel = rels[i]
+        let full = nix_util.fs_nar.join_path(etc_root, rel)
+        let data = std.sys.Fs.read(full) catch {
+            err => { fail .Io { op: "read etc file for diff", err: err } }
+        }
+        let buf = std.bytes.Bytes.with_capacity(rel.len() + 1u64 + data.len())
+        buf.push_str(rel)
+        buf.push_byte(0u8)
+        buf.push_bytes(data.view_of())
+        let digest = nix_util.hash.hash_bytes(.SHA256, buf.view_of()).to_str(.Base16, false)
+        let _ = out.insert(rel.clone(), digest)
+    }
+    out
+}
+
+/// Computes sorted `(op, rel)` differences between two per-unit manifests,
+/// where `op` is `"+"` (added), `"-"` (removed), or `"~"` (modified).
+pub fn diff_etc_manifests(
+    old_m: std.BTreeMap<str, str>,
+    new_m: std.BTreeMap<str, str>,
+) -> Vec<(str, str)> {
+    let out = Vec.new<(str, str)>()
+    let old_entries = old_m.entries_cloned()
+    for i in 0..old_entries.len() {
+        let rel = old_entries[i].0
+        let old_d = old_entries[i].1
+        match new_m.get_cloned(rel) {
+            .None => out.push(("-", rel.clone()))
+            .Some(new_d) => {
+                if new_d != old_d {
+                    out.push(("~", rel.clone()))
+                }
+            }
+        }
+    }
+    let new_entries = new_m.entries_cloned()
+    for j in 0..new_entries.len() {
+        let rel = new_entries[j].0
+        if !old_m.contains(rel) {
+            out.push(("+", rel.clone()))
+        }
+    }
+    out
+}
+
+/// Maps changed `/etc` relative paths to unique sorted BloodyOS service reload
+/// targets (e.g., `sshd`, `firewall`, `network`, `wsl`, `users`, `timezone`).
+pub fn affected_services(changes: [(str, str)]) -> Vec<str> {
+    let seen = std.BTreeMap.new<str, bool>()
+    for i in 0..changes.len() {
+        let rel = changes[i].1
+        let svc: Option<str> = if rel == "bloody/services.conf" {
+            .Some("sshd")
+        } else if rel == "bloody/firewall.conf" {
+            .Some("firewall")
+        } else if rel == "hostname" || rel == "hosts" || rel == "nsswitch.conf" {
+            .Some("network")
+        } else if rel == "wsl.conf" {
+            .Some("wsl")
+        } else if rel == "passwd" || rel == "group" {
+            .Some("users")
+        } else if rel == "timezone" {
+            .Some("timezone")
+        } else {
+            .None
+        }
+        if svc is .Some(name) {
+            let _ = seen.insert(name, true)
+        }
+    }
+    let entries = seen.entries_cloned()
+    let out = Vec.with_capacity<str>(entries.len())
+    for j in 0..entries.len() {
+        out.push(entries[j].0.clone())
+    }
+    out
+}
+
 /// Writes rendered `/etc` files into `<system_dir>/etc` using a content-addressed
 /// unit cache under `<store_dir>/.bloody-units/<sha256_hex>` so unchanged files
 /// are hard-linked/reused instead of rewritten.
