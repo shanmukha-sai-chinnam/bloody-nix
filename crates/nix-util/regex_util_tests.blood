@@ -1,0 +1,45 @@
+namespace nix_util.regex_util
+
+// Dedicated tests for `nix_util.regex_util` (`pkg/regex` POSIX ERE helper).
+
+test "regex_util match_full_ere matches Nix builtins.match semantics" {
+    let r1 = match_full_ere("ab", "abc")?
+    assert r1.is_none()
+
+    let r2 = match_full_ere("([a-z]+)([0-9]+)?", "abc123")?
+    assert r2 == .Some([.Some("abc"), .Some("123")])
+
+    let r3 = match_full_ere("([a-z]+)([0-9]+)?", "abc")?
+    assert r3 == .Some([.Some("abc"), .None])
+
+    let r4 = match_full_ere("foo|foobar", "foobar")?
+    assert r4 == .Some([])
+}
+
+test "regex_util split_ere alternates Text and Match segments" {
+    let parts = split_ere("(a)b", "xabyabz")?
+    assert parts.len() == 5u64
+    assert parts[0] == .Text { value: "x" }
+    assert parts[1] == .Match { groups: [.Some("a")] }
+    assert parts[2] == .Text { value: "y" }
+    assert parts[3] == .Match { groups: [.Some("a")] }
+    assert parts[4] == .Text { value: "z" }
+
+    let none = split_ere("[0-9]+", "abc")?
+    assert none.len() == 1u64
+    assert none[0] == .Text { value: "abc" }
+}
+
+test "regex_util is_match_ere supports case-insensitive and rejects invalid syntax" {
+    assert is_match_ere("foo[0-9]+", "bar foo42 baz", false)?
+    assert !is_match_ere("FOO[0-9]+", "bar foo42 baz", false)?
+    assert is_match_ere("FOO[0-9]+", "bar foo42 baz", true)?
+
+    let bad = try {
+        let _ = is_match_ere("[unclosed", "abc", false)?
+        false
+    } catch {
+        RegexError.InvalidPattern { .. } => true
+    }
+    assert bad
+}
