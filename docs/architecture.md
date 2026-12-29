@@ -110,8 +110,10 @@ bloody-nix/
     │   └── *_tests.blood
     ├── nix-fetchers/
     │   ├── package.blood
+    │   ├── archive_fetcher.blood
     │   ├── cache_fetcher.blood
     │   ├── castore.blood
+    │   ├── git_fetcher.blood
     │   ├── lockfile.blood
     │   ├── nar_bridge.blood
     │   └── *_tests.blood
@@ -291,6 +293,7 @@ bloody-nix/
     ├── strings.blood
     ├── suggestions.blood
     ├── table.blood
+    ├── tar_writer.blood
     ├── tarfile.blood
     ├── terminal.blood
     ├── thread_pool.blood
@@ -302,6 +305,7 @@ bloody-nix/
     ├── util.blood
     ├── with_top.blood
     ├── xml_writer.blood
+    ├── zipfile.blood
     └── *_tests.blood
 ```
 

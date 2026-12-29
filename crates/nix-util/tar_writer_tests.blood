@@ -1,0 +1,83 @@
+namespace nix_util.tar_writer
+
+// Tests for `nix_util.tar_writer` (deterministic pure-Blood tar writer wrapping `pkg/tar`).
+
+test "tar_writer creates deterministic tar bytes and round-trips via nix_util.tarfile" {
+    let entries_a: Vec<TarOutEntry> = [
+        TarOutEntry.symlink("pkg/link", "hello.txt"),
+        TarOutEntry.exec("pkg/run.sh", std.bytes.of_str("#!/bin/sh\necho hi\n").view_of()),
+        TarOutEntry.file("pkg/hello.txt", std.bytes.of_str("hello tar writer").view_of()),
+        TarOutEntry.dir("pkg"),
+    ]
+    let entries_b: Vec<TarOutEntry> = [
+        TarOutEntry.dir("pkg/"),
+        TarOutEntry.file("pkg/hello.txt", std.bytes.of_str("hello tar writer").view_of()),
+        TarOutEntry.exec("pkg/run.sh", std.bytes.of_str("#!/bin/sh\necho hi\n").view_of()),
+        TarOutEntry.symlink("pkg/link", "hello.txt"),
+    ]
+
+    let tar_a = create_tar_bytes(entries_a.view_of())?
+    let tar_b = create_tar_bytes(entries_b.view_of())?
+    assert tar_a.view_of() == tar_b.view_of()
+
+    // Round-trip through existing `nix_util.tarfile.parse_tar` + `unpack_tar_contents_to_memory`
+    let parsed = nix_util.tarfile.parse_tar(tar_a.view_of())?
+    assert parsed.last_modified == 0u64
+    let acc = nix_util.tarfile.unpack_tar_contents_to_memory(parsed)?
+
+    let cp_dir = nix_util.canon_path.parse("/pkg")?
+    let cp_hello = nix_util.canon_path.parse("/pkg/hello.txt")?
+    let cp_run = nix_util.canon_path.parse("/pkg/run.sh")?
+    let cp_link = nix_util.canon_path.parse("/pkg/link")?
+    assert acc.lstat(cp_dir)?.file_type == .Directory
+    assert acc.read_file_str(cp_hello)? == "hello tar writer"
+    assert !acc.lstat(cp_hello)?.is_executable
+    assert acc.read_file_str(cp_run)? == "#!/bin/sh\necho hi\n"
+    assert acc.lstat(cp_run)?.is_executable
+    assert acc.read_link(cp_link)? == "hello.txt"
+}
+
+test "tar_writer preserves caller mtime, case-sensitive names, and long PAX paths" {
+    let long_name = "deep/directory/name/with/more/than/a/few/segments/very_long_filename_example_0123456789_abcdef_end.txt"
+    let entries: Vec<TarOutEntry> = [
+        TarOutEntry.file_with_mtime("README", std.bytes.of_str("UPPER").view_of(), 12345i64, false),
+        TarOutEntry.file_with_mtime("readme", std.bytes.of_str("lower").view_of(), 54321i64, false),
+        TarOutEntry.file(long_name, std.bytes.of_str("long pax payload").view_of()),
+    ]
+    let tar_bytes = create_tar_bytes(entries.view_of())?
+    let parsed = nix_util.tarfile.parse_tar(tar_bytes.view_of())?
+    assert parsed.last_modified == 54321u64
+    let acc = nix_util.tarfile.unpack_tar_contents_to_memory(parsed)?
+    assert acc.read_file_str(nix_util.canon_path.parse("/README")?)? == "UPPER"
+    assert acc.read_file_str(nix_util.canon_path.parse("/readme")?)? == "lower"
+    assert acc.read_file_str(nix_util.canon_path.parse("/${long_name}")?)? == "long pax payload"
+}
+
+test "tar_writer rejects unsafe paths and root-escaping symlinks" {
+    let bad_paths: Vec<str> = ["", "/abs", "a/../b", "a\\b", "a\0b"]
+    for i in 0..bad_paths.len() {
+        let es: Vec<TarOutEntry> = [TarOutEntry.file(bad_paths[i], std.bytes.of_str("x").view_of())]
+        let caught = try {
+            let _ = create_tar_bytes(es.view_of())?
+            false
+        } catch {
+            TarWriteError.InvalidPath { .. } => true
+            TarWriteError.Tar { .. } | TarWriteError.InvalidSymlink { .. } | TarWriteError.SizeMismatch { .. } => false
+        }
+        assert caught
+    }
+
+    let escape_sym: Vec<TarOutEntry> = [
+        TarOutEntry.symlink("dir/bad", "../../etc/passwd"),
+    ]
+    let sym_caught = try {
+        let _ = create_tar_bytes(escape_sym.view_of())?
+        false
+    } catch {
+        TarWriteError.Tar { .. } => true
+        TarWriteError.InvalidPath { .. } | TarWriteError.InvalidSymlink { .. } | TarWriteError.SizeMismatch { .. } => false
+    }
+    assert sym_caught
+
+    assert TarWriteError.message(.InvalidPath { path: "../x" }).len() > 0u64
+}

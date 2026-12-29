@@ -1,0 +1,122 @@
+namespace nix_util.zipfile
+
+// Tests for `nix_util.zipfile` (pure-Blood ZIP/ZIP64 reader and deterministic writer).
+
+priv fn is_invalid_path(r: ZipError) -> bool {
+    match r {
+        .InvalidPath { .. } => true
+        .Zip { .. } | .InvalidSymlink { .. } | .UnpackBudgetExceeded { .. } | .Accessor { .. } | .Sink { .. } => false
+    }
+}
+
+priv fn is_budget_exceeded(r: ZipError) -> bool {
+    match r {
+        .UnpackBudgetExceeded { .. } => true
+        .Zip { .. } | .InvalidPath { .. } | .InvalidSymlink { .. } | .Accessor { .. } | .Sink { .. } => false
+    }
+}
+
+test "zipfile round-trips stored, deflated, executable, directory, and symlink deterministically" {
+    let entries_a: Vec<ZipOutEntry> = [
+        ZipOutEntry.symlink("dir/link", "hello.txt"),
+        ZipOutEntry.exec("dir/run.sh", std.bytes.of_str("#!/bin/sh\necho ok\n").view_of(), true),
+        ZipOutEntry.file("dir/hello.txt", std.bytes.of_str("hello zip world").view_of(), false),
+        ZipOutEntry.dir("dir"),
+    ]
+    let entries_b: Vec<ZipOutEntry> = [
+        ZipOutEntry.dir("dir/"),
+        ZipOutEntry.file("dir/hello.txt", std.bytes.of_str("hello zip world").view_of(), false),
+        ZipOutEntry.exec("dir/run.sh", std.bytes.of_str("#!/bin/sh\necho ok\n").view_of(), true),
+        ZipOutEntry.symlink("dir/link", "hello.txt"),
+    ]
+
+    let zip_a = create_zip_bytes(entries_a.view_of())?
+    let zip_b = create_zip_bytes(entries_b.view_of())?
+    assert zip_a.view_of() == zip_b.view_of()
+
+    let acc = unpack_zip_to_memory(zip_a.view_of())?
+    let cp_dir = nix_util.canon_path.parse("/dir")?
+    let cp_hello = nix_util.canon_path.parse("/dir/hello.txt")?
+    let cp_run = nix_util.canon_path.parse("/dir/run.sh")?
+    let cp_link = nix_util.canon_path.parse("/dir/link")?
+
+    assert acc.lstat(cp_dir)?.file_type == .Directory
+    assert acc.read_file_str(cp_hello)? == "hello zip world"
+    assert !acc.lstat(cp_hello)?.is_executable
+    assert acc.read_file_str(cp_run)? == "#!/bin/sh\necho ok\n"
+    assert acc.lstat(cp_run)?.is_executable
+    assert acc.lstat(cp_link)?.file_type == .Symlink
+    assert acc.read_link(cp_link)? == "hello.txt"
+}
+
+test "zipfile rejects unsafe paths (leading /, .., backslash, NUL, empty)" {
+    let bad_paths: Vec<str> = [
+        "",
+        "/etc/passwd",
+        "a/../../evil",
+        "a\\b.txt",
+        "a/b\0c",
+    ]
+    for i in 0..bad_paths.len() {
+        let p = bad_paths[i]
+        let out_entries: Vec<ZipOutEntry> = [
+            ZipOutEntry.file(p, std.bytes.of_str("x").view_of(), false),
+        ]
+        let caught = try {
+            let _ = create_zip_bytes(out_entries.view_of())?
+            false
+        } catch {
+            err => is_invalid_path(err)
+        }
+        assert caught
+    }
+
+    // Build a raw ZIP with a `..` entry via pkg/zip directly to verify reader rejection.
+    let raw_archive = zip.Archive.new()
+    raw_archive.put("../escape", std.bytes.of_str("nope").view_of(), .Stored) catch {
+        err => { fail ZipError.Zip { err: err } }
+    }
+    let raw_bytes = raw_archive.to_bytes()
+    let reader_caught = try {
+        let _ = parse_zip(raw_bytes.view_of())?
+        false
+    } catch {
+        err => is_invalid_path(err)
+    }
+    assert reader_caught
+}
+
+test "zipfile rejects archives exceeding unpack budget and supports unpack_zip_to_path" {
+    let entries: Vec<ZipOutEntry> = [
+        ZipOutEntry.file("big.txt", std.bytes.of_str("0123456789abcdef0123456789abcdef").view_of(), true),
+    ]
+    let zbytes = create_zip_bytes(entries.view_of())?
+    let over_budget = try {
+        let _ = unpack_zip_to_memory_with_limit(zbytes.view_of(), 8u64)?
+        false
+    } catch {
+        err => is_budget_exceeded(err)
+    }
+    assert over_budget
+
+    // Verify ZipError.message produces non-empty output.
+    let msg = ZipError.message(.InvalidPath { path: "../x" })
+    assert msg.len() > 0u64
+
+    // Unpack to host filesystem
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bloody-nix-zip-")?
+        defer tmp.close_quiet()
+        let out_dir = tmp.join("unpacked")?
+        let fs_entries: Vec<ZipOutEntry> = [
+            ZipOutEntry.dir("pkg"),
+            ZipOutEntry.file("pkg/readme.txt", std.bytes.of_str("zip ok").view_of(), false),
+            ZipOutEntry.exec("pkg/tool.sh", std.bytes.of_str("#!/bin/sh\n").view_of(), true),
+            ZipOutEntry.symlink("pkg/latest", "readme.txt"),
+        ]
+        let fs_zip = create_zip_bytes(fs_entries.view_of())?
+        unpack_zip_to_path(fs_zip.view_of(), out_dir)?
+        assert std.sys.Fs.read_text("${out_dir}/pkg/readme.txt")? == "zip ok"
+        assert std.sys.Fs.read_link("${out_dir}/pkg/latest")? == "readme.txt"
+    }
+}

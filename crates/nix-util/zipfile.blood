@@ -1,0 +1,517 @@
+namespace nix_util.zipfile
+
+// Pure-Blood ZIP/ZIP64 reader and deterministic writer wrapping `pkg/zip`
+// (zero C FFI, zero ambient capabilities for parsing/in-memory/writing).
+//
+// Supports:
+// - Stored (method 0) and DEFLATE (method 8) entries and ZIP64 archives.
+// - Safe entry path validation (rejects empty, leading `/`, `..`, backslashes,
+//   NUL bytes, and invalid UTF-8).
+// - POSIX mode bit extraction from `external_attrs >> 16`:
+//   - executable bit (`0o111` / `0x49`)
+//   - Unix symlinks (`S_IFLNK = 0o120000` / `0xA000`)
+//   - directories (trailing `/` or `S_IFDIR = 0o040000` / `0x4000`)
+// - Bounded unpacking (`DEFAULT_MAX_UNPACKED` / `unpack_zip_to_memory_with_limit`).
+// - Deterministic archive creation (`create_zip_bytes`) sorted by canonical path.
+
+/// Default cumulative limit on unpacked entry bytes (256 MiB, matching `tarfile`).
+pub const DEFAULT_MAX_UNPACKED: u64 = 268_435_456
+
+priv const S_IFMT: u32 = 0xF000u32
+priv const S_IFDIR: u32 = 0x4000u32
+priv const S_IFREG: u32 = 0x8000u32
+priv const S_IFLNK: u32 = 0xA000u32
+priv const MODE_EXEC_ANY: u32 = 0x49u32
+priv const MODE_DIR_DEFAULT: u32 = 0x01EDu32
+priv const MODE_FILE_DEFAULT: u32 = 0x01A4u32
+priv const MODE_EXEC_DEFAULT: u32 = 0x01EDu32
+priv const MODE_SYMLINK_DEFAULT: u32 = 0x01FFu32
+priv const UNIX_VERSION_MADE_BY: u16 = 0x0314u16
+
+/// Typed errors raised when reading, unpacking, or creating ZIP archives.
+@derive(Eq, Show)
+pub enum ZipError {
+    Zip { err: zip.Error }
+    InvalidPath { path: str }
+    InvalidSymlink { path: str, target: str }
+    UnpackBudgetExceeded { path: str, max_bytes: u64 }
+    Accessor { err: nix_util.source_accessor.AccessorError }
+    Sink { err: nix_util.fs_sink.SinkError }
+}
+
+priv fn format_zip_error(err: zip.Error) -> str {
+    match err {
+        .Truncated => "truncated zip archive"
+        .Malformed => "malformed zip archive"
+        .InvalidName { len } => "invalid zip entry name (length ${len})"
+        .DuplicateEntry => "duplicate zip entry name"
+        .Overlap => "overlapping zip entry ranges"
+        .Unsupported { feature } => match feature {
+            .Encrypted => "encrypted zip archives are unsupported"
+            .EnhancedDeflate => "enhanced deflate zip method is unsupported"
+            .PatchedData => "patched zip data is unsupported"
+            .UnsupportedFlags { bits } => "unsupported zip flags 0x${bits}"
+            .SplitArchive => "split multi-disk zip archives are unsupported"
+            .CompressionMethod { method } => "unsupported zip compression method ${method}"
+        }
+        .TooManyEntries { count, limit } => "zip has ${count} entries, exceeding limit ${limit}"
+        .ArchiveTooLarge { size, limit } => "zip archive size ${size} exceeds limit ${limit}"
+        .EntryTooLarge { size, limit } => "zip entry size ${size} exceeds limit ${limit}"
+        .AggregateTooLarge { used, size, limit } => "zip unpacked size ${used}+${size} exceeds limit ${limit}"
+        .InflatedTooLarge { limit } => "zip inflated entry exceeds limit ${limit}"
+        .SizeMismatch => "zip entry size mismatch"
+        .CrcMismatch => "zip entry CRC-32 mismatch"
+        .Missing => "missing zip entry"
+    }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn ZipError.message(err: ZipError) -> str {
+    match err {
+        .Zip { err: zerr } => format_zip_error(zerr)
+        .InvalidPath { path } => "unsafe or invalid zip path '${path}'"
+        .InvalidSymlink { path, target } => "invalid symlink target '${target}' for zip entry '${path}'"
+        .UnpackBudgetExceeded { path, max_bytes } => "unpacking zip entry '${path}' exceeds maximum budget of ${max_bytes} bytes"
+        .Accessor { err: aerr } => aerr.message()
+        .Sink { err: serr } => serr.message()
+    }
+}
+
+/// Entry kind extracted from a ZIP central-directory header.
+@derive(Copy, Eq, Show)
+pub enum ZipEntryKind {
+    Regular
+    Directory
+    Symlink
+}
+
+/// Single parsed ZIP archive entry.
+@derive(Eq, Show)
+pub struct ZipEntry {
+    pub path: nix_util.canon_path.CanonPath
+    pub kind: ZipEntryKind
+    pub executable: bool
+    pub contents: Vec<u8>
+    pub link_target: str
+}
+
+/// Parsed ZIP archive entries.
+@derive(Eq, Show)
+pub struct ZipContents {
+    pub entries: Vec<ZipEntry>
+}
+
+/// Entry description used by `create_zip_bytes`.
+@derive(Eq, Show)
+pub struct ZipOutEntry {
+    pub path: str
+    pub kind: ZipEntryKind
+    pub executable: bool
+    pub contents: Vec<u8>
+    pub link_target: str
+    pub deflate: bool
+}
+
+/// Constructs a regular non-executable stored/deflated ZIP output entry.
+pub fn ZipOutEntry.file(path: str, contents: [u8], deflate: bool) -> ZipOutEntry {
+    let buf = std.bytes.Bytes.with_capacity(contents.len())
+    buf.push_bytes(contents)
+    ZipOutEntry {
+        path: path.clone(),
+        kind: .Regular,
+        executable: false,
+        contents: buf.into_vec(),
+        link_target: "",
+        deflate: deflate,
+    }
+}
+
+/// Constructs an executable regular ZIP output entry.
+pub fn ZipOutEntry.exec(path: str, contents: [u8], deflate: bool) -> ZipOutEntry {
+    let buf = std.bytes.Bytes.with_capacity(contents.len())
+    buf.push_bytes(contents)
+    ZipOutEntry {
+        path: path.clone(),
+        kind: .Regular,
+        executable: true,
+        contents: buf.into_vec(),
+        link_target: "",
+        deflate: deflate,
+    }
+}
+
+/// Constructs a directory ZIP output entry.
+pub fn ZipOutEntry.dir(path: str) -> ZipOutEntry {
+    ZipOutEntry {
+        path: path.clone(),
+        kind: .Directory,
+        executable: false,
+        contents: Vec.new<u8>(),
+        link_target: "",
+        deflate: false,
+    }
+}
+
+/// Constructs a Unix symlink ZIP output entry.
+pub fn ZipOutEntry.symlink(path: str, target: str) -> ZipOutEntry {
+    ZipOutEntry {
+        path: path.clone(),
+        kind: .Symlink,
+        executable: false,
+        contents: Vec.new<u8>(),
+        link_target: target.clone(),
+        deflate: false,
+    }
+}
+
+/// Validates and canonicalizes a relative archive path.
+/// Rejects empty paths, leading `/`, `..` segments, backslashes, NUL bytes, and invalid UTF-8.
+priv fn validate_zip_path(raw: str) -> nix_util.canon_path.CanonPath fails { ZipError } {
+    if raw.is_empty() {
+        fail .InvalidPath { path: "" }
+    }
+    let bv: [u8] = raw
+    if bv[0] == 47u8 {
+        fail .InvalidPath { path: raw.clone() }
+    }
+    for i in 0..bv.len() {
+        let b = bv[i]
+        if b == 0u8 || b == 92u8 {
+            fail .InvalidPath { path: raw.clone() }
+        }
+    }
+    let end = bv.len()
+    while end > 0u64 && bv[end - 1u64] == 47u8 {
+        end -= 1u64
+    }
+    if end == 0u64 {
+        fail .InvalidPath { path: raw.clone() }
+    }
+    let cur = nix_util.canon_path.root()
+    let i: u64 = 0u64
+    while i < end {
+        while i < end && bv[i] == 47u8 {
+            i += 1u64
+        }
+        let seg_start = i
+        while i < end && bv[i] != 47u8 {
+            i += 1u64
+        }
+        if i == seg_start {
+            continue
+        }
+        let seg = std.text.from_utf8_slice(bv[seg_start..i]) catch {
+            _ => { fail .InvalidPath { path: raw.clone() } }
+        }
+        if seg == "." {
+            continue
+        }
+        if seg == ".." {
+            fail .InvalidPath { path: raw.clone() }
+        }
+        cur.push(seg) catch {
+            _ => { fail .InvalidPath { path: raw.clone() } }
+        }
+    }
+    cur
+}
+
+priv fn validate_symlink_bytes(entry_path: str, payload: [u8]) -> str fails { ZipError } {
+    if payload.len() == 0u64 {
+        fail .InvalidSymlink { path: entry_path.clone(), target: "" }
+    }
+    for i in 0..payload.len() {
+        if payload[i] == 0u8 {
+            fail .InvalidSymlink { path: entry_path.clone(), target: "<nul byte>" }
+        }
+    }
+    std.text.from_utf8_slice(payload) catch {
+        _ => { fail .InvalidSymlink { path: entry_path.clone(), target: "<invalid utf-8>" } }
+    }
+}
+
+priv fn zip_read_options(max_unpacked: u64) -> zip.Options {
+    zip.Options {
+        max_entries: zip.DEFAULT_MAX_ENTRIES,
+        max_archive_bytes: zip.DEFAULT_MAX_ARCHIVE_BYTES,
+        max_entry_bytes: max_unpacked,
+        max_inflated_bytes: max_unpacked,
+        max_inflate_bytes: max_unpacked,
+    }
+}
+
+priv fn map_zip_open_error(err: zip.Error, max_unpacked: u64) -> ZipError {
+    match err {
+        .EntryTooLarge { .. } | .AggregateTooLarge { .. } | .InflatedTooLarge { .. } => {
+            .UnpackBudgetExceeded { path: "<archive>", max_bytes: max_unpacked }
+        }
+        other => .Zip { err: other }
+    }
+}
+
+priv fn map_zip_entry_error(err: zip.Error, path: str, max_unpacked: u64) -> ZipError {
+    match err {
+        .EntryTooLarge { .. } | .AggregateTooLarge { .. } | .InflatedTooLarge { .. } => {
+            .UnpackBudgetExceeded { path: path.clone(), max_bytes: max_unpacked }
+        }
+        other => .Zip { err: other }
+    }
+}
+
+/// Parses and validates a ZIP archive byte slice under a cumulative unpacked byte budget.
+pub fn parse_zip_with_limit(data: [u8], max_unpacked: u64) -> ZipContents fails { ZipError } {
+    let opts = zip_read_options(max_unpacked)
+    let archive = zip.Archive.from_bytes_with(data, opts) catch {
+        err => { fail map_zip_open_error(err, max_unpacked) }
+    }
+    let raw_entries = archive.entries()
+    let entries = Vec.with_capacity<ZipEntry>(raw_entries.len())
+    let total_bytes: u64 = 0u64
+
+    for i in 0..raw_entries.len() {
+        let meta = raw_entries[i]
+        let cpath = validate_zip_path(meta.path)?
+        let mode: u32 = meta.external_attrs >> 16u32
+        let ftype: u32 = mode & S_IFMT
+        let is_symlink: bool = ftype == S_IFLNK
+        if is_symlink && meta.path.ends_with("/") {
+            fail .InvalidPath { path: meta.path.clone() }
+        }
+        let is_dir: bool = !is_symlink && (meta.path.ends_with("/") || ftype == S_IFDIR)
+        let executable: bool = !is_dir && !is_symlink && ((mode & MODE_EXEC_ANY) != 0u32)
+
+        if is_dir {
+            // Still verify CRC/size of directory entries via `bytes_at`.
+            let _ = archive.bytes_at(i, opts) catch {
+                err => { fail map_zip_entry_error(err, meta.path, max_unpacked) }
+            }
+            entries.push(ZipEntry {
+                path: cpath,
+                kind: .Directory,
+                executable: false,
+                contents: Vec.new<u8>(),
+                link_target: "",
+            })
+        } else if is_symlink {
+            let payload = archive.bytes_at(i, opts) catch {
+                err => { fail map_zip_entry_error(err, meta.path, max_unpacked) }
+            }
+            let sz = payload.len()
+            if sz > max_unpacked - total_bytes {
+                fail .UnpackBudgetExceeded { path: meta.path.clone(), max_bytes: max_unpacked }
+            }
+            total_bytes += sz
+            let target = validate_symlink_bytes(meta.path, payload.view_of())?
+            entries.push(ZipEntry {
+                path: cpath,
+                kind: .Symlink,
+                executable: false,
+                contents: Vec.new<u8>(),
+                link_target: target,
+            })
+        } else {
+            let payload = archive.bytes_at(i, opts) catch {
+                err => { fail map_zip_entry_error(err, meta.path, max_unpacked) }
+            }
+            let sz = payload.len()
+            if sz > max_unpacked - total_bytes {
+                fail .UnpackBudgetExceeded { path: meta.path.clone(), max_bytes: max_unpacked }
+            }
+            total_bytes += sz
+            entries.push(ZipEntry {
+                path: cpath,
+                kind: .Regular,
+                executable: executable,
+                contents: payload,
+                link_target: "",
+            })
+        }
+    }
+
+    ZipContents { entries: entries }
+}
+
+/// Parses and validates a ZIP archive byte slice under `DEFAULT_MAX_UNPACKED`.
+pub fn parse_zip(data: [u8]) -> ZipContents fails { ZipError } {
+    parse_zip_with_limit(data, DEFAULT_MAX_UNPACKED)?
+}
+
+/// Unpacks parsed `ZipContents` into a `MemorySourceAccessor`.
+pub fn unpack_zip_contents_to_memory(
+    zc: ZipContents,
+) -> nix_util.memory_source_accessor.MemorySourceAccessor fails { ZipError } {
+    let acc = nix_util.memory_source_accessor.new()
+    acc.add_directory(nix_util.canon_path.root()) catch {
+        err => { fail .Accessor { err: err } }
+    }
+    for i in 0..zc.entries.len() {
+        let e = zc.entries[i]
+        if e.path.is_root() {
+            continue
+        }
+        match e.kind {
+            .Directory => {
+                acc.add_directory(e.path) catch {
+                    err => { fail .Accessor { err: err } }
+                }
+            }
+            .Regular => {
+                acc.add_file(e.path, e.contents.view_of(), e.executable) catch {
+                    err => { fail .Accessor { err: err } }
+                }
+            }
+            .Symlink => {
+                acc.add_symlink(e.path, e.link_target) catch {
+                    err => { fail .Accessor { err: err } }
+                }
+            }
+        }
+    }
+    acc
+}
+
+/// Parses and unpacks a ZIP archive into a `MemorySourceAccessor` with an explicit byte limit.
+pub fn unpack_zip_to_memory_with_limit(
+    data: [u8],
+    max_unpacked: u64,
+) -> nix_util.memory_source_accessor.MemorySourceAccessor fails { ZipError } {
+    let parsed = parse_zip_with_limit(data, max_unpacked)?
+    unpack_zip_contents_to_memory(parsed)?
+}
+
+/// Parses and unpacks a ZIP archive into a `MemorySourceAccessor` with `DEFAULT_MAX_UNPACKED`.
+pub fn unpack_zip_to_memory(
+    data: [u8],
+) -> nix_util.memory_source_accessor.MemorySourceAccessor fails { ZipError } {
+    unpack_zip_to_memory_with_limit(data, DEFAULT_MAX_UNPACKED)?
+}
+
+/// Unpacks a ZIP archive to `dest_dir` on the host filesystem.
+pub fn unpack_zip_to_path(
+    data: [u8],
+    dest_dir: str,
+) needs { std.sys.Fs } fails { ZipError } {
+    let acc = unpack_zip_to_memory(data)?
+    nix_util.fs_sink.restore_from_memory_to_path(
+        dest_dir,
+        acc,
+        nix_util.canon_path.root(),
+        false,
+    ) catch {
+        err => { fail .Sink { err: err } }
+    }
+}
+
+priv struct PreparedZipOut {
+    sort_key: str
+    archive_path: str
+    kind: ZipEntryKind
+    executable: bool
+    contents: Vec<u8>
+    link_target: str
+    deflate: bool
+}
+
+priv fn sort_prepared_zip(mut items: Vec<PreparedZipOut>) {
+    let n = items.len()
+    let i: u64 = 1u64
+    while i < n {
+        let j = i
+        while j > 0u64 && items[j].sort_key.cmp(items[j - 1u64].sort_key) == .Less {
+            let tmp = items[j - 1u64].clone()
+            items[j - 1u64] = items[j].clone()
+            items[j] = tmp
+            j -= 1u64
+        }
+        i += 1u64
+    }
+}
+
+priv fn build_zip_entry(item: PreparedZipOut) -> zip.Entry {
+    match item.kind {
+        .Directory => zip.Entry {
+            path: item.archive_path.clone(),
+            method: .Stored,
+            crc32: 0u32,
+            uncompressed_size: 0u64,
+            raw_compressed: Vec.new<u8>(),
+            version_made_by: UNIX_VERSION_MADE_BY,
+            external_attrs: (S_IFDIR | MODE_DIR_DEFAULT) << 16u32,
+        }
+        .Symlink => {
+            let payload: [u8] = item.link_target
+            let buf = std.bytes.Bytes.with_capacity(payload.len())
+            buf.push_bytes(payload)
+            zip.Entry {
+                path: item.archive_path.clone(),
+                method: .Stored,
+                crc32: std.hash.crc32(payload),
+                uncompressed_size: payload.len(),
+                raw_compressed: buf.into_vec(),
+                version_made_by: UNIX_VERSION_MADE_BY,
+                external_attrs: (S_IFLNK | MODE_SYMLINK_DEFAULT) << 16u32,
+            }
+        }
+        .Regular => {
+            let plain = item.contents.view_of()
+            let crc = std.hash.crc32(plain)
+            let mode: u32 = S_IFREG | (if item.executable { MODE_EXEC_DEFAULT } else { MODE_FILE_DEFAULT })
+            let (method, raw): (zip.Method, Vec<u8>) = if item.deflate {
+                (.Deflated, std.compress.deflate.deflate(plain))
+            } else {
+                let buf = std.bytes.Bytes.with_capacity(plain.len())
+                buf.push_bytes(plain)
+                (.Stored, buf.into_vec())
+            }
+            zip.Entry {
+                path: item.archive_path.clone(),
+                method: method,
+                crc32: crc,
+                uncompressed_size: plain.len(),
+                raw_compressed: raw,
+                version_made_by: UNIX_VERSION_MADE_BY,
+                external_attrs: mode << 16u32,
+            }
+        }
+    }
+}
+
+/// Builds a deterministic pure-Blood ZIP archive sorted by canonical path with Unix mode bits.
+pub fn create_zip_bytes(entries: [ZipOutEntry]) -> Vec<u8> fails { ZipError } {
+    let prepared = Vec.with_capacity<PreparedZipOut>(entries.len())
+    for i in 0..entries.len() {
+        let e = entries[i]
+        let cpath = validate_zip_path(e.path)?
+        if cpath.is_root() {
+            fail .InvalidPath { path: e.path.clone() }
+        }
+        let abs = cpath.abs()
+        let rel = abs[1..abs.len()].clone()
+        let archive_path = if e.kind == .Directory { "${rel}/" } else { rel.clone() }
+        if e.kind == .Symlink {
+            let lb: [u8] = e.link_target
+            let _ = validate_symlink_bytes(e.path, lb)?
+        }
+        let data_buf = std.bytes.Bytes.with_capacity(e.contents.len())
+        data_buf.push_bytes(e.contents.view_of())
+        prepared.push(PreparedZipOut {
+            sort_key: rel,
+            archive_path: archive_path,
+            kind: e.kind,
+            executable: e.executable,
+            contents: data_buf.into_vec(),
+            link_target: e.link_target.clone(),
+            deflate: e.deflate,
+        })
+    }
+    sort_prepared_zip(mut prepared)
+
+    let archive = zip.Archive.new()
+    for i in 0..prepared.len() {
+        let ze = build_zip_entry(prepared[i].clone())
+        archive.put_entry(move ze) catch {
+            err => { fail .Zip { err: err } }
+        }
+    }
+    archive.to_bytes()
+}
