@@ -141,6 +141,413 @@ pub fn read_file_text(path: str) -> str needs { std.sys.Fs } fails { CoreError }
     }
 }
 
+/// Reads all bytes from standard input until EOF.
+pub fn read_stdin_bytes() -> Vec<u8> needs { std.sys.Stdio } fails { CoreError } {
+    let buf = std.bytes.Bytes.new()
+    while true {
+        let n = std.sys.Stdio.read_in(mut buf) catch {
+            err => { fail .Io { op: "read stdin", err: err } }
+        }
+        if n == 0u64 {
+            break
+        }
+    }
+    buf.into_vec()
+}
+
+/// Reads UTF-8 text from standard input until EOF.
+pub fn read_stdin_text() -> str needs { std.sys.Stdio } fails { CoreError } {
+    let bytes = read_stdin_bytes()?
+    std.text.from_utf8_slice(bytes.view_of()) catch {
+        _ => { fail .Utf8 { path: "-" } }
+    }
+}
+
+/// Reads all bytes from `path`, or from standard input when `path == "-"`.
+pub fn read_input_bytes(path: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { CoreError } {
+    if path == "-" {
+        read_stdin_bytes()?
+    } else {
+        read_file_bytes(path)?
+    }
+}
+
+/// Reads UTF-8 text from `path`, or from standard input when `path == "-"`.
+pub fn read_input_text(path: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { CoreError } {
+    if path == "-" {
+        read_stdin_text()?
+    } else {
+        read_file_text(path)?
+    }
+}
+
+/// Writes `data` to `path`, either truncating or appending when `append` is true.
+pub fn write_file_mode(path: str, data: [u8], append: bool) needs { std.sys.Fs } fails { CoreError } {
+    let how = if append {
+        let exists = std.sys.Fs.exists(path) catch {
+            err => { fail .Io { op: "exists", err: err } }
+        }
+        if exists { std.sys.OpenHow.Append } else { std.sys.OpenHow.ReadWriteCreateTrunc }
+    } else {
+        std.sys.OpenHow.ReadWriteCreateTrunc
+    }
+    let fd = std.sys.Fs.open(path, how) catch {
+        err => { fail .Io { op: "open", err: err } }
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, data) catch {
+        err => { fail .Io { op: "write", err: err } }
+    }
+}
+
+/// Returns true for dotfiles (entries whose name starts with `.`).
+pub fn is_hidden_name(name: str) -> bool {
+    name.starts_with(".")
+}
+
+/// Formats a 10-character POSIX mode string (e.g. `drwxr-xr-x`, `-rw-r--r--`).
+pub fn format_mode(kind: std.sys.FileKind, mode: u16) -> str {
+    let type_ch = match kind {
+        .Dir => "d"
+        .Symlink => "l"
+        .File => "-"
+        .Other => "?"
+    }
+    let ur = if (mode & 256u16) != 0u16 { "r" } else { "-" }
+    let uw = if (mode & 128u16) != 0u16 { "w" } else { "-" }
+    let ux = if (mode & 2048u16) != 0u16 {
+        if (mode & 64u16) != 0u16 { "s" } else { "S" }
+    } else if (mode & 64u16) != 0u16 { "x" } else { "-" }
+    let gr = if (mode & 32u16) != 0u16 { "r" } else { "-" }
+    let gw = if (mode & 16u16) != 0u16 { "w" } else { "-" }
+    let gx = if (mode & 1024u16) != 0u16 {
+        if (mode & 8u16) != 0u16 { "s" } else { "S" }
+    } else if (mode & 8u16) != 0u16 { "x" } else { "-" }
+    let or_ = if (mode & 4u16) != 0u16 { "r" } else { "-" }
+    let ow = if (mode & 2u16) != 0u16 { "w" } else { "-" }
+    let ox = if (mode & 512u16) != 0u16 {
+        if (mode & 1u16) != 0u16 { "t" } else { "T" }
+    } else if (mode & 1u16) != 0u16 { "x" } else { "-" }
+    "${type_ch}${ur}${uw}${ux}${gr}${gw}${gx}${or_}${ow}${ox}"
+}
+
+/// Formats a single `ls -l` entry line.
+pub fn format_ls_long(kind: std.sys.FileKind, mode: u16, size: u64, name: str, link_target: Option<str>) -> str {
+    let m = format_mode(kind, mode)
+    match link_target {
+        .Some(tgt) => "${m} ${size} ${name} -> ${tgt}"
+        .None => "${m} ${size} ${name}"
+    }
+}
+
+/// Parses a 1..4 digit octal permission mode (`0000`..`7777`).
+pub fn parse_octal_mode(s: str) -> u32 fails { CoreError } {
+    if s.is_empty() {
+        fail .InvalidArg { msg: "invalid mode ''" }
+    }
+    let bv = std.bytes.of_str(s).view_of()
+    if bv.len() > 4u64 {
+        fail .InvalidArg { msg: "invalid mode '${s}'" }
+    }
+    let acc: u32 = 0u32
+    for i in 0u64..bv.len() {
+        let b = bv[i]
+        if b < 48u8 || b > 55u8 {
+            fail .InvalidArg { msg: "invalid octal mode '${s}'" }
+        }
+        acc = acc * 8u32 + (b - 48u8).to_u32()
+    }
+    if acc > 4095u32 {
+        fail .InvalidArg { msg: "mode out of range '${s}'" }
+    }
+    acc
+}
+
+/// Copies a directory tree `src` onto `dst`, merging when `dst` already exists as a directory.
+priv fn copy_tree_into(src: str, dst: str) needs { std.sys.Fs } fails { CoreError } {
+    let dst_exists = std.sys.Fs.exists(dst) catch {
+        err => { fail .Io { op: "exists", err: err } }
+    }
+    if !dst_exists {
+        nix_util.file_system.copy_file(src, dst, false) catch {
+            err => { fail .InvalidArg { msg: err.message() } }
+        }
+        return ()
+    }
+    let dst_st = std.sys.Fs.stat(dst) catch {
+        err => { fail .Io { op: "stat", err: err } }
+    }
+    if dst_st.kind != .Dir {
+        fail .InvalidArg { msg: "cannot overwrite non-directory '${dst}' with directory '${src}'" }
+    }
+    let entries = std.sys.Fs.list(src) catch {
+        err => { fail .Io { op: "list", err: err } }
+    }
+    for i in 0u64..entries.len() {
+        let name = entries[i].name
+        let cfrom = nix_util.fs_nar.join_path(src, name)
+        let cto = nix_util.fs_nar.join_path(dst, name)
+        let cst = std.sys.Fs.lstat(cfrom) catch {
+            err => { fail .Io { op: "lstat", err: err } }
+        }
+        if cst.kind == .Dir {
+            copy_tree_into(cfrom, cto)?
+        } else {
+            nix_util.file_system.copy_file(cfrom, cto, false) catch {
+                err => { fail .InvalidArg { msg: err.message() } }
+            }
+        }
+    }
+}
+
+/// Copies a file, symlink, or (with `recursive`) directory tree to `dst`.
+pub fn copy_path(src: str, dst: str, recursive: bool) needs { std.sys.Fs } fails { CoreError } {
+    let src_st = std.sys.Fs.lstat(src) catch {
+        err => { fail .Io { op: "lstat", err: err } }
+    }
+    if src_st.kind == .Dir && !recursive {
+        fail .InvalidArg { msg: "omitting directory '${src}' (use -r)" }
+    }
+    let target = dst.clone()
+    let maybe_dst: Option<std.sys.Stat> = try {
+        .Some(std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(dst))?)
+    } catch {
+        std.sys.IoError { kind, path: ep } => {
+            if kind == .NotFound || kind == .NotDir {
+                .None
+            } else {
+                fail .Io { op: "stat", err: std.sys.IoError { kind: kind, path: ep } }
+            }
+        }
+    }
+    if maybe_dst is .Some(ds) && ds.kind == .Dir {
+        target = nix_util.fs_nar.join_path(dst, base_name(src))
+    }
+    if src == target {
+        fail .InvalidArg { msg: "'${src}' and '${target}' are the same path" }
+    }
+    if src_st.kind == .Dir {
+        copy_tree_into(src, target)?
+    } else {
+        let deref = !recursive
+        nix_util.file_system.copy_file(src, target, deref) catch {
+            err => { fail .InvalidArg { msg: err.message() } }
+        }
+    }
+}
+
+priv fn decode_tr_atoms(spec: str) -> Vec<(u8, bool)> {
+    let out = Vec.new<(u8, bool)>()
+    let bv = std.bytes.of_str(spec).view_of()
+    let i: u64 = 0u64
+    while i < bv.len() {
+        let b = bv[i]
+        if b == 92u8 && i + 1u64 < bv.len() {
+            let nxt = bv[i + 1u64]
+            let decoded: u8 = if nxt == 110u8 { 10u8 }
+                else if nxt == 114u8 { 13u8 }
+                else if nxt == 116u8 { 9u8 }
+                else if nxt == 92u8 { 92u8 }
+                else if nxt == 48u8 { 0u8 }
+                else { nxt }
+            out.push((decoded, true))
+            i += 2u64
+        } else {
+            out.push((b, false))
+            i += 1u64
+        }
+    }
+    out
+}
+
+/// Expands a `tr` character set supporting escapes (`\n`, `\r`, `\t`, `\\`, `\0`, `\-`)
+/// and ascending byte ranges (`a-z`, `A-Z`, `0-9`).
+pub fn tr_expand_set(spec: str) -> Vec<u8> fails { CoreError } {
+    let atoms = decode_tr_atoms(spec)
+    let out = Vec.new<u8>()
+    let i: u64 = 0u64
+    while i < atoms.len() {
+        if i + 2u64 < atoms.len() && atoms[i + 1u64].0 == 45u8 && !atoms[i + 1u64].1 {
+            let lo = atoms[i].0
+            let hi = atoms[i + 2u64].0
+            if lo > hi {
+                fail .InvalidArg { msg: "tr: range endpoints out of order" }
+            }
+            let c: u32 = lo.to_u32()
+            while c <= hi.to_u32() {
+                out.push(c.to_u8())
+                c += 1u32
+            }
+            i += 3u64
+        } else {
+            out.push(atoms[i].0)
+            i += 1u64
+        }
+    }
+    out
+}
+
+/// Translates bytes in `input` mapping `set1` to `set2` (POSIX last-match and extend-last rules).
+pub fn tr_translate(input: [u8], set1: str, set2: str) -> Vec<u8> fails { CoreError } {
+    let s1 = tr_expand_set(set1)?
+    let s2 = tr_expand_set(set2)?
+    let out = Vec.with_capacity<u8>(input.len())
+    if s1.is_empty() {
+        for i in 0u64..input.len() {
+            out.push(input[i])
+        }
+        return out
+    }
+    if s2.is_empty() {
+        fail .InvalidArg { msg: "when not truncating set1, string2 must be non-empty" }
+    }
+    let last_s2 = s2[s2.len() - 1u64]
+    for i in 0u64..input.len() {
+        let b = input[i]
+        let found: Option<u64> = .None
+        let j = s1.len()
+        while j > 0u64 {
+            j -= 1u64
+            if s1[j] == b {
+                found = .Some(j)
+                break
+            }
+        }
+        match found {
+            .Some(idx) => {
+                if idx < s2.len() {
+                    out.push(s2[idx])
+                } else {
+                    out.push(last_s2)
+                }
+            }
+            .None => {
+                out.push(b)
+            }
+        }
+    }
+    out
+}
+
+/// Deletes any byte in `input` that appears in `set1`.
+pub fn tr_delete(input: [u8], set1: str) -> Vec<u8> fails { CoreError } {
+    let s1 = tr_expand_set(set1)?
+    let out = Vec.with_capacity<u8>(input.len())
+    for i in 0u64..input.len() {
+        let b = input[i]
+        let drop = for j in 0u64..s1.len() {
+            if s1[j] == b {
+                break true
+            }
+        } else {
+            false
+        }
+        if !drop {
+            out.push(b)
+        }
+    }
+    out
+}
+
+/// Parses a `KEY=VALUE` argument on the first `=`. Returns `.None` if no `=` or empty key.
+pub fn split_env_assignment(arg: str) -> Option<(str, str)> {
+    let bv = std.bytes.of_str(arg).view_of()
+    let eq: Option<u64> = .None
+    for i in 0u64..bv.len() {
+        if bv[i] == 61u8 {
+            eq = .Some(i)
+            break
+        }
+    }
+    match eq {
+        .Some(pos) => {
+            if pos == 0u64 {
+                .None
+            } else {
+                .Some((arg[0u64..pos].clone(), arg[pos + 1u64..bv.len()].clone()))
+            }
+        }
+        .None => .None
+    }
+}
+
+/// Merges `overrides` onto `base` (or empty when `ignore_env` is true) and formats `KEY=VALUE` lines.
+pub fn apply_env_overrides(base: [(str, str)], overrides: [(str, str)], ignore_env: bool) -> Vec<str> {
+    let pairs = Vec.new<(str, str)>()
+    if !ignore_env {
+        for i in 0u64..base.len() {
+            let (k, v) = base[i]
+            pairs.push((k.clone(), v.clone()))
+        }
+    }
+    for i in 0u64..overrides.len() {
+        let (ok, ov) = overrides[i]
+        let replaced = for j in 0u64..pairs.len() {
+            if pairs[j].0 == ok {
+                pairs[j] = (ok.clone(), ov.clone())
+                break true
+            }
+        } else {
+            false
+        }
+        if !replaced {
+            pairs.push((ok.clone(), ov.clone()))
+        }
+    }
+    let out = Vec.with_capacity<str>(pairs.len())
+    for i in 0u64..pairs.len() {
+        let (k, v) = pairs[i]
+        out.push("${k}=${v}")
+    }
+    out
+}
+
+priv fn is_exec_candidate(path: str) -> bool needs { std.sys.Fs } {
+    let st_opt: Option<std.sys.Stat> = try {
+        .Some(std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?)
+    } catch {
+        std.sys.IoError { kind, .. } => match kind {
+            .NotFound => .None
+            .Denied => .None
+            .NotDir => .None
+            .IsDir => .None
+            .NotPermitted => .None
+            .Invalid => .None
+            .Exists => .None
+            .NotEmpty => .None
+            .TimedOut => .None
+            .BrokenPipe => .None
+            .UnexpectedEof => .None
+            .WouldBlock => .None
+            .Other { .. } => .None
+        }
+    }
+    match st_opt {
+        .Some(info) => info.kind == .File && (info.mode & 73u16) != 0u16
+        .None => false
+    }
+}
+
+/// Searches `path_env` (colon-separated) for an executable regular file named `name`.
+/// Uses `std.sys.Fs.stat_follow_os` to follow symlinks (e.g. NixOS `/usr/bin/sh`).
+pub fn find_in_path(name: str, path_env: str) -> Option<str> needs { std.sys.Fs } {
+    if name.is_empty() {
+        return .None
+    }
+    if name.contains("/") {
+        return if is_exec_candidate(name) { .Some(name.clone()) } else { .None }
+    }
+    let dirs = std.text.split(path_env, ":")
+    for i in 0u64..dirs.len() {
+        let dir = if dirs[i].is_empty() { "." } else { dirs[i] }
+        let candidate = nix_util.fs_nar.join_path(dir, name)
+        if is_exec_candidate(candidate) {
+            return .Some(candidate)
+        }
+    }
+    .None
+}
+
 /// Options controlling `sort_lines`.
 @derive(Copy, Eq, Show)
 pub struct SortOptions {

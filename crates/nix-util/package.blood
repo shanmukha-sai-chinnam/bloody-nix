@@ -1,5 +1,5 @@
 Package {
     name: "nix_util"
     version: "0.1.0"
-    deps: [Dep { name: "brotli", source: .Blood }]
+    deps: [Dep { name: "brotli", source: .Blood }, Dep { name: "xz", source: .Blood }]
 }

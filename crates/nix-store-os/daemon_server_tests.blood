@@ -225,3 +225,245 @@ test "daemon_server rejects oversized collection count (OOM DoS guard)" {
         assert rejected
     }
 }
+
+priv fn expect_daemon_remote_err(
+    client_fd: std.os.Fd,
+    proto_c: u64,
+    needle: str,
+) needs { std.os.Libc } {
+    let got_err = try {
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+        false
+    } catch {
+        nix_store_os.uds_remote_store.DaemonError.RemoteError { message } => message.contains(needle)
+        err => {
+            assert false
+            false
+        }
+    }
+    assert got_err
+}
+
+priv fn send_add_text_req(
+    client_fd: std.os.Fd,
+    suffix: str,
+    content: str,
+    refs: [str],
+    repair: u64,
+) needs { std.sys.Fs } fails { nix_util_os.stream_descriptor.StreamFdError } {
+    let w = nix_util.serialise.writer()
+    w.write_u64_le(8u64)
+    w.write_str(suffix)
+    w.write_str(content)
+    w.write_strings(refs)
+    w.write_u64_le(repair)
+    let req = w.into_vec()
+    nix_util_os.stream_descriptor.write_all_fd(client_fd, req.view_of())?
+}
+
+priv fn send_verify_req(
+    client_fd: std.os.Fd,
+    check_contents: u64,
+    repair: u64,
+) needs { std.sys.Fs } fails { nix_util_os.stream_descriptor.StreamFdError } {
+    let w = nix_util.serialise.writer_with_capacity(24u64)
+    w.write_u64_le(35u64)
+    w.write_u64_le(check_contents)
+    w.write_u64_le(repair)
+    let req = w.into_vec()
+    nix_util_os.stream_descriptor.write_all_fd(client_fd, req.view_of())?
+}
+
+priv fn send_optimise_req(
+    client_fd: std.os.Fd,
+) needs { std.sys.Fs } fails { nix_util_os.stream_descriptor.StreamFdError } {
+    let w = nix_util.serialise.writer_with_capacity(8u64)
+    w.write_u64_le(34u64)
+    let req = w.into_vec()
+    nix_util_os.stream_descriptor.write_all_fd(client_fd, req.view_of())?
+}
+
+test "daemon_server AddTextToStore, VerifyStore, and OptimiseStore over Unix pair" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Unix.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("bnix-daemon-j2-")?
+        defer tmp.close_quiet()
+        let store_dir = tmp.join("store")?
+        nix_util.file_system.create_dirs(store_dir)?
+        defer {
+            let _ = try {
+                nix_store_os.posix_fs_canonicalise.make_writable_tree(store_dir)?
+                true
+            } catch {
+                nix_store_os.posix_fs_canonicalise.CanonicaliseError.UnsupportedFileType { .. }
+                | nix_store_os.posix_fs_canonicalise.CanonicaliseError.Errno { .. }
+                | nix_store_os.posix_fs_canonicalise.CanonicaliseError.Io { .. } => false
+            }
+        }
+
+        let store_cfg = nix_store.store_dir_config.with_store_dir(store_dir)
+        let srv_cfg = default_config(store_cfg)
+        let db = nix_store_os.sqlite_store.open_memory_rw()?
+        defer nix_store_os.sqlite_store.SqliteStore.close(move db)
+        db.init_schema(true)?
+
+        let (client_fd, server_fd) = std.sys.Unix.pair()?
+        defer std.sys.Fs.close_quiet(move client_fd)
+        defer std.sys.Fs.close_quiet(move server_fd)
+        let proto_c = nix_store.worker_protocol.PROTOCOL_VERSION
+
+        // Handshake
+        let c_greet = nix_store.worker_protocol.encode_client_greeting(proto_c)
+        nix_util_os.stream_descriptor.write_all_fd(client_fd, c_greet.view_of())?
+        let empty = Vec.new<str>()
+        let c_feats = nix_store.worker_protocol.encode_client_features(empty.view_of())
+        nix_util_os.stream_descriptor.write_all_fd(client_fd, c_feats.view_of())?
+        let c_post = nix_store.worker_protocol.encode_post_handshake(proto_c)
+        nix_util_os.stream_descriptor.write_all_fd(client_fd, c_post.view_of())?
+        let negotiated = serve_handshake_fd(server_fd, srv_cfg)?
+        assert negotiated == proto_c
+        let _sg = nix_util_os.stream_descriptor.read_exact_fd(client_fd, 16u64)?
+        let _sf = nix_store_os.uds_remote_store.read_strings_fd(client_fd, "daemon_features")?
+        let _sv = nix_store_os.uds_remote_store.read_string_fd(client_fd, "daemon_nix_version")?
+        let _st = nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)?
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+
+        let payload = "identical-daemon-payload-j2"
+        let content_hash = nix_util.hash.hash_str(.SHA256, payload)
+        let expected_sp1 = store_cfg.make_fixed_output_path_from_ca(
+            "hello.txt",
+            .Text { hash: content_hash.clone(), references: [] },
+        )?
+        let expected_p1 = store_cfg.print_store_path(expected_sp1)
+
+        // AddTextToStore (8): happy path without references.
+        send_add_text_req(client_fd, "hello.txt", payload, empty.view_of(), 0u64)?
+        assert serve_one_op(server_fd, proto_c, mut db, srv_cfg)?
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+        let got_p1 = nix_store_os.uds_remote_store.read_string_fd(client_fd, "add_text_p1")?
+        assert got_p1 == expected_p1
+        assert nix_util.file_system.read_file_str(got_p1)? == payload
+        let st1_before = std.sys.Fs.lstat(got_p1)?
+        assert (st1_before.mode & 0o777u16) == 0o444u16
+        assert db.is_valid(store_cfg, expected_sp1)?
+        let .Some(info1) = db.query_path_info(store_cfg, expected_sp1)? else {
+            assert false
+            return
+        }
+        assert info1.ca == .Some(nix_store.content_address.ContentAddress { method: .Text, hash: content_hash.clone() })
+        assert info1.nar_hash == nix_util.fs_nar.hash_fs_path(got_p1, .SHA256)?
+
+        // AddTextToStore (8): idempotent re-add returns the same store path.
+        send_add_text_req(client_fd, "hello.txt", payload, empty.view_of(), 0u64)?
+        assert serve_one_op(server_fd, proto_c, mut db, srv_cfg)?
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+        assert nix_store_os.uds_remote_store.read_string_fd(client_fd, "add_text_idem")? == expected_p1
+
+        // AddTextToStore (8): second object with identical bytes + duplicate ref (deduped).
+        let dup_refs: [str; 2] = [expected_p1.clone(), expected_p1.clone()]
+        let expected_sp2 = store_cfg.make_fixed_output_path_from_ca(
+            "hello-copy.txt",
+            .Text { hash: content_hash.clone(), references: [expected_sp1.clone()] },
+        )?
+        let expected_p2 = store_cfg.print_store_path(expected_sp2)
+        send_add_text_req(client_fd, "hello-copy.txt", payload, dup_refs, 0u64)?
+        assert serve_one_op(server_fd, proto_c, mut db, srv_cfg)?
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+        let got_p2 = nix_store_os.uds_remote_store.read_string_fd(client_fd, "add_text_p2")?
+        assert got_p2 == expected_p2
+        let .Some(info2) = db.query_path_info(store_cfg, expected_sp2)? else {
+            assert false
+            return
+        }
+        assert info2.references.len() == 1u64
+        assert info2.references[0] == expected_sp1
+
+        // AddTextToStore negative cases: traversal, slash, dot, NUL, outside-store ref, missing ref.
+        send_add_text_req(client_fd, "../evil", payload, empty.view_of(), 0u64)?
+        assert serve_one_op(server_fd, proto_c, mut db, srv_cfg)?
+        expect_daemon_remote_err(client_fd, proto_c, "illegal")
+
+        send_add_text_req(client_fd, "a/b", payload, empty.view_of(), 0u64)?
+        assert serve_one_op(server_fd, proto_c, mut db, srv_cfg)?
+        expect_daemon_remote_err(client_fd, proto_c, "illegal")
+
+        send_add_text_req(client_fd, "..", payload, empty.view_of(), 0u64)?
+        assert serve_one_op(server_fd, proto_c, mut db, srv_cfg)?
+        expect_daemon_remote_err(client_fd, proto_c, "must not be '..'")
+
+        let nul_name = std.bytes.Bytes.new()
+        nul_name.push_str("bad")
+        nul_name.push_byte(0u8)
+        nul_name.push_str("name")
+        let nul_w = nix_util.serialise.writer()
+        nul_w.write_u64_le(8u64)
+        nul_w.write_bytes_framed(nul_name.view_of())
+        nul_w.write_str(payload)
+        nul_w.write_strings(empty.view_of())
+        nul_w.write_u64_le(0u64)
+        let nul_req = nul_w.into_vec()
+        nix_util_os.stream_descriptor.write_all_fd(client_fd, nul_req.view_of())?
+        assert serve_one_op(server_fd, proto_c, mut db, srv_cfg)?
+        expect_daemon_remote_err(client_fd, proto_c, "illegal")
+
+        let bad_refs: [str; 1] = ["/etc/passwd"]
+        send_add_text_req(client_fd, "bad-ref.txt", payload, bad_refs, 0u64)?
+        assert serve_one_op(server_fd, proto_c, mut db, srv_cfg)?
+        expect_daemon_remote_err(client_fd, proto_c, "not in the Nix store")
+
+        let missing_ref: [str; 1] = ["${store_dir}/11111111111111111111111111111111-missing"]
+        send_add_text_req(client_fd, "dangling.txt", payload, missing_ref, 0u64)?
+        assert serve_one_op(server_fd, proto_c, mut db, srv_cfg)?
+        expect_daemon_remote_err(client_fd, proto_c, "is not valid")
+
+        // VerifyStore (35): clean store returns 0 (both metadata-only and checkContents).
+        send_verify_req(client_fd, 0u64, 0u64)?
+        assert serve_one_op(server_fd, proto_c, mut db, srv_cfg)?
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+        assert nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)? == 0u64
+
+        send_verify_req(client_fd, 1u64, 0u64)?
+        assert serve_one_op(server_fd, proto_c, mut db, srv_cfg)?
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+        assert nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)? == 0u64
+
+        // OptimiseStore (34): hard-links identical files through <store_dir>/.links.
+        let st2_before = std.sys.Fs.lstat(got_p2)?
+        assert st1_before.inode != st2_before.inode
+
+        send_optimise_req(client_fd)?
+        assert serve_one_op(server_fd, proto_c, mut db, srv_cfg)?
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+        assert nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)? == 1u64
+
+        let st1_after = std.sys.Fs.lstat(got_p1)?
+        let st2_after = std.sys.Fs.lstat(got_p2)?
+        assert st1_after.inode == st2_after.inode
+
+        send_verify_req(client_fd, 1u64, 0u64)?
+        assert serve_one_op(server_fd, proto_c, mut db, srv_cfg)?
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+        assert nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)? == 0u64
+
+        // VerifyStore (35): tampered file detected when checkContents = 1.
+        // Replace p1 with a separate file (do not mutate p2 through hard link).
+        nix_util.file_system.unlink(got_p1)?
+        nix_util.file_system.write_file_str(got_p1, "tampered-daemon-bytes", 0o444u32, false)?
+
+        send_verify_req(client_fd, 0u64, 0u64)?
+        assert serve_one_op(server_fd, proto_c, mut db, srv_cfg)?
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+        assert nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)? == 0u64
+
+        send_verify_req(client_fd, 1u64, 0u64)?
+        assert serve_one_op(server_fd, proto_c, mut db, srv_cfg)?
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+        assert nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)? == 1u64
+
+        // VerifyStore (35): missing file detected even when checkContents = 0.
+        nix_util.file_system.unlink(got_p1)?
+        send_verify_req(client_fd, 0u64, 0u64)?
+        assert serve_one_op(server_fd, proto_c, mut db, srv_cfg)?
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+        assert nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)? == 1u64
+    }
+}

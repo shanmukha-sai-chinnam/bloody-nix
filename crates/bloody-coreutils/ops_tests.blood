@@ -78,3 +78,200 @@ test "sort_lines, uniq_lines, cut_field, and seq_lines cover normal and boundary
     }
     assert bad_step
 }
+
+test "read_stdin_bytes, read_stdin_text, and read_input_* stream from stdin" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs() } {
+        std.sys.Stdio.Capture.feed_text("hello\nworld\n")
+        let s = read_input_text("-")?
+        assert s == "hello\nworld\n"
+    }
+    provide { std.sys.Stdio.Capture, std.sys.MemFs() } {
+        let raw = Vec.new<u8>()
+        raw.push(0u8)
+        raw.push(255u8)
+        raw.push(65u8)
+        std.sys.Stdio.Capture.feed(raw.view_of())
+        let got = read_input_bytes("-")?
+        assert got.len() == 3u64 && got[0] == 0u8 && got[1] == 255u8 && got[2] == 65u8
+    }
+    provide { std.sys.Stdio.Capture } {
+        let bad = Vec.new<u8>()
+        bad.push(255u8)
+        std.sys.Stdio.Capture.feed(bad.view_of())
+        let is_utf8_err = try {
+            let _ = read_stdin_text()?
+            false
+        } catch {
+            CoreError.Utf8 { .. } => true
+            CoreError.InvalidArg { .. } => false
+            CoreError.Io { .. } => false
+        }
+        assert is_utf8_err
+    }
+}
+
+test "format_mode, format_ls_long, is_hidden_name, and parse_octal_mode" {
+    assert is_hidden_name(".env")
+    assert is_hidden_name(".")
+    assert !is_hidden_name("env")
+    assert !is_hidden_name("")
+
+    assert format_mode(.File, 420u16) == "-rw-r--r--"
+    assert format_mode(.Dir, 493u16) == "drwxr-xr-x"
+    assert format_mode(.Symlink, 511u16) == "lrwxrwxrwx"
+    assert format_mode(.Other, 0u16) == "?---------"
+    assert format_mode(.File, 2541u16) == "-rwsr-xr-x"
+    assert format_mode(.Dir, 1023u16) == "drwxrwxrwt"
+
+    assert format_ls_long(.File, 420u16, 12u64, "notes.txt", .None) == "-rw-r--r-- 12 notes.txt"
+    assert format_ls_long(.Symlink, 511u16, 3u64, "lnk", .Some("dst")) == "lrwxrwxrwx 3 lnk -> dst"
+
+    assert parse_octal_mode("0")? == 0u32
+    assert parse_octal_mode("644")? == 420u32
+    assert parse_octal_mode("0755")? == 493u32
+    assert parse_octal_mode("7777")? == 4095u32
+
+    let bad_modes = ["", "8", "0999", "00755", "rwx"]
+    for i in 0u64..bad_modes.len() {
+        let failed = try {
+            let _ = parse_octal_mode(bad_modes[i])?
+            false
+        } catch {
+            CoreError.InvalidArg { .. } => true
+            CoreError.Io { .. } => false
+            CoreError.Utf8 { .. } => false
+        }
+        assert failed
+    }
+}
+
+test "tr_expand_set, tr_translate, and tr_delete match POSIX rules" {
+    let lower = tr_expand_set("a-c")?
+    assert lower.len() == 3u64 && lower[0] == 97u8 && lower[1] == 98u8 && lower[2] == 99u8
+
+    let esc = tr_expand_set("\\n\\t\\r\\\\\\0\\-")?
+    assert esc.len() == 6u64
+    assert esc[0] == 10u8 && esc[1] == 9u8 && esc[2] == 13u8
+    assert esc[3] == 92u8 && esc[4] == 0u8 && esc[5] == 45u8
+
+    let up = tr_translate(std.bytes.of_str("Hello, world! 42").view_of(), "a-z", "A-Z")?
+    assert std.text.from_utf8_slice(up.view_of())? == "HELLO, WORLD! 42"
+
+    // POSIX extend-last rule for shorter set2
+    let ext = tr_translate(std.bytes.of_str("abcde").view_of(), "a-e", "XY")?
+    assert std.text.from_utf8_slice(ext.view_of())? == "XYYYY"
+
+    // POSIX last-match rule for duplicate bytes in set1
+    let last_m = tr_translate(std.bytes.of_str("a").view_of(), "aa", "12")?
+    assert std.text.from_utf8_slice(last_m.view_of())? == "2"
+
+    // Empty set1 returns input unchanged
+    let same = tr_translate(std.bytes.of_str("keep").view_of(), "", "x")?
+    assert std.text.from_utf8_slice(same.view_of())? == "keep"
+
+    // Delete vowels and digits
+    let del = tr_delete(std.bytes.of_str("a1b2e3i4o5u6z").view_of(), "aeiou0-9")?
+    assert std.text.from_utf8_slice(del.view_of())? == "bz"
+
+    let bad_range = try {
+        let _ = tr_expand_set("z-a")?
+        false
+    } catch {
+        CoreError.InvalidArg { .. } => true
+        CoreError.Io { .. } => false
+        CoreError.Utf8 { .. } => false
+    }
+    assert bad_range
+
+    let bad_empty_s2 = try {
+        let _ = tr_translate(std.bytes.of_str("abc").view_of(), "a", "")?
+        false
+    } catch {
+        CoreError.InvalidArg { .. } => true
+        CoreError.Io { .. } => false
+        CoreError.Utf8 { .. } => false
+    }
+    assert bad_empty_s2
+}
+
+test "split_env_assignment and apply_env_overrides handle inheritance, overrides, and -i" {
+    assert split_env_assignment("FOO=bar") == .Some(("FOO", "bar"))
+    assert split_env_assignment("FOO=a=b=c") == .Some(("FOO", "a=b=c"))
+    assert split_env_assignment("EMPTY=") == .Some(("EMPTY", ""))
+    assert split_env_assignment("=noval") == .None
+    assert split_env_assignment("NOEQ") == .None
+
+    let base = [("A", "1"), ("B", "2")]
+    let ov = [("B", "20"), ("C", "3")]
+    let merged = apply_env_overrides(base, ov, false)
+    assert merged.len() == 3u64
+    assert merged[0] == "A=1" && merged[1] == "B=20" && merged[2] == "C=3"
+
+    let clean = apply_env_overrides(base, ov, true)
+    assert clean.len() == 2u64
+    assert clean[0] == "B=20" && clean[1] == "C=3"
+}
+
+test "copy_path, write_file_mode, and find_in_path work against TempDir" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        std.test.with_temp_dir("bnix-j3-coreutils") { root =>
+            let src = nix_util.fs_nar.join_path(root, "src")
+            let sub = nix_util.fs_nar.join_path(src, "sub")
+            std.sys.Fs.make_dir_all(sub)?
+            let a_txt = nix_util.fs_nar.join_path(sub, "a.txt")
+            let hi = std.bytes.of_str("hi")
+            write_file_mode(a_txt, hi.view_of(), false)?
+            write_file_mode(a_txt, std.bytes.of_str("!\n").view_of(), true)?
+            assert read_file_text(a_txt)? == "hi!\n"
+
+            // Append creates missing file
+            let log_txt = nix_util.fs_nar.join_path(root, "log.txt")
+            write_file_mode(log_txt, std.bytes.of_str("one\n").view_of(), true)?
+            write_file_mode(log_txt, std.bytes.of_str("two\n").view_of(), true)?
+            assert read_file_text(log_txt)? == "one\ntwo\n"
+
+            // Non-recursive copy of directory fails
+            let dst = nix_util.fs_nar.join_path(root, "dst")
+            let dir_err = try {
+                copy_path(src, dst, false)?
+                false
+            } catch {
+                CoreError.InvalidArg { .. } => true
+                CoreError.Io { .. } => false
+                CoreError.Utf8 { .. } => false
+            }
+            assert dir_err
+
+            // Recursive copy to new dir
+            copy_path(src, dst, true)?
+            assert read_file_text(nix_util.fs_nar.join_path(nix_util.fs_nar.join_path(dst, "sub"), "a.txt"))? == "hi!\n"
+
+            // Recursive copy into existing dir places src basename inside it
+            let existing = nix_util.fs_nar.join_path(root, "existing")
+            std.sys.Fs.create_dir(existing)?
+            copy_path(src, existing, true)?
+            assert read_file_text(nix_util.fs_nar.join_path(nix_util.fs_nar.join_path(nix_util.fs_nar.join_path(existing, "src"), "sub"), "a.txt"))? == "hi!\n"
+
+            // find_in_path checks executable bit (and verifies set_file_mode works via pure std.sys.Fs)
+            let bin1 = nix_util.fs_nar.join_path(root, "bin1")
+            let bin2 = nix_util.fs_nar.join_path(root, "bin2")
+            std.sys.Fs.make_dir_all(bin1)?
+            std.sys.Fs.make_dir_all(bin2)?
+            let t1 = nix_util.fs_nar.join_path(bin1, "tool")
+            let t2 = nix_util.fs_nar.join_path(bin2, "tool")
+            let tlink = nix_util.fs_nar.join_path(bin1, "tool-link")
+            write_file_mode(t1, std.bytes.of_str("#!/bin/sh\n").view_of(), false)?
+            write_file_mode(t2, std.bytes.of_str("#!/bin/sh\n").view_of(), false)?
+            let fd = std.sys.Fs.open(t2, .Read)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.set_file_mode(fd, 493u32)?
+            std.sys.Fs.symlink(t2, tlink)?
+            let path_env = "${bin1}:${bin2}"
+            assert find_in_path("tool", path_env) == .Some(t2.clone())
+            assert find_in_path("tool-link", path_env) == .Some(tlink)
+            assert find_in_path(t2, "") == .Some(t2.clone())
+            assert find_in_path(t1, "") == .None
+            assert find_in_path("missing", path_env) == .None
+        }?
+    }
+}
