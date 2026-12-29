@@ -1,0 +1,737 @@
+namespace bloody_coreutils.archive_ops
+
+// Pure-Blood, zero-C-FFI archive and compression helpers for `tar`, `gzip`,
+// `gunzip`, and `zcat` in `bloody-coreutils`.
+// Reuses `nix_util.tar_writer`, `nix_util.tarfile`, `nix_util.compression`,
+// `nix_util.compression_algo`, `nix_util.filename`, `nix_util.fs_nar`, and
+// `bloody_coreutils.ops`.
+
+/// Operation mode for `tar`.
+@derive(Copy, Eq, Show)
+pub enum TarMode {
+    Create
+    Extract
+    List
+}
+
+/// Parsed command-line options for `tar`.
+@derive(Eq, Show)
+pub struct TarOptions {
+    pub mode: TarMode
+    pub archive_path: str
+    pub compression: Option<nix_util.compression_algo.CompressionAlgo>
+    pub chdir: str
+    pub verbose: bool
+    pub paths: Vec<str>
+}
+
+/// Which gzip-family command name was invoked.
+@derive(Copy, Eq, Show)
+pub enum GzipInvocation {
+    Gzip
+    Gunzip
+    Zcat
+}
+
+/// Parsed command-line options for `gzip` / `gunzip` / `zcat`.
+@derive(Eq, Show)
+pub struct GzipOptions {
+    pub decompress: bool
+    pub to_stdout: bool
+    pub keep: bool
+    pub files: Vec<str>
+}
+
+priv fn invalid_arg(msg: str) -> bloody_coreutils.ops.CoreError {
+    bloody_coreutils.ops.CoreError.InvalidArg { msg: msg.clone() }
+}
+
+priv fn set_tar_mode(
+    cur: Option<TarMode>,
+    next: TarMode,
+) -> Option<TarMode> fails { bloody_coreutils.ops.CoreError } {
+    match cur {
+        .None => .Some(next)
+        .Some(existing) => {
+            if existing == next {
+                .Some(existing)
+            } else {
+                fail invalid_arg("tar: cannot specify more than one mode (-c, -x, -t)")
+            }
+        }
+    }
+}
+
+priv fn parse_tar_opt_value(
+    args: [str],
+    idx: u64,
+    attached: str,
+    flag_label: str,
+) -> (str, u64) fails { bloody_coreutils.ops.CoreError } {
+    if !attached.is_empty() {
+        return (attached.clone(), idx + 1u64)
+    }
+    if idx + 1u64 >= args.len() {
+        fail invalid_arg("tar: option '${flag_label}' requires an argument")
+    }
+    (args[idx + 1u64].clone(), idx + 2u64)
+}
+
+/// Parses `tar` arguments (excluding the command name itself).
+/// Supports `-c`, `-x`, `-t`, `-f FILE`, `-z`, `-J`, `--zstd`, `-C DIR`, `-v`,
+/// combined short flag clusters (e.g. `-czf`, `-xzf`, `-tvf`), long aliases, and `--`.
+pub fn parse_tar_flags(args: [str]) -> TarOptions fails { bloody_coreutils.ops.CoreError } {
+    let mode_opt: Option<TarMode> = .None
+    let archive_path = "-"
+    let compression: Option<nix_util.compression_algo.CompressionAlgo> = .None
+    let chdir = "."
+    let verbose = false
+    let paths = Vec.new<str>()
+
+    let i: u64 = 0u64
+    let after_ddash = false
+    while i < args.len() {
+        let a = args[i]
+        if after_ddash {
+            paths.push(a.clone())
+            i += 1u64
+            continue
+        }
+        if a == "--" {
+            after_ddash = true
+            i += 1u64
+            continue
+        }
+        if a == "--create" {
+            mode_opt = set_tar_mode(mode_opt, .Create)?
+            i += 1u64
+        } else if a == "--extract" || a == "--get" {
+            mode_opt = set_tar_mode(mode_opt, .Extract)?
+            i += 1u64
+        } else if a == "--list" {
+            mode_opt = set_tar_mode(mode_opt, .List)?
+            i += 1u64
+        } else if a == "--gzip" {
+            compression = .Some(.Gzip)
+            i += 1u64
+        } else if a == "--xz" {
+            compression = .Some(.Xz)
+            i += 1u64
+        } else if a == "--zstd" {
+            compression = .Some(.Zstd)
+            i += 1u64
+        } else if a == "--verbose" {
+            verbose = true
+            i += 1u64
+        } else if a == "--file" {
+            let (val, next_i) = parse_tar_opt_value(args, i, "", "--file")?
+            archive_path = val
+            i = next_i
+        } else if a.starts_with("--file=") {
+            let val = a[7u64..a.len()].clone()
+            if val.is_empty() {
+                fail invalid_arg("tar: option '--file' requires a non-empty argument")
+            }
+            archive_path = val
+            i += 1u64
+        } else if a == "--directory" {
+            let (val, next_i) = parse_tar_opt_value(args, i, "", "--directory")?
+            chdir = val
+            i = next_i
+        } else if a.starts_with("--directory=") {
+            let val = a[12u64..a.len()].clone()
+            if val.is_empty() {
+                fail invalid_arg("tar: option '--directory' requires a non-empty argument")
+            }
+            chdir = val
+            i += 1u64
+        } else if a.starts_with("-") && a.len() > 1u64 && !a.starts_with("--") {
+            let bv = std.bytes.of_str(a).view_of()
+            let k: u64 = 1u64
+            let next_i = i + 1u64
+            while k < bv.len() {
+                let ch = bv[k]
+                if ch == 'c' {
+                    mode_opt = set_tar_mode(mode_opt, .Create)?
+                    k += 1u64
+                } else if ch == 'x' {
+                    mode_opt = set_tar_mode(mode_opt, .Extract)?
+                    k += 1u64
+                } else if ch == 't' {
+                    mode_opt = set_tar_mode(mode_opt, .List)?
+                    k += 1u64
+                } else if ch == 'z' {
+                    compression = .Some(.Gzip)
+                    k += 1u64
+                } else if ch == 'J' {
+                    compression = .Some(.Xz)
+                    k += 1u64
+                } else if ch == 'v' {
+                    verbose = true
+                    k += 1u64
+                } else if ch == 'f' {
+                    let rest = if k + 1u64 < bv.len() { a[(k + 1u64)..a.len()].clone() } else { "" }
+                    let (val, ni) = parse_tar_opt_value(args, i, rest, "-f")?
+                    archive_path = val
+                    next_i = ni
+                    break
+                } else if ch == 'C' {
+                    let rest = if k + 1u64 < bv.len() { a[(k + 1u64)..a.len()].clone() } else { "" }
+                    let (val, ni) = parse_tar_opt_value(args, i, rest, "-C")?
+                    chdir = val
+                    next_i = ni
+                    break
+                } else {
+                    fail invalid_arg("tar: invalid option '${a}'")
+                }
+            }
+            i = next_i
+        } else if a.starts_with("--") {
+            fail invalid_arg("tar: unrecognized option '${a}'")
+        } else {
+            paths.push(a.clone())
+            i += 1u64
+        }
+    }
+
+    let .Some(mode) = mode_opt else {
+        fail invalid_arg("tar: must specify one of -c, -x, or -t")
+    }
+    if chdir.is_empty() {
+        fail invalid_arg("tar: directory for -C must not be empty")
+    }
+    if mode == .Create && paths.len() == 0u64 {
+        fail invalid_arg("tar: no input paths specified for -c")
+    }
+    TarOptions {
+        mode: mode,
+        archive_path: archive_path,
+        compression: compression,
+        chdir: chdir,
+        verbose: verbose,
+        paths: paths,
+    }
+}
+
+/// Parses `gzip` / `gunzip` / `zcat` arguments (excluding the command name itself).
+pub fn parse_gzip_flags(
+    args: [str],
+    invocation: GzipInvocation,
+) -> GzipOptions fails { bloody_coreutils.ops.CoreError } {
+    let decompress = invocation == .Gunzip || invocation == .Zcat
+    let to_stdout = invocation == .Zcat
+    let keep = false
+    let files = Vec.new<str>()
+    let after_ddash = false
+
+    for i in 0u64..args.len() {
+        let a = args[i]
+        if after_ddash || a == "-" || !a.starts_with("-") {
+            files.push(a.clone())
+            continue
+        }
+        if a == "--" {
+            after_ddash = true
+            continue
+        }
+        if a == "--decompress" || a == "--uncompress" {
+            decompress = true
+        } else if a == "--stdout" || a == "--to-stdout" {
+            to_stdout = true
+        } else if a == "--keep" {
+            keep = true
+        } else if !a.starts_with("--") && a.len() > 1u64 {
+            let bv = std.bytes.of_str(a).view_of()
+            for k in 1u64..bv.len() {
+                let ch = bv[k]
+                if ch == 'd' { decompress = true }
+                else if ch == 'c' { to_stdout = true }
+                else if ch == 'k' { keep = true }
+                else { fail invalid_arg("gzip: invalid option '${a}'") }
+            }
+        } else {
+            fail invalid_arg("gzip: unrecognized option '${a}'")
+        }
+    }
+
+    GzipOptions {
+        decompress: decompress,
+        to_stdout: to_stdout,
+        keep: keep,
+        files: files,
+    }
+}
+
+/// Detects compression algorithm for a tar archive from explicit flag,
+/// magic bytes, or filename extension.
+pub fn detect_tar_compression(
+    explicit: Option<nix_util.compression_algo.CompressionAlgo>,
+    path: str,
+    data: [u8],
+) -> nix_util.compression_algo.CompressionAlgo {
+    if explicit is .Some(algo) {
+        return algo
+    }
+    // Gzip magic: 0x1f 0x8b
+    if data.len() >= 2u64 && data[0] == 31u8 && data[1] == 139u8 {
+        return .Gzip
+    }
+    // Zstd magic: 0x28 0xb5 0x2f 0xfd
+    if data.len() >= 4u64 && data[0] == 40u8 && data[1] == 181u8 && data[2] == 47u8 && data[3] == 253u8 {
+        return .Zstd
+    }
+    // Xz magic: 0xfd 0x37 0x7a 0x58 0x5a 0x00
+    if data.len() >= 6u64
+        && data[0] == 253u8
+        && data[1] == 55u8
+        && data[2] == 122u8
+        && data[3] == 88u8
+        && data[4] == 90u8
+        && data[5] == 0u8
+    {
+        return .Xz
+    }
+    let lower = nix_util.util.to_lower(path)
+    if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") || lower.ends_with(".gz") {
+        return .Gzip
+    }
+    if lower.ends_with(".tar.xz") || lower.ends_with(".txz") || lower.ends_with(".xz") {
+        return .Xz
+    }
+    if lower.ends_with(".tar.zst") || lower.ends_with(".tzst") || lower.ends_with(".zst") {
+        return .Zstd
+    }
+    .None
+}
+
+/// Validates and normalizes an input path for `tar -c` into a safe relative path.
+/// Returns `""` when `raw` represents the base directory itself (`.` or `./`).
+/// Rejects empty paths, absolute paths, NUL bytes, backslashes, and `..` segments.
+pub fn normalize_create_input(raw: str) -> str fails { bloody_coreutils.ops.CoreError } {
+    if raw.is_empty() {
+        fail invalid_arg("tar: empty input path")
+    }
+    let bv = std.bytes.of_str(raw).view_of()
+    if bv[0] == '/' {
+        fail invalid_arg("tar: refusing absolute path '${raw}'")
+    }
+    for i in 0u64..bv.len() {
+        if bv[i] == 0u8 || bv[i] == 92u8 {
+            fail invalid_arg("tar: invalid character in path '${raw}'")
+        }
+    }
+    let segs = Vec.new<str>()
+    let i: u64 = 0u64
+    while i < bv.len() {
+        while i < bv.len() && bv[i] == '/' {
+            i += 1u64
+        }
+        let start = i
+        while i < bv.len() && bv[i] != '/' {
+            i += 1u64
+        }
+        if i == start {
+            continue
+        }
+        let seg = std.text.from_utf8_slice(bv[start..i]) catch {
+            _ => { fail invalid_arg("tar: invalid UTF-8 in path '${raw}'") }
+        }
+        if seg == "." {
+            continue
+        }
+        if seg == ".." {
+            fail invalid_arg("tar: refusing path with '..': '${raw}'")
+        }
+        segs.push(seg)
+    }
+    if segs.len() == 0u64 {
+        ""
+    } else {
+        nix_util.strings.concat_sep("/", segs.view_of())
+    }
+}
+
+priv fn collect_tar_entries(
+    full_path: str,
+    rel_path: str,
+    mut out: Vec<nix_util.tar_writer.TarOutEntry>,
+) needs { std.sys.Fs } fails { bloody_coreutils.ops.CoreError } {
+    let st = std.sys.Fs.lstat(full_path) catch {
+        err => { fail .Io { op: "lstat", err: err } }
+    }
+    match st.kind {
+        .Dir => {
+            if !rel_path.is_empty() {
+                out.push(nix_util.tar_writer.TarOutEntry.dir(rel_path))
+            }
+            let dir_entries = std.sys.Fs.list(full_path) catch {
+                err => { fail .Io { op: "list", err: err } }
+            }
+            let names = Vec.with_capacity<str>(dir_entries.len())
+            for i in 0u64..dir_entries.len() {
+                let n = dir_entries[i].name
+                if n == "." || n == ".." {
+                    continue
+                }
+                names.push(n.clone())
+            }
+            names.sort()
+            for i in 0u64..names.len() {
+                let n = names[i]
+                let child_full = nix_util.fs_nar.join_path(full_path, n)
+                let child_rel = if rel_path.is_empty() { n.clone() } else { "${rel_path}/${n}" }
+                collect_tar_entries(child_full, child_rel, mut out)?
+            }
+        }
+        .File => {
+            if rel_path.is_empty() {
+                fail invalid_arg("tar: cannot archive root as regular file")
+            }
+            let data = bloody_coreutils.ops.read_file_bytes(full_path)?
+            let is_exec = (st.mode & 73u16) != 0u16
+            if is_exec {
+                out.push(nix_util.tar_writer.TarOutEntry.exec(rel_path, data.view_of()))
+            } else {
+                out.push(nix_util.tar_writer.TarOutEntry.file(rel_path, data.view_of()))
+            }
+        }
+        .Symlink => {
+            if rel_path.is_empty() {
+                fail invalid_arg("tar: cannot archive root as symlink")
+            }
+            let target = std.sys.Fs.read_link(full_path) catch {
+                err => { fail .Io { op: "readlink", err: err } }
+            }
+            out.push(nix_util.tar_writer.TarOutEntry.symlink(rel_path, target))
+        }
+        .Other => {
+            fail invalid_arg("tar: unsupported file type at '${full_path}'")
+        }
+    }
+}
+
+/// Creates a deterministic tar archive (optionally compressed) from `input_paths`
+/// rooted at `base_dir`. Returns `(archive_bytes, sorted_entry_paths)`.
+pub fn create_tar_from_fs(
+    base_dir: str,
+    input_paths: [str],
+    algo: nix_util.compression_algo.CompressionAlgo,
+) -> (Vec<u8>, Vec<str>) needs { std.sys.Fs } fails { bloody_coreutils.ops.CoreError } {
+    let entries = Vec.new<nix_util.tar_writer.TarOutEntry>()
+    for i in 0u64..input_paths.len() {
+        let rel = normalize_create_input(input_paths[i])?
+        if rel.is_empty() {
+            collect_tar_entries(base_dir, rel, mut entries)?
+        } else {
+            let full = nix_util.fs_nar.join_path(base_dir, rel)
+            collect_tar_entries(full, rel, mut entries)?
+        }
+    }
+    let tar_bytes = nix_util.tar_writer.create_tar_bytes(entries.view_of()) catch {
+        err => { fail invalid_arg(err.message()) }
+    }
+    let out_names = Vec.with_capacity<str>(entries.len())
+    for i in 0u64..entries.len() {
+        let e = entries[i]
+        let label = if e.kind == .Directory { "${e.path}/" } else { e.path.clone() }
+        out_names.push(label)
+    }
+    out_names.sort()
+    let final_bytes = nix_util.compression.compress(algo, tar_bytes.view_of()) catch {
+        err => { fail invalid_arg(err.message()) }
+    }
+    (final_bytes, out_names)
+}
+
+priv fn decompress_tar_bytes(
+    algo: nix_util.compression_algo.CompressionAlgo,
+    data: [u8],
+) -> Vec<u8> fails { bloody_coreutils.ops.CoreError } {
+    nix_util.compression.decompress_with_limit(
+        algo,
+        data,
+        nix_util.tarfile.DEFAULT_MAX_UNPACKED,
+    ) catch {
+        err => { fail invalid_arg(err.message()) }
+    }
+}
+
+priv fn load_tar_memory(
+    algo: nix_util.compression_algo.CompressionAlgo,
+    archive_bytes: [u8],
+) -> nix_util.memory_source_accessor.MemorySourceAccessor fails { bloody_coreutils.ops.CoreError } {
+    let raw = decompress_tar_bytes(algo, archive_bytes)?
+    let parsed = nix_util.tarfile.parse_tar(raw.view_of()) catch {
+        err => { fail invalid_arg(err.message()) }
+    }
+    nix_util.tarfile.unpack_tar_contents_to_memory(parsed) catch {
+        err => { fail invalid_arg(err.message()) }
+    }
+}
+
+priv fn rel_from_canon(cp: nix_util.canon_path.CanonPath) -> str {
+    let abs = cp.abs()
+    if abs == "/" { "" } else { abs[1u64..abs.len()].clone() }
+}
+
+priv fn child_entry_path(
+    base: nix_util.canon_path.CanonPath,
+    name: str,
+) -> nix_util.canon_path.CanonPath fails { bloody_coreutils.ops.CoreError } {
+    let seg = nix_util.canon_path.from_filename(name) catch {
+        err => {
+            let msg = match err.kind {
+                .NullByte => "contains null byte"
+                .InvalidFilename => "invalid filename"
+                .NotWithin => "path is not within base"
+                .IsRoot => "unexpected root path"
+            }
+            fail invalid_arg("tar: unsafe entry name '${name}': ${msg}")
+        }
+    }
+    base.join(seg)
+}
+
+priv fn collect_list_lines(
+    acc: nix_util.memory_source_accessor.MemorySourceAccessor,
+    cp: nix_util.canon_path.CanonPath,
+    verbose: bool,
+    mut lines: Vec<str>,
+) fails { bloody_coreutils.ops.CoreError } {
+    let dir_entries = acc.read_directory(cp) catch {
+        err => { fail invalid_arg(err.message()) }
+    }
+    let names = Vec.with_capacity<str>(dir_entries.len())
+    for i in 0u64..dir_entries.len() {
+        names.push(dir_entries[i].name.as_str())
+    }
+    names.sort()
+    for i in 0u64..names.len() {
+        let cname = names[i]
+        let child_cp = child_entry_path(cp, cname)?
+        let st = acc.lstat(child_cp) catch {
+            err => { fail invalid_arg(err.message()) }
+        }
+        let rel = rel_from_canon(child_cp)
+        match st.file_type {
+            .Directory => {
+                let disp = "${rel}/"
+                if verbose {
+                    lines.push(bloody_coreutils.ops.format_ls_long(.Dir, 493u16, 0u64, disp, .None))
+                } else {
+                    lines.push(disp)
+                }
+                collect_list_lines(acc, child_cp, verbose, mut lines)?
+            }
+            .Regular => {
+                if verbose {
+                    let data = acc.read_file(child_cp) catch {
+                        err => { fail invalid_arg(err.message()) }
+                    }
+                    let mode: u16 = if st.is_executable { 493u16 } else { 420u16 }
+                    lines.push(bloody_coreutils.ops.format_ls_long(.File, mode, data.len(), rel, .None))
+                } else {
+                    lines.push(rel)
+                }
+            }
+            .Symlink => {
+                if verbose {
+                    let tgt = acc.read_link(child_cp) catch {
+                        err => { fail invalid_arg(err.message()) }
+                    }
+                    lines.push(bloody_coreutils.ops.format_ls_long(.Symlink, 511u16, 0u64, rel, .Some(tgt)))
+                } else {
+                    lines.push(rel)
+                }
+            }
+            .Char | .Block | .Socket | .Fifo | .Unknown => {
+                fail invalid_arg("tar: unsupported entry type at '${rel}'")
+            }
+        }
+    }
+}
+
+/// Decompresses and lists entries in a tar archive via `nix_util.tarfile.unpack_tar_contents_to_memory`.
+pub fn list_tar_bytes(
+    algo: nix_util.compression_algo.CompressionAlgo,
+    archive_bytes: [u8],
+    verbose: bool,
+) -> Vec<str> fails { bloody_coreutils.ops.CoreError } {
+    let acc = load_tar_memory(algo, archive_bytes)?
+    let lines = Vec.new<str>()
+    collect_list_lines(acc, nix_util.canon_path.root(), verbose, mut lines)?
+    lines
+}
+
+priv fn remove_non_dir_if_exists(path: str) needs { std.sys.Fs } fails { bloody_coreutils.ops.CoreError } {
+    let maybe_st: Option<std.sys.Stat> = try {
+        .Some(std.sys.Fs.lstat(path)?)
+    } catch {
+        std.sys.IoError { kind, path: ep } => {
+            if kind == .NotFound {
+                .None
+            } else {
+                fail .Io { op: "lstat", err: std.sys.IoError { kind: kind, path: ep } }
+            }
+        }
+    }
+    if maybe_st is .Some(st) {
+        if st.kind == .Dir {
+            fail invalid_arg("tar: cannot overwrite directory '${path}'")
+        }
+        std.sys.Fs.remove(path) catch {
+            err => { fail .Io { op: "remove", err: err } }
+        }
+    }
+}
+
+priv fn write_extracted_file(
+    path: str,
+    contents: [u8],
+    is_exec: bool,
+) needs { std.sys.Fs } fails { bloody_coreutils.ops.CoreError } {
+    remove_non_dir_if_exists(path)?
+    let mode: u32 = if is_exec { 493u32 } else { 420u32 }
+    let osp = std.path.OsPath.from_str(path)
+    let fd = std.sys.Fs.open_mode_os(osp, .CreateNew, mode) catch {
+        err => { fail .Io { op: "create", err: err } }
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, contents) catch {
+        err => { fail .Io { op: "write", err: err } }
+    }
+    // Explicitly apply mode so process umask does not strip executable bits.
+    std.sys.set_file_mode(fd, mode) catch {
+        err => { fail .Io { op: "chmod", err: err } }
+    }
+}
+
+priv fn ensure_extract_dir(path: str) needs { std.sys.Fs } fails { bloody_coreutils.ops.CoreError } {
+    let maybe_st: Option<std.sys.Stat> = try {
+        .Some(std.sys.Fs.lstat(path)?)
+    } catch {
+        std.sys.IoError { kind, path: ep } => {
+            if kind == .NotFound {
+                .None
+            } else {
+                fail .Io { op: "lstat", err: std.sys.IoError { kind: kind, path: ep } }
+            }
+        }
+    }
+    match maybe_st {
+        .Some(st) => {
+            if st.kind != .Dir {
+                fail invalid_arg("tar: destination '${path}' exists and is not a directory")
+            }
+        }
+        .None => {
+            std.sys.Fs.create_dir_mode(path, 493u32) catch {
+                err => { fail .Io { op: "mkdir", err: err } }
+            }
+        }
+    }
+}
+
+priv fn extract_memory_dir(
+    acc: nix_util.memory_source_accessor.MemorySourceAccessor,
+    cp: nix_util.canon_path.CanonPath,
+    dest_dir: str,
+    mut extracted: Vec<str>,
+) needs { std.sys.Fs } fails { bloody_coreutils.ops.CoreError } {
+    let dir_entries = acc.read_directory(cp) catch {
+        err => { fail invalid_arg(err.message()) }
+    }
+    let names = Vec.with_capacity<str>(dir_entries.len())
+    for i in 0u64..dir_entries.len() {
+        names.push(dir_entries[i].name.as_str())
+    }
+    names.sort()
+    for i in 0u64..names.len() {
+        let cname = names[i]
+        let child_cp = child_entry_path(cp, cname)?
+        let target_path = nix_util.fs_nar.join_path(dest_dir, cname)
+        let st = acc.lstat(child_cp) catch {
+            err => { fail invalid_arg(err.message()) }
+        }
+        let rel = rel_from_canon(child_cp)
+        match st.file_type {
+            .Directory => {
+                ensure_extract_dir(target_path)?
+                extracted.push("${rel}/")
+                extract_memory_dir(acc, child_cp, target_path, mut extracted)?
+            }
+            .Regular => {
+                let data = acc.read_file(child_cp) catch {
+                    err => { fail invalid_arg(err.message()) }
+                }
+                write_extracted_file(target_path, data.view_of(), st.is_executable)?
+                extracted.push(rel)
+            }
+            .Symlink => {
+                let link_target = acc.read_link(child_cp) catch {
+                    err => { fail invalid_arg(err.message()) }
+                }
+                remove_non_dir_if_exists(target_path)?
+                std.sys.Fs.symlink(link_target, target_path) catch {
+                    err => { fail .Io { op: "symlink", err: err } }
+                }
+                extracted.push(rel)
+            }
+            .Char | .Block | .Socket | .Fifo | .Unknown => {
+                fail invalid_arg("tar: unsupported entry type at '${rel}'")
+            }
+        }
+    }
+}
+
+/// Decompresses and safely extracts a tar archive into `dest_dir` (creating it if missing,
+/// and merging into it if it already exists as a directory). Returns extracted relative paths.
+pub fn extract_tar_to_dir(
+    algo: nix_util.compression_algo.CompressionAlgo,
+    archive_bytes: [u8],
+    dest_dir: str,
+) -> Vec<str> needs { std.sys.Fs } fails { bloody_coreutils.ops.CoreError } {
+    let acc = load_tar_memory(algo, archive_bytes)?
+    if dest_dir != "." {
+        std.sys.Fs.make_dir_all(dest_dir) catch {
+            err => { fail .Io { op: "mkdir", err: err } }
+        }
+    }
+    let extracted = Vec.new<str>()
+    extract_memory_dir(acc, nix_util.canon_path.root(), dest_dir, mut extracted)?
+    extracted
+}
+
+/// Compresses raw bytes using gzip (`nix_util.compression.compress`).
+pub fn gzip_bytes(data: [u8]) -> Vec<u8> fails { bloody_coreutils.ops.CoreError } {
+    nix_util.compression.compress(.Gzip, data) catch {
+        err => { fail invalid_arg(err.message()) }
+    }
+}
+
+/// Decompresses gzip bytes with `nix_util.compression.DEFAULT_MAX_OUT` cap.
+pub fn gunzip_bytes(data: [u8]) -> Vec<u8> fails { bloody_coreutils.ops.CoreError } {
+    nix_util.compression.decompress_with_limit(
+        .Gzip,
+        data,
+        nix_util.compression.DEFAULT_MAX_OUT,
+    ) catch {
+        err => { fail invalid_arg(err.message()) }
+    }
+}
+
+/// Computes the output filename for `gzip <path>`.
+pub fn gzip_output_path(path: str) -> str {
+    "${path}.gz"
+}
+
+/// Computes the output filename for `gunzip <path>`.
+pub fn gunzip_output_path(path: str) -> str fails { bloody_coreutils.ops.CoreError } {
+    if path.ends_with(".gz") && path.len() > 3u64 {
+        return path[0u64..(path.len() - 3u64)].clone()
+    }
+    if path.ends_with(".tgz") && path.len() > 4u64 {
+        return "${path[0u64..(path.len() - 4u64)]}.tar"
+    }
+    fail invalid_arg("'${path}': unknown suffix -- ignored")
+}

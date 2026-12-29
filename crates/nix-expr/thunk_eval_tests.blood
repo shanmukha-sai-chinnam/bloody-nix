@@ -436,3 +436,198 @@ test "thunk_eval: getContext, appendContext, and readFileType" {
         assert ft_dir == .Str { value: "directory" }
     }
 }
+
+priv fn is_thrown_with_nix_path(src: str, base_dir: str, nix_path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let _ = eval_str_lazy_with_nix_path(src, base_dir, nix_path)?
+        false
+    } catch {
+        LazyEvalError.Thrown { .. } => true
+        LazyEvalError.Parse { .. } => false
+        LazyEvalError.InfiniteRecursion { .. } => false
+        LazyEvalError.TypeError { .. } => false
+        LazyEvalError.UndefinedVar { .. } => false
+        LazyEvalError.AttrMissing { .. } => false
+        LazyEvalError.AssertionFailed { .. } => false
+        LazyEvalError.IntOverflow { .. } => false
+        LazyEvalError.DivisionByZero { .. } => false
+        LazyEvalError.Aborted { .. } => false
+        LazyEvalError.MissingArg { .. } => false
+        LazyEvalError.UnexpectedArg { .. } => false
+        LazyEvalError.IndexOutOfBounds { .. } => false
+        LazyEvalError.EmptyList => false
+        LazyEvalError.DepthExceeded => false
+        LazyEvalError.InvalidRegex { .. } => false
+    }
+}
+
+priv fn is_undefined_var(src: str) -> bool needs { std.sys.Fs } {
+    try {
+        let _ = eval_str_lazy(src)?
+        false
+    } catch {
+        LazyEvalError.UndefinedVar { .. } => true
+        LazyEvalError.Parse { .. } => false
+        LazyEvalError.InfiniteRecursion { .. } => false
+        LazyEvalError.TypeError { .. } => false
+        LazyEvalError.AttrMissing { .. } => false
+        LazyEvalError.AssertionFailed { .. } => false
+        LazyEvalError.IntOverflow { .. } => false
+        LazyEvalError.DivisionByZero { .. } => false
+        LazyEvalError.Thrown { .. } => false
+        LazyEvalError.Aborted { .. } => false
+        LazyEvalError.MissingArg { .. } => false
+        LazyEvalError.UnexpectedArg { .. } => false
+        LazyEvalError.IndexOutOfBounds { .. } => false
+        LazyEvalError.EmptyList => false
+        LazyEvalError.DepthExceeded => false
+        LazyEvalError.InvalidRegex { .. } => false
+    }
+}
+
+priv fn is_attr_missing(src: str) -> bool needs { std.sys.Fs } {
+    try {
+        let _ = eval_str_lazy(src)?
+        false
+    } catch {
+        LazyEvalError.AttrMissing { .. } => true
+        LazyEvalError.Parse { .. } => false
+        LazyEvalError.InfiniteRecursion { .. } => false
+        LazyEvalError.TypeError { .. } => false
+        LazyEvalError.UndefinedVar { .. } => false
+        LazyEvalError.AssertionFailed { .. } => false
+        LazyEvalError.IntOverflow { .. } => false
+        LazyEvalError.DivisionByZero { .. } => false
+        LazyEvalError.Thrown { .. } => false
+        LazyEvalError.Aborted { .. } => false
+        LazyEvalError.MissingArg { .. } => false
+        LazyEvalError.UnexpectedArg { .. } => false
+        LazyEvalError.IndexOutOfBounds { .. } => false
+        LazyEvalError.EmptyList => false
+        LazyEvalError.DepthExceeded => false
+        LazyEvalError.InvalidRegex { .. } => false
+    }
+}
+
+test "thunk_eval: NIX_PATH SPath lookup and findFile" {
+    provide { std.sys.SystemFs, std.sys.Env.Test } {
+        let tmp = std.r#test.TempDir.with_prefix("bnix-spath-")?
+        defer tmp.close_quiet()
+        let foo_dir = tmp.join("foo_dir")?
+        let bare_dir = tmp.join("bare_dir")?
+        std.sys.Fs.make_dir_all(foo_dir)?
+        std.sys.Fs.make_dir_all(bare_dir)?
+        let sub_nix = tmp.join("foo_dir/sub.nix")?
+        std.sys.Fs.write(sub_nix, std.bytes.of_str("42"))?
+        let bare_nix = tmp.join("bare_dir/item.nix")?
+        std.sys.Fs.write(bare_nix, std.bytes.of_str("7"))?
+
+        let np = ":foo=${foo_dir}::${bare_dir}:"
+        // Prefix match (<foo> and <foo/sub.nix>).
+        assert eval_str_lazy_with_nix_path("<foo>", tmp.path(), np)? == .Path { value: foo_dir.clone() }
+        assert eval_str_lazy_with_nix_path("<foo/sub.nix>", tmp.path(), np)? == .Path { value: sub_nix.clone() }
+        assert eval_str_lazy_with_nix_path("import <foo/sub.nix>", tmp.path(), np)? == .Int { value: 42i64 }
+        // Bare directory entry match.
+        assert eval_str_lazy_with_nix_path("<item.nix>", tmp.path(), np)? == .Path { value: bare_nix.clone() }
+        assert eval_str_lazy_with_nix_path("import <item.nix>", tmp.path(), np)? == .Int { value: 7i64 }
+        // Prefix boundary non-match (<foobar> must not match foo=...).
+        assert is_thrown_with_nix_path("<foobar>", tmp.path(), np)
+        // Missing entry error.
+        assert is_thrown_with_nix_path("<missing>", tmp.path(), np)
+        // Pure-mode refusal.
+        assert is_thrown("<foo>")
+        // eval_str_lazy_fs picks up NIX_PATH from std.sys.Env.
+        std.sys.Env.Test.set("NIX_PATH", np)
+        assert eval_str_lazy_fs("<foo/sub.nix>", tmp.path())? == .Path { value: sub_nix.clone() }
+        std.sys.Env.Test.unset("NIX_PATH")
+
+        // builtins.findFile: prefix match, subpath match, bare match, fallthrough, boundary non-match, missing, pure refusal.
+        let ff_match = "builtins.findFile [ { prefix = \"foo\"; path = \"${foo_dir}\"; } ] \"foo\""
+        assert eval_str_lazy_with_nix_path(ff_match, tmp.path(), "")? == .Path { value: foo_dir.clone() }
+        let ff_sub = "builtins.findFile [ { prefix = \"foo\"; path = \"${foo_dir}\"; } ] \"foo/sub.nix\""
+        assert eval_str_lazy_with_nix_path(ff_sub, tmp.path(), "")? == .Path { value: sub_nix.clone() }
+        let ff_bare = "builtins.findFile [ { prefix = \"\"; path = \"${bare_dir}\"; } ] \"item.nix\""
+        assert eval_str_lazy_with_nix_path(ff_bare, tmp.path(), "")? == .Path { value: bare_nix.clone() }
+        let ff_fall = "builtins.findFile [ { prefix = \"foo\"; path = \"/nonexistent_bnix_m12\"; } { prefix = \"foo\"; path = \"${foo_dir}\"; } ] \"foo\""
+        assert eval_str_lazy_with_nix_path(ff_fall, tmp.path(), "")? == .Path { value: foo_dir.clone() }
+        assert is_thrown_with_nix_path("builtins.findFile [ { prefix = \"foo\"; path = \"${foo_dir}\"; } ] \"foobar\"", tmp.path(), "")
+        assert is_thrown_with_nix_path("builtins.findFile [] \"missing\"", tmp.path(), "")
+        assert is_thrown("builtins.findFile [] \"foo\"")
+        // Not exposed in global scope.
+        assert is_undefined_var("findFile")
+    }
+}
+
+test "thunk_eval: genericClosure (DAG, cycles, duplicates, key types)" {
+    provide { std.sys.SystemFs } {
+        // Int keys: duplicates in startSet + cycle back to key 1 (matches live nix eval --json).
+        let gc_int = "builtins.genericClosure { startSet = [ { key = 1; v = \"a\"; } { key = 1; v = \"dup\"; } { key = 2; v = \"b\"; } ]; operator = item: if item.key < 4 then [ { key = item.key + 1; v = \"n\"; } { key = 1; v = \"cycle\"; } ] else []; }"
+        assert eval_str_lazy("builtins.toJSON (${gc_int})")? == .Str {
+            value: "[{\"key\":1,\"v\":\"a\"},{\"key\":2,\"v\":\"b\"},{\"key\":3,\"v\":\"n\"},{\"key\":4,\"v\":\"n\"}]",
+        }
+        // String keys: DAG + cycle (matches live nix eval --json).
+        let gc_str = "builtins.genericClosure { startSet = [ { key = \"a\"; } ]; operator = item: if item.key == \"a\" then [ { key = \"b\"; } { key = \"c\"; } ] else if item.key == \"b\" then [ { key = \"d\"; } { key = \"a\"; } ] else []; }"
+        assert eval_str_lazy("builtins.toJSON (${gc_str})")? == .Str {
+            value: "[{\"key\":\"a\"},{\"key\":\"b\"},{\"key\":\"c\"},{\"key\":\"d\"}]",
+        }
+        // BFS traversal order: [3, 1, 2] with 1 -> [4] yields [3, 1, 2, 4].
+        let gc_bfs = "builtins.genericClosure { startSet = [ { key = 3; } { key = 1; } { key = 2; } ]; operator = item: if item.key == 1 then [ { key = 4; } ] else []; }"
+        assert eval_str_lazy("map (x: x.key) (${gc_bfs})")? == .List {
+            items: [.Int { value: 3i64 }, .Int { value: 1i64 }, .Int { value: 2i64 }, .Int { value: 4i64 }],
+        }
+        // Path keys deduplication.
+        let gc_path = "builtins.genericClosure { startSet = [ { key = /a/b; } { key = /a/b; } { key = /a/c; } ]; operator = _: []; }"
+        assert eval_str_lazy("builtins.length (${gc_path})")? == .Int { value: 2i64 }
+        // Bool keys deduplication.
+        let gc_bool = "builtins.genericClosure { startSet = [ { key = true; } { key = false; } { key = true; } ]; operator = _: []; }"
+        assert eval_str_lazy("map (x: x.key) (${gc_bool})")? == .List {
+            items: [.Bool { value: true }, .Bool { value: false }],
+        }
+        // Int 1 and string "1" must not collide.
+        let gc_sep = "builtins.genericClosure { startSet = [ { key = 1; } { key = \"1\"; } ]; operator = _: []; }"
+        assert eval_str_lazy("builtins.length (${gc_sep})")? == .Int { value: 2i64 }
+        // Int 1 and float 1.0 deduplicate (matches live nix eval --json).
+        let gc_num = "builtins.genericClosure { startSet = [ { key = 1; } { key = 1.0; } ]; operator = _: []; }"
+        assert eval_str_lazy("builtins.length (${gc_num})")? == .Int { value: 1i64 }
+        // Missing key attribute raises AttrMissing.
+        assert is_attr_missing("builtins.genericClosure { startSet = [ { v = 1; } ]; operator = _: []; }")
+        // Not exposed in global scope.
+        assert is_undefined_var("genericClosure")
+    }
+}
+
+test "thunk_eval: hashFile (sha256, md5, sha1, sha512, binary, errors)" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bnix-hashfile-")?
+        defer tmp.close_quiet()
+        let fpath = tmp.join("payload.txt")?
+        std.sys.Fs.write(fpath, std.bytes.of_str("hello-m12"))?
+        let bpath = tmp.join("bin.dat")?
+        let bdata: Vec<u8> = [0x61u8, 0x00u8, 0x62u8, 0xffu8]
+        std.sys.Fs.write(bpath, bdata)?
+
+        assert eval_str_lazy_with_nix_path("builtins.hashFile \"sha256\" ./payload.txt", tmp.path(), "")? == .Str {
+            value: "7f61a3f9954ea7e598af00119671760769823f1f0040298269a248677354109f",
+        }
+        assert eval_str_lazy_with_nix_path("builtins.hashFile \"md5\" ./payload.txt", tmp.path(), "")? == .Str {
+            value: "ef4128acbbf7dd7c5b5f94042f0ca71b",
+        }
+        assert eval_str_lazy_with_nix_path("builtins.hashFile \"sha1\" ./payload.txt", tmp.path(), "")? == .Str {
+            value: "62c3182873bdd68bc0e61053c4f8c0d0d6f2621b",
+        }
+        assert eval_str_lazy_with_nix_path("builtins.hashFile \"sha512\" ./payload.txt", tmp.path(), "")? == .Str {
+            value: "03f1989a95f761cb6a7f46faa959299b075b7e8b10198c7e8dae09542a5bfe97740a9cf873b8487ffe023cb0d0bb940901123dff6477cd3a5160f04f7333006b",
+        }
+        // Binary file with embedded NUL and 0xFF hashes cleanly.
+        assert eval_str_lazy_with_nix_path("builtins.hashFile \"sha256\" ./bin.dat", tmp.path(), "")? == .Str {
+            value: "a37cc3026aae4d519e0b19c298fa913b4dccfdf0658cbccbb7deaa0226d5acdb",
+        }
+        // Missing file and invalid algorithm fail cleanly.
+        assert is_thrown_with_nix_path("builtins.hashFile \"sha256\" ./missing.txt", tmp.path(), "")
+        assert is_thrown_with_nix_path("builtins.hashFile \"bogus\" ./payload.txt", tmp.path(), "")
+        // Pure-mode refusal.
+        assert is_thrown("builtins.hashFile \"sha256\" \"./README.md\"")
+        // Not exposed in global scope.
+        assert is_undefined_var("hashFile")
+    }
+}
