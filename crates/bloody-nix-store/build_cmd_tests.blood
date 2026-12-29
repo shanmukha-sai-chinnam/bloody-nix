@@ -1,0 +1,172 @@
+namespace bloody_nix_store.build_cmd
+
+test "parse_build_args parses flags and positional file" {
+    let parsed = parse_build_args(
+        ["--store", "/tmp/my-store", "--db", "/tmp/db.sqlite", "--no-sandbox", "/tmp/hello.nix"],
+        "/nix/store",
+    )?
+    assert parsed.store_dir == "/tmp/my-store"
+    assert parsed.db_path == .Some("/tmp/db.sqlite")
+    assert parsed.no_sandbox
+    assert parsed.file_path == "/tmp/hello.nix"
+
+    let defaults = parse_build_args(["hello.nix"], "/nix/store")?
+    assert defaults.store_dir == "/nix/store"
+    assert defaults.db_path == .None
+    assert !defaults.no_sandbox
+    assert defaults.file_path == "hello.nix"
+}
+
+test "extract_derivation builds Derivation with custom store dir and filters meta keys" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let src = "derivation { name = \"hello\"; system = \"x86_64-linux\"; builder = \"/bin/sh\"; args = [ \"-c\" \"echo hi > $$out\" ]; greeting = \"hello\"; count = 42; flag = true; disabled = false; }"
+        let val = nix_expr.thunk_eval.eval_str_lazy_fs(src, ".")?
+        let cfg = nix_store.store_dir_config.StoreDirConfig { store_dir: "/tmp/bnix-test-store" }
+        let ext = extract_derivation(val, cfg)?
+        assert ext.drv.name == "hello"
+        assert ext.drv.platform == "x86_64-linux"
+        assert ext.drv.builder == "/bin/sh"
+        assert ext.drv.args.len() == 2u64
+        assert ext.out_path.starts_with("/tmp/bnix-test-store/")
+        assert ext.drv_sp.base_name.ends_with("-hello.drv")
+        assert ext.drv_aterm.starts_with("Derive(")
+
+        let env = std.BTreeMap.new<str, str>()
+        for i in 0..ext.drv.env.len() {
+            let _ = env.insert(ext.drv.env[i].0.clone(), ext.drv.env[i].1.clone())
+        }
+        assert env.get_cloned("name") == .Some("hello")
+        assert env.get_cloned("system") == .Some("x86_64-linux")
+        assert env.get_cloned("builder") == .Some("/bin/sh")
+        assert env.get_cloned("out") == .Some(ext.out_path.clone())
+        assert env.get_cloned("greeting") == .Some("hello")
+        assert env.get_cloned("count") == .Some("42")
+        assert env.get_cloned("flag") == .Some("1")
+        assert env.get_cloned("disabled") == .Some("")
+        assert !env.contains("type")
+        assert !env.contains("drvPath")
+        assert !env.contains("outPath")
+        assert !env.contains("outputName")
+        assert !env.contains("outputs")
+        assert !env.contains("all")
+        assert !env.contains("meta")
+        assert !env.contains("args")
+    }
+}
+
+test "extract_derivation matches thunk_eval output and drv paths for /nix/store" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let src = "derivation { name = \"parity\"; system = \"x86_64-linux\"; builder = \"/bin/sh\"; args = [ \"-c\" \"echo ok > $$out\" ]; msg = \"ok\"; }"
+        let val = nix_expr.thunk_eval.eval_str_lazy_fs(src, ".")?
+        let cfg = nix_store.store_dir_config.default_config()
+        let ext = extract_derivation(val, cfg)?
+        let expected_out = match val.attr_get("outPath") {
+            .Some(.Str { value }) => value
+            _ => ""
+        }
+        let expected_drv = match val.attr_get("drvPath") {
+            .Some(.Str { value }) => value
+            _ => ""
+        }
+        assert ext.out_path == expected_out
+        assert cfg.print_store_path(ext.drv_sp) == expected_drv
+    }
+}
+
+test "run_build end-to-end eval -> .drv -> local build -> sqlite register" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.with_prefix("bnix-m21-")?
+        defer tmp.close_quiet()
+
+        let store_dir = tmp.join("store")?
+        let db_path = tmp.join("var/db.sqlite")?
+        let nix_file = tmp.join("hello.nix")?
+        std.sys.Fs.write(
+            nix_file,
+            std.bytes.of_str("derivation { name = \"hello\"; system = \"x86_64-linux\"; builder = \"/bin/sh\"; args = [ \"-c\" \"echo -n hello-m21 > $$out\" ]; }"),
+        )?
+
+        let parsed = BuildArgs {
+            store_dir: store_dir.clone(),
+            db_path: .Some(db_path.clone()),
+            no_sandbox: true,
+            file_path: nix_file,
+        }
+        let out_path = run_build(parsed)?
+        assert out_path.starts_with("${store_dir}/")
+        assert std.sys.Fs.read_text(out_path)? == "hello-m21"
+
+        let cfg = nix_store.store_dir_config.StoreDirConfig { store_dir: store_dir.clone() }
+        let out_sp = cfg.parse_store_path(out_path)?
+        let db = nix_store_os.sqlite_store.open_ro(db_path)?
+        let info_opt: Option<nix_store.path_info.ValidPathInfo> = try {
+            db.query_path_info(cfg, out_sp)?
+        } catch {
+            nix_store_os.sqlite_store.SqliteStoreError.Sql { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.StoreDir { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.BadHash { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.PathInfo { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.ContentAddress { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.MissingRow { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.CorruptColumn { .. } => .None
+        }
+        let valid_derivers: Vec<str> = try {
+            db.query_valid_derivers(cfg, out_sp)?
+        } catch {
+            nix_store_os.sqlite_store.SqliteStoreError.Sql { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.StoreDir { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.BadHash { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.PathInfo { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.ContentAddress { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.MissingRow { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.CorruptColumn { .. } => Vec.new<str>()
+        }
+        nix_store_os.sqlite_store.SqliteStore.close(move db)
+
+        let .Some(info) = info_opt else {
+            assert false
+            return ()
+        }
+        assert info.deriver.is_some()
+        assert info.nar_size > 0u64
+        assert info.ultimate
+        assert valid_derivers.len() == 1u64
+        let drv_disk = valid_derivers[0]
+        assert std.sys.Fs.exists(drv_disk)?
+        let drv_text = std.sys.Fs.read_text(drv_disk)?
+        assert drv_text.starts_with("Derive(")
+
+        // Rebuild twice: idempotent and identical content/hash with no duplicate DB rows.
+        let out_path_2 = run_build(parsed)?
+        assert out_path_2 == out_path
+        assert std.sys.Fs.read_text(out_path_2)? == "hello-m21"
+        let db2 = nix_store_os.sqlite_store.open_ro(db_path)?
+        let all_valid_2: Vec<str> = try {
+            db2.query_all_valid_paths()?
+        } catch {
+            nix_store_os.sqlite_store.SqliteStoreError.Sql { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.StoreDir { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.BadHash { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.PathInfo { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.ContentAddress { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.MissingRow { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.CorruptColumn { .. } => Vec.new<str>()
+        }
+        let valid_derivers_2: Vec<str> = try {
+            db2.query_valid_derivers(cfg, out_sp)?
+        } catch {
+            nix_store_os.sqlite_store.SqliteStoreError.Sql { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.StoreDir { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.BadHash { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.PathInfo { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.ContentAddress { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.MissingRow { .. }
+            | nix_store_os.sqlite_store.SqliteStoreError.CorruptColumn { .. } => Vec.new<str>()
+        }
+        nix_store_os.sqlite_store.SqliteStore.close(move db2)
+        assert all_valid_2.len() == 2u64
+        assert valid_derivers_2.len() == 1u64
+        // Clean up read-only files inside tmp before TempDir drops.
+        quiet_remove_tree(store_dir)
+    }
+}

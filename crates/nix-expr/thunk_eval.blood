@@ -125,10 +125,12 @@ pub const MAX_EVAL_DEPTH: u64 = 256u64
 pub struct Vm {
     pub asts: Vec<nix_expr.ast.Ast>
     pub ast_dirs: Vec<str>
+    pub ast_files: Vec<str>
     priv root_env: EnvId
     priv fs_enabled: bool
     priv lookup_path: nix_expr.search_path.LookupPath
     priv thunks: Vec<ThunkState>
+    priv thunk_pos: std.BTreeMap<u32, (u32, nix_expr.lexer.Span)>
     priv envs: Vec<EnvFrame>
     priv drv_masked_hashes: std.BTreeMap<str, str>
     priv import_cache: std.BTreeMap<str, LazyVal>
@@ -540,6 +542,7 @@ priv fn eval_bindings_map(
         let b = bindings[i]
         let key = eval_attr_name(mut vm, ast_id, b.path[0].clone(), env, b.span)?
         let val_thunk = alloc_thunk(mut vm, ast_id, b.value, env)
+        let _ = vm.thunk_pos.insert(val_thunk.id, (ast_id, b.span))
         if b.path.len() == 1u64 {
             let _ = entries.insert(key, val_thunk)
         } else {
@@ -549,15 +552,20 @@ priv fn eval_bindings_map(
             while j >= 1u64 {
                 let seg = eval_attr_name(mut vm, ast_id, b.path[j].clone(), env, b.span)?
                 let inner = std.BTreeMap.new<str, ThunkId>()
+                let cur_pos = (ast_id, b.span)
                 if j == 1u64 {
                     if entries.get_cloned(key) is .Some(existing_tid) {
                         if vm.thunks[existing_tid.id.to_u64()] is .Evaluated { val: .Attrs { entries: old_map } } {
                             inner = old_map.clone()
                         }
+                        if vm.thunk_pos.get_cloned(existing_tid.id) is .Some(old_pos) {
+                            cur_pos = old_pos
+                        }
                     }
                 }
                 let _ = inner.insert(seg, cur_thunk)
                 cur_thunk = alloc_val(mut vm, .Attrs { entries: inner })
+                let _ = vm.thunk_pos.insert(cur_thunk.id, cur_pos)
                 j -= 1u64
             }
             let _ = entries.insert(key, cur_thunk)
@@ -1592,6 +1600,34 @@ priv fn apply_primop(
         }
         return lazy_from_strict(mut vm, parsed)
     }
+    if name == "fromTOML" {
+        let sv = force_whnf(mut vm, args[0])?
+        let (s, _) = coerce_str_with_ctx(sv, span)?
+        let parsed = toml.parse_with(s, .V1_0) catch {
+            err => { fail .Thrown { message: "while parsing TOML: ${err.msg} (line ${err.line}, col ${err.col})" } }
+        }
+        return lazy_from_toml(mut vm, parsed)?
+    }
+    if name == "unsafeGetAttrPos" {
+        let nv = force_whnf(mut vm, args[0])?
+        let (attr_name, _) = coerce_str_with_ctx(nv, span)?
+        let sv = force_whnf(mut vm, args[1])?
+        let .Attrs { entries } = sv else {
+            fail .TypeError { expected: "set", got: sv.type_name(), line: span.line, col: span.col }
+        }
+        let .Some(tid) = entries.get_cloned(attr_name) else {
+            return .Null
+        }
+        let .Some((pos_ast_id, pos_span)) = vm.thunk_pos.get_cloned(tid.id) else {
+            return .Null
+        }
+        let file_name = vm.ast_files[pos_ast_id.to_u64()].clone()
+        let out = std.BTreeMap.new<str, ThunkId>()
+        let _ = out.insert("column", alloc_val(mut vm, .Int { value: pos_span.col.to_i64() }))
+        let _ = out.insert("file", alloc_val(mut vm, mk_str_plain(file_name)))
+        let _ = out.insert("line", alloc_val(mut vm, .Int { value: pos_span.line.to_i64() }))
+        return .Attrs { entries: out }
+    }
     if name == "toXML" {
         let val = force_deep_thunk(mut vm, args[0])?
         let xml = nix_expr.value_to_xml.to_xml(val) catch {
@@ -1969,6 +2005,7 @@ priv fn apply_primop(
         let child_id = vm.asts.len().to_u32()
         vm.asts.push(child_ast)
         vm.ast_dirs.push(path_parent_dir(target_p))
+        vm.ast_files.push(target_p.clone())
         let val = eval_expr(mut vm, child_id, child_root, vm.root_env)?
         let _ = vm.import_cache.insert(target_p, val.clone())
         return val
@@ -2708,6 +2745,50 @@ priv fn lazy_from_strict(mut vm: Vm, v: nix_expr.value.Value) -> LazyVal {
     }
 }
 
+priv fn check_toml_no_nul(s: str) fails { LazyEvalError } {
+    let bytes = std.bytes.of_str(s)
+    if nix_util.strings.contains_byte(bytes.view_of(), 0u8) {
+        fail .Thrown { message: "while parsing TOML: string must not contain a NUL byte" }
+    }
+}
+
+priv fn lazy_from_toml(mut vm: Vm, v: toml.Value) -> LazyVal fails { LazyEvalError } {
+    match v {
+        .Str { v: s } => {
+            check_toml_no_nul(s)?
+            mk_str_plain(s)
+        }
+        .Int { v: n } => .Int { value: n }
+        .Float { v: x } => {
+            if std.f64.is_nan(x) || std.f64.is_infinite(x) {
+                fail .Thrown { message: "while parsing TOML: non-finite float values are not supported" }
+            }
+            let raw: str = ""
+            std.text.push_f64_shortest(mut raw, x)
+            .Float { raw: raw }
+        }
+        .Bool { v: b } => .Bool { value: b }
+        .DateTime { raw, .. } => {
+            fail .Thrown { message: "while parsing TOML: dates and times are not supported (got '${raw}')" }
+        }
+        .Array { items } => {
+            let out = Vec.with_capacity<ThunkId>(items.len())
+            for i in 0..items.len() {
+                out.push(alloc_val(mut vm, lazy_from_toml(mut vm, items[i])?))
+            }
+            .List { items: out }
+        }
+        .Table { entries } => {
+            let out = std.BTreeMap.new<str, ThunkId>()
+            for i in 0..entries.len() {
+                check_toml_no_nul(entries[i].key)?
+                let _ = out.insert(entries[i].key.clone(), alloc_val(mut vm, lazy_from_toml(mut vm, entries[i].value)?))
+            }
+            .Attrs { entries: out }
+        }
+    }
+}
+
 priv fn register_primop(mut vm: Vm, mut map: std.BTreeMap<str, ThunkId>, name: str, arity: u64) {
     let tid = alloc_val(mut vm, .PrimOp { name: name.clone(), arity: arity, args: Vec.new<ThunkId>() })
     let _ = map.insert(name.clone(), tid)
@@ -2741,13 +2822,17 @@ pub fn new_vm_with_lookup(
     asts.push(move ast)
     let ast_dirs = Vec.new<str>()
     ast_dirs.push(base_dir.clone())
+    let ast_files = Vec.new<str>()
+    ast_files.push("<string>")
     let vm = Vm {
         asts: asts,
         ast_dirs: ast_dirs,
+        ast_files: ast_files,
         root_env: EnvId { id: 0u32 },
         fs_enabled: fs_enabled,
         lookup_path: move lookup_path,
         thunks: Vec.new<ThunkState>(),
+        thunk_pos: std.BTreeMap.new<u32, (u32, nix_expr.lexer.Span)>(),
         envs: Vec.new<EnvFrame>(),
         drv_masked_hashes: std.BTreeMap.new<str, str>(),
         import_cache: std.BTreeMap.new<str, LazyVal>(),
@@ -2831,6 +2916,8 @@ pub fn new_vm_with_lookup(
     register_primop(mut vm, mut builtins, "functionArgs", 1u64)
     register_primop(mut vm, mut builtins, "toJSON", 1u64)
     register_primop(mut vm, mut builtins, "fromJSON", 1u64)
+    register_primop(mut vm, mut builtins, "fromTOML", 1u64)
+    register_primop(mut vm, mut builtins, "unsafeGetAttrPos", 2u64)
     register_primop(mut vm, mut builtins, "toXML", 1u64)
     register_primop(mut vm, mut builtins, "toFile", 2u64)
     register_primop(mut vm, mut builtins, "derivation", 1u64)
@@ -2859,10 +2946,9 @@ pub fn new_vm_with_lookup(
     (vm, root_env)
 }
 
-/// Parses and lazily evaluates `src` with filesystem primops enabled, resolving
-/// relative paths against `base_dir` and `<name>` search paths against `nix_path`.
-pub fn eval_str_lazy_with_nix_path(
+priv fn eval_str_lazy_with_file(
     src: str,
+    file_name: Option<str>,
     base_dir: str,
     nix_path: str,
 ) -> nix_expr.value.Value needs { std.sys.Fs } fails { LazyEvalError } {
@@ -2872,8 +2958,21 @@ pub fn eval_str_lazy_with_nix_path(
     let root = ast.root
     let lp = parse_nix_path_env(nix_path)
     let (vm, root_env) = new_vm_with_lookup(move ast, base_dir, true, move lp)
+    if file_name is .Some(fname) {
+        vm.ast_files[0] = fname.clone()
+    }
     let root_thunk = alloc_thunk(mut vm, 0u32, root, root_env)
     force_deep_thunk(mut vm, root_thunk)?
+}
+
+/// Parses and lazily evaluates `src` with filesystem primops enabled, resolving
+/// relative paths against `base_dir` and `<name>` search paths against `nix_path`.
+pub fn eval_str_lazy_with_nix_path(
+    src: str,
+    base_dir: str,
+    nix_path: str,
+) -> nix_expr.value.Value needs { std.sys.Fs } fails { LazyEvalError } {
+    eval_str_lazy_with_file(src, .None, base_dir, nix_path)?
 }
 
 /// Parses and lazily evaluates `src` with filesystem primops enabled, resolving
@@ -2889,7 +2988,8 @@ pub fn eval_file_lazy(path: str) -> nix_expr.value.Value needs { std.sys.Fs, std
         std.sys.IoError { .. } => { fail .Thrown { message: "cannot read '${path}'" } }
         std.Malformed { .. } => { fail .Thrown { message: "invalid UTF-8 in '${path}'" } }
     }
-    eval_str_lazy_fs(src, path_parent_dir(path))?
+    let nix_path = std.sys.Env.var("NIX_PATH") ?? ""
+    eval_str_lazy_with_file(src, .Some(path.clone()), path_parent_dir(path), nix_path)?
 }
 
 /// Parses and lazily evaluates `src` with filesystem primops disabled.

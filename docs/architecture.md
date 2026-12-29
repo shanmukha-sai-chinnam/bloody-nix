@@ -79,7 +79,9 @@ bloody-nix/
     │   └── main.blood
     ├── bloody-nix-store/
     │   ├── package.blood
-    │   └── main.blood
+    │   ├── build_cmd.blood
+    │   ├── main.blood
+    │   └── *_tests.blood
     ├── bloody-init/
     │   ├── package.blood
     │   ├── supervisor.blood
