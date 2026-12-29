@@ -49,12 +49,19 @@ EX="$WORK/rootfs"
 mkdir -p "$EX"
 tar -xzpf "$ARCHIVE" -C "$EX"
 
-echo "==> 3. Extracted bloody-nix-eval vs nix 2.35.6"
+echo "==> 3. Zero runtime *.nix in rootfs + repo os/*.nix parity vs nix 2.35.6"
+NIX_COUNT="$(find "$EX" -name '*.nix' | wc -l)"
+if [[ "$NIX_COUNT" -ne 0 ]]; then
+  echo "FAIL: found $NIX_COUNT runtime *.nix file(s) inside BloodyOS rootfs" >&2
+  find "$EX" -name '*.nix' >&2
+  exit 1
+fi
+echo "ok: 0 runtime *.nix files inside BloodyOS rootfs"
 if command -v nix >/dev/null 2>&1; then
   for f in modules/default.nix pkgs/default.nix targets/qemu-x86_64/config.nix targets/wsl-x86_64/config.nix; do
-    diff -u <(nix eval --json --file "os/$f") <("$EX/bin/bloody-nix-eval" --json --file "$EX/share/bloody/os/$f")
+    diff -u <(nix eval --json --file "os/$f") <("$EX/bin/bloody-nix-eval" --json --file "os/$f")
   done
-  echo "ok: 4/4 extracted os/*.nix exact match vs nix 2.35.6"
+  echo "ok: 4/4 repo os/*.nix exact match vs nix 2.35.6"
 else
   echo "skip: nix not installed"
 fi
@@ -179,7 +186,7 @@ if command -v unshare >/dev/null 2>&1 && command -v chroot >/dev/null 2>&1 && un
     run_chroot_probe "SSL_CERT_FILE in /etc/profile" unshare -rU chroot "$EX" /bin/grep -q '^export SSL_CERT_FILE=' /etc/profile
   fi
   run_chroot_probe "bloody-nix-hash --version" unshare -rU chroot "$EX" /bin/bloody-nix-hash --version
-  run_chroot_probe "bloody-nix-eval config.nix" unshare -rU chroot "$EX" /bin/bloody-nix-eval --json --file /share/bloody/os/targets/wsl-x86_64/config.nix
+  run_chroot_probe "bloody-nix-eval pure expr" unshare -rU chroot "$EX" /bin/bloody-nix-eval --json --expr "1 + 2"
   run_chroot_probe "bloody-nix-store --version" unshare -rU chroot "$EX" /bin/bloody-nix-store --version
   run_chroot_probe "bloody-coreutils --version" unshare -rU chroot "$EX" /bin/bloody-coreutils --version
   unshare -rU chroot "$EX" /bin/bloody-coreutils sha256sum /etc/hostname | grep -q '^[0-9a-f]\{64\}  /etc/hostname$' || { echo "FAIL: bloody-coreutils sha256sum" >&2; exit 1; }
@@ -200,15 +207,19 @@ if command -v unshare >/dev/null 2>&1 && command -v chroot >/dev/null 2>&1 && un
   fi
   unshare -rmU bash -c "mount --bind /dev/null '$EX/dev/null' && chroot '$EX' /sbin/bloody-init --run /etc/bloody/services.tsv" | grep -q 'ServiceState.Stopped' || { echo "FAIL: bloody-init --run" >&2; exit 1; }
   rm -f "$EX/dev/null"
-  unshare -rU chroot "$EX" /bin/bloody-switch rebuild --dry-run /share/bloody/os/targets/wsl-x86_64/config.nix | grep -q '^dry-run: /nix/store/.*-bloodyos-system-0.1 ' || { echo "FAIL: bloody-switch rebuild --dry-run" >&2; exit 1; }
-  unshare -rU chroot "$EX" /bin/bloody-switch rebuild --dry-run --native wsl-x86_64 | grep -q '^dry-run: /nix/store/.*-bloodyos-system-0.1 ' || { echo "FAIL: bloody-switch rebuild --native --dry-run" >&2; exit 1; }
   unshare -rU chroot "$EX" /bin/sh -eu -c '
-    cp -r /share/bloody/os /tmp/os-mut
-    bloody-switch rebuild --store /tmp/s --profile /tmp/p/system --current /tmp/cur --etc /tmp/etc /tmp/os-mut/targets/wsl-x86_64/config.nix | grep -q "^rebuilt and switched to generation 1 "
+    test -f /share/bloody/os/config.json
+    test -f /share/bloody/os/bloody.lock
+    test -f /share/bloody/os/packages.json
+    test -f /share/bloody/os/config.blood
+    bloody-switch rebuild --dry-run --json /share/bloody/os/config.json | grep -q "^dry-run: /nix/store/.*-bloodyos-system-0.1 "
+    bloody-switch rebuild --dry-run --native wsl-x86_64 | grep -q "^dry-run: /nix/store/.*-bloodyos-system-0.1 "
+    cp /share/bloody/os/config.json /tmp/cfg.json
+    bloody-switch rebuild --store /tmp/s --profile /tmp/p/system --current /tmp/cur --etc /tmp/etc --json /tmp/cfg.json | grep -q "^rebuilt and switched to generation 1 "
     bloody-switch rebuild --store /tmp/s --profile /tmp/p/system --current /tmp/cur --etc /tmp/etc --native wsl-x86_64 | grep -q "^unchanged (generation 1): "
     test "$(cat /tmp/etc/hostname)" = "bloodyos"
-    sed -i "s/\"bloodyos\"/\"bloodyos-v2\"/" /tmp/os-mut/modules/system.nix
-    bloody-switch rebuild --store /tmp/s --profile /tmp/p/system --current /tmp/cur --etc /tmp/etc /tmp/os-mut/targets/wsl-x86_64/config.nix | grep -q "reload=network"
+    sed -i "s/\"bloodyos\"/\"bloodyos-v2\"/" /tmp/cfg.json
+    bloody-switch rebuild --store /tmp/s --profile /tmp/p/system --current /tmp/cur --etc /tmp/etc --json /tmp/cfg.json | grep -q "reload=network"
     test "$(cat /tmp/etc/hostname)" = "bloodyos-v2"
     bloody-switch rebuild --store /tmp/s --profile /tmp/p/system --current /tmp/cur --etc /tmp/etc --native wsl-x86_64 --hostname bloodyos-v3 | grep -q "reload=network"
     test "$(cat /tmp/etc/hostname)" = "bloodyos-v3"
@@ -216,12 +227,11 @@ if command -v unshare >/dev/null 2>&1 && command -v chroot >/dev/null 2>&1 && un
     G3="$(readlink /tmp/p/system-3-link)"
     bloody-switch diff "$G1" "$G3" | grep -q "^~ /etc/hostname$"
     bloody-switch diff "$G1" "$G3" | grep -q "^reload: network"
-    bloody-nix-eval --json --file /share/bloody/os/targets/wsl-x86_64/config.nix > /tmp/cfg.json
-    bloody-switch rebuild --store /tmp/s --profile /tmp/p/system --current /tmp/cur --etc /tmp/etc --json /tmp/cfg.json | grep -q "reload=network"
+    bloody-switch rebuild --store /tmp/s --profile /tmp/p/system --current /tmp/cur --etc /tmp/etc --json /share/bloody/os/config.json | grep -q "reload=network"
     test "$(cat /tmp/etc/hostname)" = "bloodyos"
     bloody-switch rollback --profile /tmp/p/system --current /tmp/cur --etc /tmp/etc | grep -q "^rolled back to generation 3$"
     bloody-switch gc --profile /tmp/p/system --keep 1 >/dev/null
-    rm -rf /tmp/os-mut /tmp/s /tmp/p /tmp/cur /tmp/etc /tmp/cfg.json
+    rm -rf /tmp/s /tmp/p /tmp/cur /tmp/etc /tmp/cfg.json
   '
   echo "ok: self-contained chroot passed (/bin/sh + tools + curl/ip/CA + rebuild mutation/rollback/gc)"
 else

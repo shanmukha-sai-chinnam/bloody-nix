@@ -131,9 +131,9 @@ chroot "$STAGE1" /bin/sh -eu -c '
   blood build bloody_init.main --release --lto thin -o /tmp/stage2/bloody-init
   blood build bloody_coreutils.main --release --lto thin -o /tmp/stage2/bloody-coreutils
   echo "==> 4. Exercise Stage 2 binaries inside BloodyOS"
-  /tmp/stage2/bloody-nix-hash path --type sha256 --sri /share/bloody/os/modules > /tmp/stage2/hash.out
-  /tmp/stage2/bloody-nix-eval --json --file /share/bloody/os/targets/wsl-x86_64/config.nix > /tmp/stage2/eval.out
-  /tmp/stage2/bloody-switch rebuild --dry-run /share/bloody/os/targets/wsl-x86_64/config.nix > /tmp/stage2/rebuild.out
+  /tmp/stage2/bloody-nix-hash path --type sha256 --sri /share/bloody/os > /tmp/stage2/hash.out
+  /tmp/stage2/bloody-switch rebuild --dry-run --json /share/bloody/os/config.json > /tmp/stage2/rebuild.out
+  /tmp/stage2/bloody-switch rebuild --dry-run --native wsl-x86_64 > /tmp/stage2/rebuild-native.out
   /tmp/stage2/bloody-init --run /etc/bloody/services.tsv > /tmp/stage2/init.out
   cat /tmp/stage2/hash.out
   cat /tmp/stage2/rebuild.out
@@ -175,9 +175,10 @@ for spec in \
 done
 
 # Always verify functional parity between Stage 1 and Stage 2 outputs.
-diff -u <("$STAGE1/bin/bloody-nix-hash" path --type sha256 --sri "$ROOT_DIR/os/modules") "$STAGE1/tmp/stage2/hash.out"
+diff -u <("$STAGE1/bin/bloody-nix-hash" path --type sha256 --sri "$STAGE1/share/bloody/os") "$STAGE1/tmp/stage2/hash.out"
 grep -q 'control-plane: with exit code 0 -> ServiceState.Stopped' "$STAGE1/tmp/stage2/init.out"
 grep -q '^dry-run: /nix/store/.*-bloodyos-system-0.1 ' "$STAGE1/tmp/stage2/rebuild.out"
+diff -u "$STAGE1/tmp/stage2/rebuild.out" "$STAGE1/tmp/stage2/rebuild-native.out"
 
 if [[ "$MISMATCH" -ne 0 ]]; then
   echo "FAIL: Stage 1 and Stage 2 binaries differ" >&2

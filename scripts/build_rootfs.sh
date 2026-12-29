@@ -82,8 +82,9 @@ else
   blood build bloody_coreutils.main --release --lto thin -o "$BIN_DIR/bloody-coreutils"
 fi
 
-# Copy declarative OS modules & target manifest evaluated by bloody-nix-eval.
-cp -r "$ROOT_DIR/os/modules" "$ROOT_DIR/os/pkgs" "$ROOT_DIR/os/targets" "$ROOTFS/share/bloody/os/"
+# Generate pure-Blood / JSON declarative OS config (zero runtime *.nix in BloodyOS).
+"$BIN_DIR/bloody-switch" init-config "$TARGET" "$ROOTFS/share/bloody/os" >/dev/null
+cp "$ROOT_DIR/os/targets/$TARGET/config.blood" "$ROOTFS/share/bloody/os/config.blood"
 
 # Render initial system generation natively via bloody-switch rebuild --native
 # (zero runtime .nix evaluation), and validate the service table via bloody-init.
