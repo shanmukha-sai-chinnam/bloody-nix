@@ -32,6 +32,7 @@ Keep doc counts synced automatically with `python3 ./scripts/sync_stats.py --wri
   - `.agents/skills/port-nix-module/SKILL.md` — porting a `src/libutil` module to `crates/nix-util`
   - `.agents/skills/debug-blood/SKILL.md` — compiler, borrow, TLS linker, VM/native, and differential parity debugging
   - `.agents/skills/upgrade-blood/SKILL.md` — SHA-256-verified Blood toolchain upgrade & rewrite workflow
+  - `.agents/skills/bloodyos-dev/SKILL.md` — vanilla BloodyOS control-plane dev, speed, determinism, and 6/6 bootstrap workflow
   - `.agents/skills/bloody-nix-audit/SKILL.md` — x10 correctness, sanitizer, and CLI parity audit
   - `.agents/skills/release-and-pages/SKILL.md` — doc sync, SVG/JS checks, push, and CI/Pages verification
 - Hooks (`.agents/hooks.json`):

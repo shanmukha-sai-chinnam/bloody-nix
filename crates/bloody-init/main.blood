@@ -1,9 +1,14 @@
 namespace bloody_init
 
-// Minimal BloodyOS PID 1 supervisor CLI (Phase F.1).
+// Minimal BloodyOS PID 1 supervisor CLI.
 // Usage:
+//   bloody-init [--boot]
 //   bloody-init --plan
 //   bloody-init --check <services.tsv>
+//   bloody-init --run <services.tsv>
+//   bloody-init --ctl-serve <sock> <services.tsv> [--max-requests N]
+//   bloody-init --ctl-ping <sock>
+//   bloody-init --ctl-reload <sock> <all|svc1,svc2>
 //   bloody-init --version | --help
 
 pub const VERSION: str = "bloody-init 0.1.0 (Blood 0.0.26)"

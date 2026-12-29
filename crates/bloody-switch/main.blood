@@ -1,7 +1,10 @@
 namespace bloody_switch
 
-// BloodyOS declarative system-switch CLI (Phase E.4).
+// BloodyOS declarative system-switch CLI.
 // Usage:
+//   bloody-switch init-etc <system-dir> <hostname>
+//   bloody-switch rebuild [--store S] [--dry-run] [--native|--json] [--hostname H] [--timezone T] <config.nix|config.json|target>
+//   bloody-switch diff <sys-a> <sys-b>
 //   bloody-switch switch [--profile P] [--current C] [--etc E] <system-path>
 //   bloody-switch boot   [--profile P] <system-path>
 //   bloody-switch rollback [--profile P] [--current C] [--etc E]
