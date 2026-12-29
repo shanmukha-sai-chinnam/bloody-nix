@@ -173,6 +173,7 @@ fi
 # Bundle essential interactive POSIX tools, compression, inspection, editor,
 # networking/TLS, and crypto tools (minimal working OS set, not full nixpkgs).
 for tool in \
+  cp cat rm \
   grep sed awk find xargs tar gzip \
   xz zstd bzip2 \
   diff cmp patch less which ps free jq nano \

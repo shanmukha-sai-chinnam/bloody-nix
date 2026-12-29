@@ -98,64 +98,76 @@ printf 'probe\t/bin/sh -c true\ton-failure\t2\n' > "$WORK/ok.tsv"
 echo "ok: all negative & supervisor execution checks passed"
 
 echo "==> 6. Isolated chroot self-containment check"
+run_chroot_probe() {
+  local label="$1"
+  shift
+  local out rc=0
+  out="$("$@" 2>&1)" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    echo "FAIL: chroot probe '$label' exited $rc" >&2
+    [[ -n "$out" ]] && printf '%s\n' "$out" >&2
+    exit "$rc"
+  fi
+}
 if command -v unshare >/dev/null 2>&1 && command -v chroot >/dev/null 2>&1 && unshare -rmU /bin/true 2>/dev/null; then
   test -e "$EX/bin/sh" || { echo "FAIL: /bin/sh missing from rootfs" >&2; exit 1; }
   test -d "$EX/mnt" || { echo "FAIL: /mnt missing from rootfs" >&2; exit 1; }
   test -L "$EX/etc/fstab" || { echo "FAIL: /etc/fstab symlink missing from rootfs" >&2; exit 1; }
-  unshare -rU chroot "$EX" /bin/sh -c 'test -f /etc/fstab && test -f /etc/nsswitch.conf && test -f /etc/profile' || { echo "FAIL: /etc/{fstab,nsswitch.conf,profile} missing in chroot" >&2; exit 1; }
-  unshare -rU chroot "$EX" /bin/sh -c 'while IFS= read -r l; do [ "$l" = "mountFsTab = false" ] && exit 0; done < /etc/wsl.conf; exit 1' || { echo "FAIL: mountFsTab = false missing in wsl.conf" >&2; exit 1; }
-  unshare -rU chroot "$EX" /bin/sh -c 'while IFS= read -r l; do [ "$l" = "generateResolvConf = true" ] && exit 0; done < /etc/wsl.conf; exit 1' || { echo "FAIL: generateResolvConf = true missing in wsl.conf" >&2; exit 1; }
+  run_chroot_probe "etc files" unshare -rU chroot "$EX" /bin/sh -c 'test -f /etc/fstab && test -f /etc/nsswitch.conf && test -f /etc/profile'
+  run_chroot_probe "wsl.conf mountFsTab" unshare -rU chroot "$EX" /bin/sh -c 'while IFS= read -r l; do [ "$l" = "mountFsTab = false" ] && exit 0; done < /etc/wsl.conf; exit 1'
+  run_chroot_probe "wsl.conf generateResolvConf" unshare -rU chroot "$EX" /bin/sh -c 'while IFS= read -r l; do [ "$l" = "generateResolvConf = true" ] && exit 0; done < /etc/wsl.conf; exit 1'
   test "$(stat -c '%a' "$EX/tmp")" = "1777" || { echo "FAIL: /tmp mode is not 1777" >&2; exit 1; }
-  unshare -rU chroot "$EX" /bin/sh -c 'echo chroot-sh-ok' | grep -q '^chroot-sh-ok$'
+  unshare -rU chroot "$EX" /bin/sh -c 'echo chroot-sh-ok' | grep -q '^chroot-sh-ok$' || { echo "FAIL: chroot /bin/sh echo probe" >&2; exit 1; }
   if [[ -x "$EX/bin/mount" ]]; then
-    unshare -rU chroot "$EX" /bin/mount --version >/dev/null
+    run_chroot_probe "mount --version" unshare -rU chroot "$EX" /bin/mount --version
   fi
   if [[ -x "$EX/bin/ls" ]]; then
-    unshare -rU chroot "$EX" /bin/ls /bin >/dev/null
+    run_chroot_probe "ls /bin" unshare -rU chroot "$EX" /bin/ls /bin
   fi
   for tool in grep sed find xargs tar gzip curl xz zstd diff cmp patch jq less nano; do
     if [[ -x "$EX/bin/$tool" ]]; then
-      unshare -rU chroot "$EX" "/bin/$tool" --version >/dev/null
+      run_chroot_probe "$tool --version" unshare -rU chroot "$EX" "/bin/$tool" --version
     fi
   done
   if [[ -x "$EX/bin/awk" ]]; then
-    unshare -rU chroot "$EX" /bin/awk 'BEGIN { exit 0 }'
+    run_chroot_probe "awk" unshare -rU chroot "$EX" /bin/awk 'BEGIN { exit 0 }'
   fi
   if [[ -x "$EX/bin/openssl" ]]; then
-    unshare -rU chroot "$EX" /bin/openssl version >/dev/null
+    run_chroot_probe "openssl version" unshare -rU chroot "$EX" /bin/openssl version
   fi
   if [[ -x "$EX/bin/bzip2" ]]; then
-    unshare -rU chroot "$EX" /bin/bzip2 --help >/dev/null 2>&1
+    run_chroot_probe "bzip2 --help" unshare -rU chroot "$EX" /bin/bzip2 --help
   fi
-  for tool in which free; do
-    if [[ -x "$EX/bin/$tool" ]]; then
-      unshare -rU chroot "$EX" "/bin/$tool" --version >/dev/null 2>&1
-    fi
-  done
+  if [[ -x "$EX/bin/which" ]]; then
+    run_chroot_probe "which sh" unshare -rU chroot "$EX" /bin/sh -c 'PATH=/bin:/sbin exec /bin/which sh'
+  fi
+  if [[ -x "$EX/bin/free" ]]; then
+    run_chroot_probe "free --version" unshare -rU chroot "$EX" /bin/free --version
+  fi
   if [[ -x "$EX/bin/ip" ]]; then
-    unshare -rU chroot "$EX" /bin/ip -V >/dev/null
+    run_chroot_probe "ip -V" unshare -rU chroot "$EX" /bin/ip -V
   fi
   if [[ -f "$EX/etc/ssl/certs/ca-bundle.crt" ]]; then
-    unshare -rU chroot "$EX" /bin/grep -q '^export SSL_CERT_FILE=' /etc/profile
+    run_chroot_probe "SSL_CERT_FILE in /etc/profile" unshare -rU chroot "$EX" /bin/grep -q '^export SSL_CERT_FILE=' /etc/profile
   fi
-  unshare -rU chroot "$EX" /bin/bloody-nix-hash --version >/dev/null
-  unshare -rU chroot "$EX" /bin/bloody-nix-eval --json --file /share/bloody/os/targets/wsl-x86_64/config.nix >/dev/null
-  unshare -rU chroot "$EX" /bin/bloody-nix-store --version >/dev/null
-  unshare -rU chroot "$EX" /bin/bloody-coreutils --version >/dev/null
-  unshare -rU chroot "$EX" /bin/bloody-coreutils sha256sum /etc/hostname | grep -q '^[0-9a-f]\{64\}  /etc/hostname$'
-  unshare -rU chroot "$EX" /bin/bloody-coreutils grep bloodyos /etc/hostname | grep -q '^bloodyos$'
-  unshare -rU chroot "$EX" /bin/bloody-switch list-generations --profile /nix/var/nix/profiles/system | grep -q '^1 (current) -> '
-  unshare -rU chroot "$EX" /sbin/bloody-init --check /etc/bloody/services.tsv >/dev/null
+  run_chroot_probe "bloody-nix-hash --version" unshare -rU chroot "$EX" /bin/bloody-nix-hash --version
+  run_chroot_probe "bloody-nix-eval config.nix" unshare -rU chroot "$EX" /bin/bloody-nix-eval --json --file /share/bloody/os/targets/wsl-x86_64/config.nix
+  run_chroot_probe "bloody-nix-store --version" unshare -rU chroot "$EX" /bin/bloody-nix-store --version
+  run_chroot_probe "bloody-coreutils --version" unshare -rU chroot "$EX" /bin/bloody-coreutils --version
+  unshare -rU chroot "$EX" /bin/bloody-coreutils sha256sum /etc/hostname | grep -q '^[0-9a-f]\{64\}  /etc/hostname$' || { echo "FAIL: bloody-coreutils sha256sum" >&2; exit 1; }
+  unshare -rU chroot "$EX" /bin/bloody-coreutils grep bloodyos /etc/hostname | grep -q '^bloodyos$' || { echo "FAIL: bloody-coreutils grep" >&2; exit 1; }
+  unshare -rU chroot "$EX" /bin/bloody-switch list-generations --profile /nix/var/nix/profiles/system | grep -q '^1 (current) -> ' || { echo "FAIL: bloody-switch list-generations" >&2; exit 1; }
+  run_chroot_probe "bloody-init --check" unshare -rU chroot "$EX" /sbin/bloody-init --check /etc/bloody/services.tsv
   touch "$EX/dev/null"
   if [[ -x "$EX/bin/ssh" ]]; then
-    unshare -rmU bash -c "mount --bind /dev/null '$EX/dev/null' && chroot '$EX' /bin/ssh -V" >/dev/null 2>&1
+    run_chroot_probe "ssh -V" unshare -rmU bash -c "mount --bind /dev/null '$EX/dev/null' && chroot '$EX' /bin/ssh -V"
   fi
   if [[ -x "$EX/bin/ps" ]]; then
-    unshare -rmU bash -c "mount --rbind /proc '$EX/proc' && chroot '$EX' /bin/ps --version" >/dev/null
+    run_chroot_probe "ps --version" unshare -rmU bash -c "mount --rbind /proc '$EX/proc' && chroot '$EX' /bin/ps --version"
   fi
-  unshare -rmU bash -c "mount --bind /dev/null '$EX/dev/null' && chroot '$EX' /sbin/bloody-init --run /etc/bloody/services.tsv" | grep -q 'ServiceState.Stopped'
+  unshare -rmU bash -c "mount --bind /dev/null '$EX/dev/null' && chroot '$EX' /sbin/bloody-init --run /etc/bloody/services.tsv" | grep -q 'ServiceState.Stopped' || { echo "FAIL: bloody-init --run" >&2; exit 1; }
   rm -f "$EX/dev/null"
-  unshare -rU chroot "$EX" /bin/bloody-switch rebuild --dry-run /share/bloody/os/targets/wsl-x86_64/config.nix | grep -q '^dry-run: /nix/store/.*-bloodyos-system-0.1 '
+  unshare -rU chroot "$EX" /bin/bloody-switch rebuild --dry-run /share/bloody/os/targets/wsl-x86_64/config.nix | grep -q '^dry-run: /nix/store/.*-bloodyos-system-0.1 ' || { echo "FAIL: bloody-switch rebuild --dry-run" >&2; exit 1; }
   unshare -rU chroot "$EX" /bin/sh -eu -c '
     cp -r /share/bloody/os /tmp/os-mut
     bloody-switch rebuild --store /tmp/s --profile /tmp/p/system --current /tmp/cur --etc /tmp/etc /tmp/os-mut/targets/wsl-x86_64/config.nix | grep -q "^rebuilt and switched to generation 1 "
