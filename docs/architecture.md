@@ -24,14 +24,18 @@ bloody-nix/
 │   │   └── zero-drift-and-dedup.md
 │   └── skills/
 │       ├── blood-code-audit/SKILL.md
-│       ├── blood-upgrade/SKILL.md
+│       ├── blood-upgrade/
+│       │   ├── SKILL.md
+│       │   └── scripts/blood_upgrade_workflow.py
 │       ├── bloodyos-dev/SKILL.md
 │       ├── debug-blood/SKILL.md
 │       ├── plan-and-search/SKILL.md
 │       └── port-nix-module/SKILL.md
 ├── .github/workflows/
+│   ├── blood-release-watch.yml
 │   ├── ci.yml
 │   └── release.yml
+├── plugins/blood-upgrade-kit/
 ├── scripts/
 │   ├── check.sh
 │   ├── test_suite.sh

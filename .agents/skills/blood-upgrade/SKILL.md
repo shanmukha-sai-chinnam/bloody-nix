@@ -33,7 +33,7 @@ description: Upgrades bloody-nix to a newer anomalyco/blood release in an isolat
    - Run applicable `blood rewrite --to <ver> --from <old>` (inspect diff, then `--apply`).
 
 5. **Migrate affected crates**
-   - For changes spanning multiple crates, run `/run-workflow` using `scripts/blood_upgrade_workflow.py` (one `package-migrator` per affected crate).
+   - For changes spanning multiple crates, run `/run-workflow` using `.agents/skills/blood-upgrade/scripts/blood_upgrade_workflow.py` (one `package-migrator` per affected crate).
    - Escalate to `/boost` only for failures that resist normal debugging.
    - Never weaken, skip, or delete tests. If blocked by a Blood compiler/stdlib bug, create a minimal repro, draft an upstream issue, revert the pin to the last good version, and stop to report.
 
