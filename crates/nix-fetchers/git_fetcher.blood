@@ -1,0 +1,367 @@
+namespace nix_fetchers.git_fetcher
+
+// Pure-Blood local Git repository fetcher wrapping `pkg/git` (Track L.2).
+// Zero `git` subprocesses, zero shell-outs, zero C sources.
+// Matches Nix `fetchGit` / `git+file://` semantics:
+// - Resolves revision specs (`HEAD`, branch/ref, full or short OID, etc.) via `git.rev.rev_parse`
+// - Peels tags to commits and extracts `committer.timestamp` as `last_modified`
+// - Recursively materializes tree entries (`040000`, `100644`, `100755`, `120000`) into a
+//   `nix_util.memory_source_accessor.MemorySourceAccessor` (sorted in strict NAR order)
+// - Rejects unsafe paths, `.git` entries, unsupported modes (including submodules `160000`),
+//   excessive nesting depth, and unpacked-size budget overflows with typed errors
+// - Verifies optional SRI `narHash` BEFORE writing anything to `dest_dir`
+
+/// Default unpacked byte budget for Git tree extraction (256 MiB).
+pub const DEFAULT_MAX_UNPACKED: u64 = 256u64 * 1024u64 * 1024u64
+
+/// Maximum directory nesting depth during tree traversal (matches `nix_util.nar.NAR_MAX_DEPTH`).
+priv const MAX_TREE_DEPTH: u64 = 64u64
+
+/// Canonical Git tree entry modes.
+priv const MODE_TREE: u32 = 0x4000u32       // 040000
+priv const MODE_REGULAR: u32 = 0x81A4u32    // 100644
+priv const MODE_EXECUTABLE: u32 = 0x81EDu32 // 100755
+priv const MODE_SYMLINK: u32 = 0xA000u32    // 120000
+priv const MODE_GITLINK: u32 = 0xE000u32    // 160000 (submodule)
+
+/// Metadata returned after fetching a Git commit tree (to memory or to disk).
+@derive(Eq, Show)
+pub struct GitFetchResult {
+    /// Full lowercase hexadecimal commit OID.
+    pub rev_hex: str
+    /// Abbreviated 7-character lowercase hexadecimal commit OID.
+    pub short_rev: str
+    /// Unix timestamp (seconds) of the commit's committer date.
+    pub last_modified: i64
+    /// Computed NAR hash (SHA-256) of the extracted tree.
+    pub nar_hash: nix_util.hash.Hash
+    /// Exact serialized `nix-archive-1` size in bytes.
+    pub nar_size: u64
+    /// Number of leaf entries (regular files and symlinks) extracted.
+    pub file_count: u64
+    /// Destination path written on disk (`""` for in-memory fetches).
+    pub out_path: str
+}
+
+/// Combined result of `fetch_git_to_memory`.
+@derive(Eq, Show)
+pub struct GitMemoryFetch {
+    pub info: GitFetchResult
+    pub accessor: nix_util.memory_source_accessor.MemorySourceAccessor
+}
+
+/// Errors raised while opening a Git repo, resolving a revision, or extracting a tree.
+@derive(Eq, Show)
+pub enum GitFetchError {
+    EmptyRevSpec
+    Git { err: git.Error }
+    Io { op: str, err: std.sys.IoError }
+    UnsafePath { path: str, reason: str }
+    UnsupportedMode { path: str, mode: u32 }
+    InvalidSymlink { path: str, reason: str }
+    BudgetExceeded { max_bytes: u64, needed_bytes: u64 }
+    MaxDepthExceeded { max_depth: u64 }
+    InvalidHash { value: str, err: nix_util.hash.BadHash }
+    NarHashMismatch { expected: str, got: str }
+    Accessor { err: nix_util.source_accessor.AccessorError }
+    Archive { err: nix_util.nar.BadArchive }
+    Sink { err: nix_util.fs_sink.SinkError }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn GitFetchError.message(err: GitFetchError) -> str {
+    match err {
+        .EmptyRevSpec => "git revision specifier cannot be empty"
+        .Git { err: g } => "git error: ${g}"
+        .Io { op, err: io_err } => "${op} '${io_err.path}': ${nix_util.error.io_kind_label(io_err.kind)}"
+        .UnsafePath { path, reason } => "unsafe git tree path '${path}': ${reason}"
+        .UnsupportedMode { path, mode } => {
+            if mode == MODE_GITLINK {
+                "unsupported git submodule (mode 160000) at '${path}'"
+            } else {
+                "unsupported git tree mode ${mode} at '${path}'"
+            }
+        }
+        .InvalidSymlink { path, reason } => "invalid symlink target at '${path}': ${reason}"
+        .BudgetExceeded { max_bytes, needed_bytes } => "unpacked git tree exceeds budget: needed ${needed_bytes} bytes, max ${max_bytes}"
+        .MaxDepthExceeded { max_depth } => "git tree nesting depth exceeded limit of ${max_depth}"
+        .InvalidHash { value, .. } => "invalid expected SRI narHash '${value}'"
+        .NarHashMismatch { expected, got } => "git NAR hash mismatch: expected ${expected}, got ${got}"
+        .Accessor { err: a } => a.message()
+        .Archive => "invalid NAR archive while hashing git tree"
+        .Sink { err: s } => s.message()
+    }
+}
+
+priv fn is_dot_git(name: str) -> bool {
+    let b: [u8] = name
+    if b.len() != 4u64 {
+        return false
+    }
+    b[0] == '.'
+        && (b[1] == 'g' || b[1] == 'G')
+        && (b[2] == 'i' || b[2] == 'I')
+        && (b[3] == 't' || b[3] == 'T')
+}
+
+priv fn validate_entry_name(parent: nix_util.canon_path.CanonPath, name: str) -> nix_util.canon_path.CanonPath fails { GitFetchError } {
+    if is_dot_git(name) {
+        let shown = if parent.is_root() { "/${name}" } else { "${parent.abs()}/${name}" }
+        fail .UnsafePath { path: shown, reason: "'.git' entry is not allowed" }
+    }
+    if nix_util.filename.why_invalid(name) is .Some(problem) {
+        let shown = if parent.is_root() { "/${name}" } else { "${parent.abs()}/${name}" }
+        fail .UnsafePath { path: shown, reason: nix_util.filename.describe(problem) }
+    }
+    let seg = nix_util.canon_path.from_filename(name) catch {
+        _ => {
+            let shown = if parent.is_root() { "/${name}" } else { "${parent.abs()}/${name}" }
+            fail .UnsafePath { path: shown, reason: "invalid canonical path segment" }
+        }
+    }
+    parent.join(seg)
+}
+
+priv fn saturating_add(a: u64, b: u64) -> u64 {
+    if b > u64.MAX - a { u64.MAX } else { a + b }
+}
+
+priv fn read_blob_budgeted(
+    mut store: git.object.Store,
+    oid: git.Oid,
+    max_unpacked: u64,
+    mut used_bytes: u64,
+) -> Vec<u8> needs { std.sys.Fs } fails { GitFetchError } {
+    let remaining = max_unpacked - used_bytes
+    let hdr = store.read_header(oid) catch {
+        std.sys.IoError { kind, path } => {
+            fail .Io { op: "reading git object header", err: std.sys.IoError { kind: kind, path: path } }
+        }
+        err => { fail .Git { err: err } }
+    }
+    if hdr.kind != .Blob {
+        fail .Git { err: .BadObject { at: 0u64 } }
+    }
+    if hdr.size > remaining {
+        fail .BudgetExceeded {
+            max_bytes: max_unpacked,
+            needed_bytes: saturating_add(used_bytes, hdr.size),
+        }
+    }
+    let saved_max = store.max_object_bytes
+    if remaining < store.max_object_bytes {
+        store.max_object_bytes = remaining
+    }
+    let data = store.read_blob(oid) catch {
+        git.Error.ObjectTooLarge { size } => {
+            store.max_object_bytes = saved_max
+            fail .BudgetExceeded {
+                max_bytes: max_unpacked,
+                needed_bytes: saturating_add(used_bytes, size),
+            }
+        }
+        std.sys.IoError { kind, path } => {
+            store.max_object_bytes = saved_max
+            fail .Io { op: "reading git blob", err: std.sys.IoError { kind: kind, path: path } }
+        }
+        err => {
+            store.max_object_bytes = saved_max
+            fail .Git { err: err }
+        }
+    }
+    store.max_object_bytes = saved_max
+    if data.len() > remaining {
+        fail .BudgetExceeded {
+            max_bytes: max_unpacked,
+            needed_bytes: saturating_add(used_bytes, data.len()),
+        }
+    }
+    used_bytes += data.len()
+    data
+}
+
+priv fn populate_tree(
+    mut store: git.object.Store,
+    tree_oid: git.Oid,
+    dir_path: nix_util.canon_path.CanonPath,
+    depth: u64,
+    max_unpacked: u64,
+    mut used_bytes: u64,
+    mut file_count: u64,
+    mut accessor: nix_util.memory_source_accessor.MemorySourceAccessor,
+) needs { std.sys.Fs } fails { GitFetchError } {
+    if depth >= MAX_TREE_DEPTH {
+        fail .MaxDepthExceeded { max_depth: MAX_TREE_DEPTH }
+    }
+    let tree = store.read_tree(tree_oid) catch {
+        std.sys.IoError { kind, path } => {
+            fail .Io { op: "reading git tree", err: std.sys.IoError { kind: kind, path: path } }
+        }
+        err => { fail .Git { err: err } }
+    }
+    for i in 0..tree.entries.len() {
+        let entry = tree.entries[i]
+        let child_path = validate_entry_name(dir_path, entry.name)?
+        let mode = entry.mode
+        if mode == MODE_TREE {
+            accessor.create_directory_strict(child_path) catch {
+                err => { fail .Accessor { err: err } }
+            }
+            populate_tree(
+                mut store,
+                entry.oid,
+                child_path,
+                depth + 1u64,
+                max_unpacked,
+                mut used_bytes,
+                mut file_count,
+                mut accessor,
+            )?
+        } else if mode == MODE_REGULAR || mode == MODE_EXECUTABLE {
+            let executable = mode == MODE_EXECUTABLE
+            let data = read_blob_budgeted(mut store, entry.oid, max_unpacked, mut used_bytes)?
+            accessor.create_file_strict(child_path, data.view_of(), executable) catch {
+                err => { fail .Accessor { err: err } }
+            }
+            file_count += 1u64
+        } else if mode == MODE_SYMLINK {
+            let data = read_blob_budgeted(mut store, entry.oid, max_unpacked, mut used_bytes)?
+            let target = std.text.from_utf8_slice(data.view_of()) catch {
+                _ => { fail .InvalidSymlink { path: child_path.abs(), reason: "target is not valid UTF-8" } }
+            }
+            nix_util.nar.validate_symlink_target(target) catch {
+                _ => { fail .InvalidSymlink { path: child_path.abs(), reason: "empty target or contains NUL byte" } }
+            }
+            accessor.create_symlink_strict(child_path, target) catch {
+                err => { fail .Accessor { err: err } }
+            }
+            file_count += 1u64
+        } else {
+            fail .UnsupportedMode { path: child_path.abs(), mode: mode }
+        }
+    }
+}
+
+/// Resolves `rev_spec` in `repo_path`, materializes the commit's root tree into a
+/// `MemorySourceAccessor`, and computes its exact SHA-256 `nar_hash` and `nar_size`.
+pub fn fetch_git_to_memory(
+    repo_path: str,
+    rev_spec: str,
+    max_unpacked: u64,
+) -> GitMemoryFetch needs { std.sys.Fs } fails { GitFetchError } {
+    if rev_spec.is_empty() {
+        fail .EmptyRevSpec
+    }
+    let repo = git.open(repo_path) catch {
+        std.sys.IoError { kind, path } => {
+            fail .Io { op: "opening git repository", err: std.sys.IoError { kind: kind, path: path } }
+        }
+        err => { fail .Git { err: err } }
+    }
+    let store = git.object.Store.open(repo) catch {
+        std.sys.IoError { kind, path } => {
+            fail .Io { op: "opening git object store", err: std.sys.IoError { kind: kind, path: path } }
+        }
+        err => { fail .Git { err: err } }
+    }
+    let resolved_oid = git.rev.rev_parse(repo, mut store, rev_spec) catch {
+        std.sys.IoError { kind, path } => {
+            fail .Io { op: "resolving git revision", err: std.sys.IoError { kind: kind, path: path } }
+        }
+        err => { fail .Git { err: err } }
+    }
+    let (commit_oid, commit) = store.peel_to_commit(resolved_oid) catch {
+        std.sys.IoError { kind, path } => {
+            fail .Io { op: "reading git commit", err: std.sys.IoError { kind: kind, path: path } }
+        }
+        err => { fail .Git { err: err } }
+    }
+
+    let root = nix_util.canon_path.root()
+    let accessor = nix_util.memory_source_accessor.new()
+    accessor.create_directory_strict(root) catch {
+        err => { fail .Accessor { err: err } }
+    }
+    let used_bytes: u64 = 0u64
+    let file_count: u64 = 0u64
+    populate_tree(
+        mut store,
+        commit.tree,
+        root,
+        0u64,
+        max_unpacked,
+        mut used_bytes,
+        mut file_count,
+        mut accessor,
+    )?
+
+    let root_node = accessor.get_nar_node(root) catch {
+        err => { fail .Accessor { err: err } }
+    }
+    let nar_res = nix_util.nar.hash_nar_node(root_node, .SHA256) catch {
+        err => { fail .Archive { err: err } }
+    }
+    let rev_hex = commit_oid.to_hex()
+    let short_rev = commit_oid.short_hex(7u64)
+    let info = GitFetchResult {
+        rev_hex: rev_hex,
+        short_rev: short_rev,
+        last_modified: commit.committer.timestamp,
+        nar_hash: nar_res.hash,
+        nar_size: nar_res.num_bytes_digested,
+        file_count: file_count,
+        out_path: "",
+    }
+    GitMemoryFetch { info: info, accessor: accessor }
+}
+
+/// Fetches `rev_spec` from `repo_path`, verifies optional `expected_nar_hash_sri` BEFORE
+/// writing anything to `dest_dir`, and unpacks the verified tree via `restore_from_memory_to_path`.
+pub fn fetch_git_to_path(
+    repo_path: str,
+    rev_spec: str,
+    dest_dir: str,
+    expected_nar_hash_sri: str,
+    max_unpacked: u64,
+) -> GitFetchResult needs { std.sys.Fs } fails { GitFetchError } {
+    let mem = fetch_git_to_memory(repo_path, rev_spec, max_unpacked)?
+    if !expected_nar_hash_sri.is_empty() {
+        let expected = nix_util.hash.parse_sri(expected_nar_hash_sri) catch {
+            err => { fail .InvalidHash { value: expected_nar_hash_sri.clone(), err: err } }
+        }
+        let actual = if expected.algo == mem.info.nar_hash.algo {
+            mem.info.nar_hash.clone()
+        } else {
+            let root_node = mem.accessor.get_nar_node(nix_util.canon_path.root()) catch {
+                err => { fail .Accessor { err: err } }
+            }
+            let hres = nix_util.nar.hash_nar_node(root_node, expected.algo) catch {
+                err => { fail .Archive { err: err } }
+            }
+            hres.hash
+        }
+        if actual != expected {
+            fail .NarHashMismatch {
+                expected: expected.to_str(.SRI, true),
+                got: actual.to_str(.SRI, true),
+            }
+        }
+    }
+    nix_util.fs_sink.restore_from_memory_to_path(
+        dest_dir,
+        mem.accessor,
+        nix_util.canon_path.root(),
+        false,
+    ) catch {
+        err => { fail .Sink { err: err } }
+    }
+    GitFetchResult {
+        rev_hex: mem.info.rev_hex,
+        short_rev: mem.info.short_rev,
+        last_modified: mem.info.last_modified,
+        nar_hash: mem.info.nar_hash,
+        nar_size: mem.info.nar_size,
+        file_count: mem.info.file_count,
+        out_path: dest_dir.clone(),
+    }
+}

@@ -1,0 +1,308 @@
+namespace nix_fetchers.archive_fetcher
+
+// Unified zero-C-FFI local archive fetcher and unpacker for `.tar`, `.tar.gz`,
+// `.tar.zst`, `.tar.xz`, `.tar.br`, and `.zip` archives.
+//
+// Reuses:
+// - `nix_util.compression.decompress_with_limit`
+// - `nix_util.tarfile`
+// - `nix_util.zipfile`
+// - `nix_util.memory_source_accessor`
+// - `nix_util.fs_sink.restore_from_memory_to_path`
+// - `nix_util.nar` & `nix_util.hash`
+
+/// Default unpacked byte limit (256 MiB, matching `nix_util.tarfile` / `nix_util.zipfile`).
+pub const DEFAULT_MAX_ARCHIVE_UNPACKED: u64 = 268_435_456
+
+/// Supported archive formats for local fetching/unpacking.
+@derive(Copy, Eq, Show)
+pub enum ArchiveKind {
+    Tar
+    TarGz
+    TarZst
+    TarXz
+    TarBr
+    Zip
+}
+
+/// Result returned after verifying and unpacking an archive.
+@derive(Eq, Show)
+pub struct ArchiveFetchResult {
+    pub kind: ArchiveKind
+    pub dest_dir: str
+    pub nar_hash: nix_util.hash.Hash
+    pub last_modified: u64
+    pub stripped_root: Option<str>
+}
+
+/// Typed errors raised while detecting, verifying, or unpacking an archive.
+@derive(Eq, Show)
+pub enum ArchiveFetchError {
+    UnknownArchiveFormat { path: str }
+    NotSingleRootDir { entry_count: u64 }
+    NarHashMismatch { expected: str, got: str }
+    BadExpectedHash { hash: str, err: nix_util.hash.BadHash }
+    Compression { err: nix_util.compression.CompressionError }
+    Tar { err: nix_util.tarfile.TarError }
+    Zip { err: nix_util.zipfile.ZipError }
+    Accessor { err: nix_util.source_accessor.AccessorError }
+    Nar { err: nix_util.nar.BadArchive }
+    Sink { err: nix_util.fs_sink.SinkError }
+    Io { op: str, err: std.sys.IoError }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn ArchiveFetchError.message(err: ArchiveFetchError) -> str {
+    match err {
+        .UnknownArchiveFormat { path } => "unknown archive format for '${path}'"
+        .NotSingleRootDir { entry_count } => "expected archive to contain a single top-level directory, found ${entry_count} root entries"
+        .NarHashMismatch { expected, got } => "archive NAR hash mismatch: expected ${expected}, got ${got}"
+        .BadExpectedHash { hash, .. } => "invalid expected SRI narHash '${hash}'"
+        .Compression { err: cerr } => cerr.message()
+        .Tar { err: terr } => terr.message()
+        .Zip { err: zerr } => zerr.message()
+        .Accessor { err: aerr } => aerr.message()
+        .Nar => "invalid archive tree while computing NAR hash"
+        .Sink { err: serr } => serr.message()
+        .Io { op, err: io_err } => "${op} '${io_err.path}': ${nix_util.error.io_kind_label(io_err.kind)}"
+    }
+}
+
+priv fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+priv fn ends_with_ascii_ci(s: str, suffix: str) -> bool {
+    let sb: [u8] = s
+    let pb: [u8] = suffix
+    if pb.len() > sb.len() {
+        return false
+    }
+    let off = sb.len() - pb.len()
+    for i in 0..pb.len() {
+        if ascii_lower_byte(sb[off + i]) != ascii_lower_byte(pb[i]) {
+            return false
+        }
+    }
+    true
+}
+
+/// Detects archive format from magic bytes first, then case-insensitive filename suffix.
+/// Brotli (`.tar.br`) has no standard magic header and falls back to filename extension.
+pub fn detect_archive_kind(filename: str, magic_bytes: [u8]) -> Option<ArchiveKind> {
+    let n = magic_bytes.len()
+    // ZIP: PK\x03\x04 (local), PK\x05\x06 (empty EOCD), PK\x07\x08 (spanned)
+    if n >= 4u64 && magic_bytes[0] == 0x50u8 && magic_bytes[1] == 0x4Bu8 {
+        if (magic_bytes[2] == 0x03u8 && magic_bytes[3] == 0x04u8)
+            || (magic_bytes[2] == 0x05u8 && magic_bytes[3] == 0x06u8)
+            || (magic_bytes[2] == 0x07u8 && magic_bytes[3] == 0x08u8) {
+            return .Some(.Zip)
+        }
+    }
+    // Gzip: 1F 8B
+    if n >= 2u64 && magic_bytes[0] == 0x1Fu8 && magic_bytes[1] == 0x8Bu8 {
+        return .Some(.TarGz)
+    }
+    // Zstd: 28 B5 2F FD
+    if n >= 4u64
+        && magic_bytes[0] == 0x28u8
+        && magic_bytes[1] == 0xB5u8
+        && magic_bytes[2] == 0x2Fu8
+        && magic_bytes[3] == 0xFDu8 {
+        return .Some(.TarZst)
+    }
+    // XZ: FD 37 7A 58 5A 00
+    if n >= 6u64
+        && magic_bytes[0] == 0xFDu8
+        && magic_bytes[1] == 0x37u8
+        && magic_bytes[2] == 0x7Au8
+        && magic_bytes[3] == 0x58u8
+        && magic_bytes[4] == 0x5Au8
+        && magic_bytes[5] == 0x00u8 {
+        return .Some(.TarXz)
+    }
+    // USTAR tar: "ustar" at byte offset 257
+    if n >= 263u64
+        && magic_bytes[257] == 0x75u8
+        && magic_bytes[258] == 0x73u8
+        && magic_bytes[259] == 0x74u8
+        && magic_bytes[260] == 0x61u8
+        && magic_bytes[261] == 0x72u8 {
+        return .Some(.Tar)
+    }
+
+    if ends_with_ascii_ci(filename, ".tar.gz") || ends_with_ascii_ci(filename, ".tgz") {
+        return .Some(.TarGz)
+    }
+    if ends_with_ascii_ci(filename, ".tar.zst")
+        || ends_with_ascii_ci(filename, ".tar.zstd")
+        || ends_with_ascii_ci(filename, ".tzst") {
+        return .Some(.TarZst)
+    }
+    if ends_with_ascii_ci(filename, ".tar.xz") || ends_with_ascii_ci(filename, ".txz") {
+        return .Some(.TarXz)
+    }
+    if ends_with_ascii_ci(filename, ".tar.br") || ends_with_ascii_ci(filename, ".tbr") {
+        return .Some(.TarBr)
+    }
+    if ends_with_ascii_ci(filename, ".tar") {
+        return .Some(.Tar)
+    }
+    if ends_with_ascii_ci(filename, ".zip") {
+        return .Some(.Zip)
+    }
+    .None
+}
+
+priv fn unpack_tar_bytes_with_limit(
+    tar_bytes: [u8],
+    max_unpacked_bytes: u64,
+) -> (nix_util.memory_source_accessor.MemorySourceAccessor, u64) fails { ArchiveFetchError } {
+    let parsed = nix_util.tarfile.parse_tar(tar_bytes) catch {
+        err => { fail .Tar { err: err } }
+    }
+    let mtime = parsed.last_modified
+    let acc = nix_util.tarfile.unpack_tar_contents_to_memory_with_limit(parsed, max_unpacked_bytes) catch {
+        err => { fail .Tar { err: err } }
+    }
+    (acc, mtime)
+}
+
+priv fn unpack_to_memory(
+    kind: ArchiveKind,
+    raw: [u8],
+    max_unpacked_bytes: u64,
+) -> (nix_util.memory_source_accessor.MemorySourceAccessor, u64) fails { ArchiveFetchError } {
+    match kind {
+        .Tar => unpack_tar_bytes_with_limit(raw, max_unpacked_bytes)?
+        .TarGz => {
+            let decomp = nix_util.compression.decompress_with_limit(.Gzip, raw, max_unpacked_bytes) catch {
+                err => { fail .Compression { err: err } }
+            }
+            unpack_tar_bytes_with_limit(decomp.view_of(), max_unpacked_bytes)?
+        }
+        .TarZst => {
+            let decomp = nix_util.compression.decompress_with_limit(.Zstd, raw, max_unpacked_bytes) catch {
+                err => { fail .Compression { err: err } }
+            }
+            unpack_tar_bytes_with_limit(decomp.view_of(), max_unpacked_bytes)?
+        }
+        .TarXz => {
+            let decomp = nix_util.compression.decompress_with_limit(.Xz, raw, max_unpacked_bytes) catch {
+                err => { fail .Compression { err: err } }
+            }
+            unpack_tar_bytes_with_limit(decomp.view_of(), max_unpacked_bytes)?
+        }
+        .TarBr => {
+            let decomp = nix_util.compression.decompress_with_limit(.Brotli, raw, max_unpacked_bytes) catch {
+                err => { fail .Compression { err: err } }
+            }
+            unpack_tar_bytes_with_limit(decomp.view_of(), max_unpacked_bytes)?
+        }
+        .Zip => {
+            let acc = nix_util.zipfile.unpack_zip_to_memory_with_limit(raw, max_unpacked_bytes) catch {
+                err => { fail .Zip { err: err } }
+            }
+            (acc, 0u64)
+        }
+    }
+}
+
+priv fn resolve_unpack_root(
+    acc: nix_util.memory_source_accessor.MemorySourceAccessor,
+    strip_root: bool,
+) -> (nix_util.canon_path.CanonPath, Option<str>) fails { ArchiveFetchError } {
+    let root = nix_util.canon_path.root()
+    if !strip_root {
+        return (root, .None)
+    }
+    let entries = acc.read_directory(root) catch {
+        err => { fail .Accessor { err: err } }
+    }
+    if entries.len() != 1u64 {
+        fail .NotSingleRootDir { entry_count: entries.len() }
+    }
+    let name = entries[0].name.as_str().clone()
+    let child = nix_util.canon_path.from_filename(name) catch {
+        _ => { fail .NotSingleRootDir { entry_count: 1u64 } }
+    }
+    let st = acc.lstat(child) catch {
+        err => { fail .Accessor { err: err } }
+    }
+    if st.file_type != .Directory {
+        fail .NotSingleRootDir { entry_count: 1u64 }
+    }
+    (child, .Some(name))
+}
+
+/// Unpacks an in-memory archive of `kind`, optionally strips a single top-level directory,
+/// verifies the unpacked tree's NAR hash against `expected_nar_hash_sri` before touching
+/// the filesystem, and restores the tree to `dest_dir`.
+pub fn fetch_archive_bytes(
+    kind: ArchiveKind,
+    raw: [u8],
+    dest_dir: str,
+    strip_root: bool,
+    expected_nar_hash_sri: Option<str>,
+    max_unpacked_bytes: u64,
+) -> ArchiveFetchResult needs { std.sys.Fs } fails { ArchiveFetchError } {
+    let expected_hash: Option<nix_util.hash.Hash> = match expected_nar_hash_sri {
+        .Some(s) => .Some(nix_util.hash.parse_sri(s) catch {
+            err => { fail .BadExpectedHash { hash: s.clone(), err: err } }
+        })
+        .None => .None
+    }
+
+    let (acc, last_modified) = unpack_to_memory(kind, raw, max_unpacked_bytes)?
+    let (unpack_root, stripped_root) = resolve_unpack_root(acc, strip_root)?
+
+    let hash_algo = match expected_hash {
+        .Some(exp) => exp.algo
+        .None => nix_util.hash.HashAlgorithm.SHA256
+    }
+    let nar_node = acc.get_nar_node(unpack_root) catch {
+        err => { fail .Accessor { err: err } }
+    }
+    let got_nar_hash = (nix_util.nar.hash_nar_node(nar_node, hash_algo) catch {
+        err => { fail .Nar { err: err } }
+    }).hash
+    if expected_hash is .Some(exp) {
+        if got_nar_hash != exp {
+            fail .NarHashMismatch {
+                expected: exp.to_str(.SRI, true),
+                got: got_nar_hash.to_str(.SRI, true),
+            }
+        }
+    }
+
+    nix_util.fs_sink.restore_from_memory_to_path(dest_dir, acc, unpack_root, false) catch {
+        err => { fail .Sink { err: err } }
+    }
+
+    ArchiveFetchResult {
+        kind: kind,
+        dest_dir: dest_dir.clone(),
+        nar_hash: got_nar_hash,
+        last_modified: last_modified,
+        stripped_root: stripped_root,
+    }
+}
+
+/// Reads a local archive file, detects its format, verifies optional SRI `narHash`,
+/// and unpacks it to `dest_dir`.
+pub fn fetch_archive_file(
+    archive_path: str,
+    dest_dir: str,
+    strip_root: bool,
+    expected_nar_hash_sri: Option<str>,
+    max_unpacked_bytes: u64,
+) -> ArchiveFetchResult needs { std.sys.Fs } fails { ArchiveFetchError } {
+    let raw = std.sys.Fs.read(archive_path) catch {
+        err => { fail .Io { op: "read archive", err: err } }
+    }
+    let kind = match detect_archive_kind(archive_path, raw.view_of()) {
+        .Some(k) => k
+        .None => { fail .UnknownArchiveFormat { path: archive_path.clone() } }
+    }
+    fetch_archive_bytes(kind, raw.view_of(), dest_dir, strip_root, expected_nar_hash_sri, max_unpacked_bytes)?
+}

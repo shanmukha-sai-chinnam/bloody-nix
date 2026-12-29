@@ -10,13 +10,15 @@ namespace bloody_nix_store
 //   bloody-nix-store query-valid-paths [--substitute] <store-path>...
 //   bloody-nix-store nar-hash [--type md5|sha1|sha256|sha512|blake3] <store-path>
 //   bloody-nix-store fetch-cache [--store DIR] [--trusted-key NAME:BASE64]... [--no-check-sigs] <cache-dir> <hash-part>
+//   bloody-nix-store fetch-archive [--strip-root] [--nar-hash SRI] <archive-path> <dest-dir>
+//   bloody-nix-store fetch-git [--rev REV] [--nar-hash SRI] <repo-path> <dest-dir>
 //   bloody-nix-store daemon --socket <path> --db <path> [--store DIR] [--max-clients N]
 //   bloody-nix-store --version | --help
 
 pub const VERSION: str = "bloody-nix-store 0.1.0 (Blood 0.0.26, worker_protocol 1.38)"
 
 priv fn usage() -> str {
-    "usage:\n  bloody-nix-store ping\n  bloody-nix-store is-valid <store-path>\n  bloody-nix-store path-info [--json] <store-path>\n  bloody-nix-store query-valid-paths [--substitute] <store-path>...\n  bloody-nix-store nar-hash [--type md5|sha1|sha256|sha512|blake3] <store-path>\n  bloody-nix-store fetch-cache [--store DIR] [--trusted-key NAME:BASE64]... [--no-check-sigs] <cache-dir> <hash-part>\n  bloody-nix-store daemon --socket <path> --db <path> [--store DIR] [--max-clients N]\n  bloody-nix-store --version | --help"
+    "usage:\n  bloody-nix-store ping\n  bloody-nix-store is-valid <store-path>\n  bloody-nix-store path-info [--json] <store-path>\n  bloody-nix-store query-valid-paths [--substitute] <store-path>...\n  bloody-nix-store nar-hash [--type md5|sha1|sha256|sha512|blake3] <store-path>\n  bloody-nix-store fetch-cache [--store DIR] [--trusted-key NAME:BASE64]... [--no-check-sigs] <cache-dir> <hash-part>\n  bloody-nix-store fetch-archive [--strip-root] [--nar-hash SRI] <archive-path> <dest-dir>\n  bloody-nix-store fetch-git [--rev REV] [--nar-hash SRI] <repo-path> <dest-dir>\n  bloody-nix-store daemon --socket <path> --db <path> [--store DIR] [--max-clients N]\n  bloody-nix-store --version | --help"
 }
 
 priv fn json_escape(s: str) -> str fails { std.Malformed } {
@@ -385,6 +387,95 @@ fn main() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, s
         let sp_str = cfg.print_store_path(res.store_path)
         let sri = res.nar_hash.to_str(.SRI, true)
         std.sys.Stdio.write_out("fetched ${sp_str} -> ${res.unpacked_path} (narSize=${res.nar_size}, narHash=${sri})\n")?
+        return 0u8
+    }
+
+    if cmd == "fetch-archive" {
+        let strip_root = false
+        let expected_sri: Option<str> = .None
+        let pos = Vec.new<str>()
+        let ai: u64 = 1u64
+        while ai < args.len() {
+            let a = args[ai]
+            if a == "--strip-root" {
+                strip_root = true
+            } else if a == "--nar-hash" {
+                ai += 1u64
+                if ai >= args.len() {
+                    std.sys.Stdio.eprintln("error: --nar-hash requires an SRI hash")
+                    return 1u8
+                }
+                expected_sri = .Some(args[ai].clone())
+            } else {
+                pos.push(a.clone())
+            }
+            ai += 1u64
+        }
+        if pos.len() != 2u64 {
+            std.sys.Stdio.eprintln("error: fetch-archive requires <archive-path> <dest-dir>")
+            return 1u8
+        }
+        let res = nix_fetchers.archive_fetcher.fetch_archive_file(
+            pos[0],
+            pos[1],
+            strip_root,
+            expected_sri,
+            nix_fetchers.archive_fetcher.DEFAULT_MAX_ARCHIVE_UNPACKED,
+        ) catch {
+            err => {
+                std.sys.Stdio.eprintln("error: ${err.message()}")
+                return 1u8
+            }
+        }
+        let sri = res.nar_hash.to_str(.SRI, true)
+        std.sys.Stdio.write_out("unpacked ${pos[0]} -> ${res.dest_dir} (narHash=${sri}, lastModified=${res.last_modified})\n")?
+        return 0u8
+    }
+
+    if cmd == "fetch-git" {
+        let rev_spec: str = "HEAD"
+        let expected_sri: str = ""
+        let pos = Vec.new<str>()
+        let gi: u64 = 1u64
+        while gi < args.len() {
+            let a = args[gi]
+            if a == "--rev" {
+                gi += 1u64
+                if gi >= args.len() {
+                    std.sys.Stdio.eprintln("error: --rev requires a revision spec")
+                    return 1u8
+                }
+                rev_spec = args[gi].clone()
+            } else if a == "--nar-hash" {
+                gi += 1u64
+                if gi >= args.len() {
+                    std.sys.Stdio.eprintln("error: --nar-hash requires an SRI hash")
+                    return 1u8
+                }
+                expected_sri = args[gi].clone()
+            } else {
+                pos.push(a.clone())
+            }
+            gi += 1u64
+        }
+        if pos.len() != 2u64 {
+            std.sys.Stdio.eprintln("error: fetch-git requires <repo-path> <dest-dir>")
+            return 1u8
+        }
+        let res = nix_fetchers.git_fetcher.fetch_git_to_path(
+            pos[0],
+            rev_spec,
+            pos[1],
+            expected_sri,
+            nix_fetchers.git_fetcher.DEFAULT_MAX_UNPACKED,
+        ) catch {
+            err => {
+                std.sys.Stdio.eprintln("error: ${err.message()}")
+                return 1u8
+            }
+        }
+        let sri = res.nar_hash.to_str(.SRI, true)
+        std.sys.Stdio.write_out("fetched ${pos[0]}@${res.short_rev} -> ${res.out_path} (narHash=${sri}, narSize=${res.nar_size}, files=${res.file_count})\n")?
         return 0u8
     }
 

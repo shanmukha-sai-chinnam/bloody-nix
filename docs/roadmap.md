@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | 6.1–6.6 `nix_util` (`81`) · `nix_util_os` (`12`) · `nix_store` (`44`) · `nix_store_os` (`9`) · `nix_expr` (`23`) · `nix_builder` (`5`) · `nix_fetchers` (`4`) · `bloody-nix-eval` | 178 modules (419 / 419 tests) |
+| Phase 6 | 6.1–6.6 `nix_util` (`83`) · `nix_util_os` (`12`) · `nix_store` (`44`) · `nix_store_os` (`9`) · `nix_expr` (`23`) · `nix_builder` (`5`) · `nix_fetchers` (`6`) · `bloody-nix-eval` | 182 modules (430 / 430 tests) |
 | Phase A | Store engine, pure-Blood `bsqlite` DBs, OS layer, GC & live daemon RPC | Complete (raw sandbox syscalls in Phase C) |
 | Phase B | Full lazy evaluator (`thunk_eval`), `StringContext`, multi-output/`__structuredAttrs` drvs, `import`, floats | Nearly complete (B.1–B.5 done; B.6 matrix left) |
 | Phase C | Sandboxed Linux builder (`crates/nix-builder`, namespaces, FODs, ref scan, atomic promote) | C.1–C.3 done (unpriv kernel `clone`/`pivot_root` shim optional) |
@@ -23,7 +23,8 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase I | Native Blood config (`--native`), JSON config (`--json`), `.bloody-units/` cache, `diff`/reload & benchmarks | Complete |
 | Phase J | Vanilla base OS (`--reload` IPC, 20-op writable `daemon_server` incl. `BuildDerivation`, stdin/POSIX `bloody-coreutils`, `unshare`+`pivot_root` sandbox) | Complete |
 | Wave K | Pure-Blood `pkg/regex` (`nix_util.regex_util`), `builtins.match`/`split`, `grep -E`/`-i`/`-v`/`-n`, `std.MmapTable` store index benchmark | Complete |
-| Wave L–O | Parallel Nix-in-Blood + BloodyOS expansion (`pkg/git`/`tar`/`zip`, remaining builtins + self-building OS recipes, `pkg/toml`/`csv`/`time`/`log`, `pkg/binfmt` + `pkg/verify`) | Planned |
+| Wave L | Pure-Blood `pkg/tar` writer, `pkg/zip`, `pkg/git` (`git_fetcher`), unified `archive_fetcher`, `bloody-nix-store fetch-archive` / `fetch-git` | Complete |
+| Wave M–O | Parallel Nix-in-Blood + BloodyOS expansion (remaining builtins + self-building OS recipes, `pkg/toml`/`csv`/`time`/`log`, `pkg/binfmt` + `pkg/verify`) | Planned |
 
 ## Easy — Pure Logic (18 / 18 files · 3,136 C++ lines)
 
@@ -353,7 +354,7 @@ Incremental Nix language/store porting proceeds in lockstep with BloodyOS capabi
 | Wave | Nix-in-Blood Track | BloodyOS Track | Status |
 |---|---|---|---|
 | **Wave K** | Shared `nix_util.regex_util` (`pkg/regex`), `builtins.match` & `builtins.split` (`80` builtins) | `bloody-coreutils` `grep -E`/`-i`/`-v`/`-n`, `std.MmapTable` (`nix_store_os.mmap_index`) `1,024`-key benchmark | Complete |
-| **Wave L** | `pkg/git` + `pkg/tar` + `pkg/zip` fetchers in `nix_fetchers` | Pure-Blood `os/pkgs/` source unpacking without external `tar`/`git` | Planned |
+| **Wave L** | `pkg/tar` writer (`nix_util.tar_writer`), `pkg/zip` (`nix_util.zipfile`), `pkg/git` (`nix_fetchers.git_fetcher`) | Unified `archive_fetcher` (`.tar*`/`.zip`, `strip_root`, pre-write `narHash`) + `bloody-nix-store fetch-archive` / `fetch-git` | Complete |
 | **Wave M** | Remaining `libexpr` builtins + `std.tasks` parallel eval/hash | Self-building OS recipes via `Op.BuildDerivation` (`36`) | Planned |
 | **Wave N** | `pkg/toml` / `pkg/csv` config parsers + `pkg/time` + `pkg/log` | Structured BloodyOS config/service telemetry & timestamped logs | Planned |
 | **Wave O** | `pkg/binfmt` ELF dependency audit + `pkg/verify` property tests | Automated rootfs closure & ABI verification gate | Planned |

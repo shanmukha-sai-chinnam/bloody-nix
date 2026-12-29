@@ -1,0 +1,347 @@
+namespace nix_fetchers.git_fetcher
+
+priv struct TestTreeItem {
+    mode_octal: str
+    name: str
+    oid_raw: Vec<u8>
+}
+
+priv fn write_loose_object(repo_root: str, kind: str, body: [u8]) -> (Vec<u8>, str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let hdr = "${kind} ${body.len()}\0"
+    let raw = std.bytes.Bytes.with_capacity(hdr.len() + body.len())
+    raw.push_str(hdr)
+    raw.push_bytes(body)
+    let raw_vec = raw.into_vec()
+
+    let h = nix_util.hash.hash_bytes(.SHA1, raw_vec.view_of())
+    let hex = h.to_str(.Base16, false)
+    let prefix = hex[0..2].clone()
+    let rest = hex[2..hex.len()].clone()
+    let obj_dir = "${repo_root}/.git/objects/${prefix}"
+    std.sys.Fs.make_dir_all(obj_dir)?
+    let obj_path = "${obj_dir}/${rest}"
+    let z = std.compress.deflate.deflate_zlib(raw_vec.view_of())
+    std.sys.Fs.write(obj_path, z)?
+    (h.bytes, hex)
+}
+
+priv fn build_tree_body(items: [TestTreeItem]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for i in 0..items.len() {
+        out.push_str(items[i].mode_octal)
+        out.push_byte(' ')
+        out.push_str(items[i].name)
+        out.push_byte(0u8)
+        out.push_bytes(items[i].oid_raw.view_of())
+    }
+    out.into_vec()
+}
+
+priv fn write_commit(
+    repo_root: str,
+    tree_hex: str,
+    parent_hex: str,
+    timestamp: i64,
+    message: str,
+) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let body = "tree ${tree_hex}\n"
+    if !parent_hex.is_empty() {
+        body = "${body}parent ${parent_hex}\n"
+    }
+    body = "${body}author Test Author <author@example.com> ${timestamp} +0000\n"
+    body = "${body}committer Test Committer <committer@example.com> ${timestamp} +0000\n\n"
+    body = "${body}${message}\n"
+    let raw = std.bytes.of_str(body)
+    let (_, hex) = write_loose_object(repo_root, "commit", raw.view_of())?
+    hex
+}
+
+priv fn init_repo_skeleton(repo_root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("${repo_root}/.git/objects")?
+    std.sys.Fs.make_dir_all("${repo_root}/.git/refs/heads")?
+    std.sys.Fs.write("${repo_root}/.git/HEAD", std.bytes.of_str("ref: refs/heads/main\n"))?
+    std.sys.Fs.write(
+        "${repo_root}/.git/config",
+        std.bytes.of_str("[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n"),
+    )?
+}
+
+priv fn path_exists_quiet(path: str) -> bool needs { std.sys.Fs } {
+    let ok = try {
+        let _ = std.sys.Fs.lstat(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    ok
+}
+
+priv fn expect_git_fetch_error_kind(res: Result<GitMemoryFetch, GitFetchError>) -> GitFetchError {
+    match res {
+        .Ok(_) => {
+            assert false
+            .EmptyRevSpec
+        }
+        .Err(e) => e.clone()
+    }
+}
+
+priv fn fetch_memory_result(
+    repo_path: str,
+    rev_spec: str,
+    max_unpacked: u64,
+) -> Result<GitMemoryFetch, GitFetchError> needs { std.sys.Fs } {
+    try {
+        .Ok(fetch_git_to_memory(repo_path, rev_spec, max_unpacked)?)
+    } catch {
+        err => .Err(err)
+    }
+}
+
+priv fn fetch_path_result(
+    repo_path: str,
+    rev_spec: str,
+    dest_dir: str,
+    expected_nar_hash_sri: str,
+    max_unpacked: u64,
+) -> Result<GitFetchResult, GitFetchError> needs { std.sys.Fs } {
+    try {
+        .Ok(fetch_git_to_path(repo_path, rev_spec, dest_dir, expected_nar_hash_sri, max_unpacked)?)
+    } catch {
+        err => .Err(err)
+    }
+}
+
+test "git_fetcher resolves HEAD, branch ref, and full OID with exact NAR hash and unpacks modes/symlinks" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bnix-git-fetch-")?
+        defer tmp.close_quiet()
+
+        let repo_root = tmp.join("repo")?
+        init_repo_skeleton(repo_root)?
+
+        // Commit 1 (v1): regular file, executable script, nested subdir, symlink.
+        let (hello1_oid, _) = write_loose_object(repo_root, "blob", std.bytes.of_str("hello v1\n").view_of())?
+        let (run1_oid, _) = write_loose_object(repo_root, "blob", std.bytes.of_str("#!/bin/sh\necho v1\n").view_of())?
+        let (nested1_oid, _) = write_loose_object(repo_root, "blob", std.bytes.of_str("nested v1\n").view_of())?
+        let (link1_oid, _) = write_loose_object(repo_root, "blob", std.bytes.of_str("hello.txt").view_of())?
+
+        let sub1_items: Vec<TestTreeItem> = [
+            TestTreeItem { mode_octal: "100644", name: "nested.txt", oid_raw: nested1_oid },
+        ]
+        let (sub1_oid, _) = write_loose_object(repo_root, "tree", build_tree_body(sub1_items.view_of()).view_of())?
+
+        let root1_items: Vec<TestTreeItem> = [
+            TestTreeItem { mode_octal: "100644", name: "hello.txt", oid_raw: hello1_oid },
+            TestTreeItem { mode_octal: "120000", name: "link", oid_raw: link1_oid },
+            TestTreeItem { mode_octal: "100755", name: "run.sh", oid_raw: run1_oid },
+            TestTreeItem { mode_octal: "40000", name: "sub", oid_raw: sub1_oid },
+        ]
+        let (_, tree1_hex) = write_loose_object(repo_root, "tree", build_tree_body(root1_items.view_of()).view_of())?
+        let commit1_hex = write_commit(repo_root, tree1_hex, "", 1_700_000_001i64, "initial commit")?
+        std.sys.Fs.write("${repo_root}/.git/refs/heads/v1", std.bytes.of_str("${commit1_hex}\n"))?
+
+        // Commit 2 (main / HEAD): adds sub/extra.txt and sub-file.txt (tests Git vs NAR sort order).
+        let (hello2_oid, _) = write_loose_object(repo_root, "blob", std.bytes.of_str("hello v2\n").view_of())?
+        let (run2_oid, _) = write_loose_object(repo_root, "blob", std.bytes.of_str("#!/bin/sh\necho v2\n").view_of())?
+        let (nested2_oid, _) = write_loose_object(repo_root, "blob", std.bytes.of_str("nested v2\n").view_of())?
+        let (extra2_oid, _) = write_loose_object(repo_root, "blob", std.bytes.of_str("extra v2\n").view_of())?
+        let (subfile2_oid, _) = write_loose_object(repo_root, "blob", std.bytes.of_str("git-before-sub\n").view_of())?
+        let (link2_oid, _) = write_loose_object(repo_root, "blob", std.bytes.of_str("sub/nested.txt").view_of())?
+
+        let sub2_items: Vec<TestTreeItem> = [
+            TestTreeItem { mode_octal: "100644", name: "extra.txt", oid_raw: extra2_oid },
+            TestTreeItem { mode_octal: "100644", name: "nested.txt", oid_raw: nested2_oid },
+        ]
+        let (sub2_oid, _) = write_loose_object(repo_root, "tree", build_tree_body(sub2_items.view_of()).view_of())?
+
+        // In Git tree order, "sub-file.txt" ('-' = 45) sorts before "sub/" ('/' = 47).
+        let root2_items: Vec<TestTreeItem> = [
+            TestTreeItem { mode_octal: "100644", name: "hello.txt", oid_raw: hello2_oid },
+            TestTreeItem { mode_octal: "120000", name: "link", oid_raw: link2_oid },
+            TestTreeItem { mode_octal: "100755", name: "run.sh", oid_raw: run2_oid },
+            TestTreeItem { mode_octal: "100644", name: "sub-file.txt", oid_raw: subfile2_oid },
+            TestTreeItem { mode_octal: "40000", name: "sub", oid_raw: sub2_oid },
+        ]
+        let (_, tree2_hex) = write_loose_object(repo_root, "tree", build_tree_body(root2_items.view_of()).view_of())?
+        let commit2_hex = write_commit(repo_root, tree2_hex, commit1_hex, 1_700_000_100i64, "second commit")?
+        std.sys.Fs.write("${repo_root}/.git/refs/heads/main", std.bytes.of_str("${commit2_hex}\n"))?
+
+        // Build expected NAR for Commit 2 in strict NAR order ("sub" before "sub-file.txt").
+        let expected_sub2 = nix_util.nar.NarNode.Directory {
+            entries: [
+                nix_util.nar.NarEntry {
+                    name: "extra.txt",
+                    node: .Regular { executable: false, contents: std.bytes.of_str("extra v2\n") },
+                },
+                nix_util.nar.NarEntry {
+                    name: "nested.txt",
+                    node: .Regular { executable: false, contents: std.bytes.of_str("nested v2\n") },
+                },
+            ],
+        }
+        let expected_root2 = nix_util.nar.NarNode.Directory {
+            entries: [
+                nix_util.nar.NarEntry {
+                    name: "hello.txt",
+                    node: .Regular { executable: false, contents: std.bytes.of_str("hello v2\n") },
+                },
+                nix_util.nar.NarEntry {
+                    name: "link",
+                    node: .Symlink { target: "sub/nested.txt" },
+                },
+                nix_util.nar.NarEntry {
+                    name: "run.sh",
+                    node: .Regular { executable: true, contents: std.bytes.of_str("#!/bin/sh\necho v2\n") },
+                },
+                nix_util.nar.NarEntry {
+                    name: "sub",
+                    node: expected_sub2,
+                },
+                nix_util.nar.NarEntry {
+                    name: "sub-file.txt",
+                    node: .Regular { executable: false, contents: std.bytes.of_str("git-before-sub\n") },
+                },
+            ],
+        }
+        let expected_nar2 = nix_util.nar.hash_nar_node(expected_root2, .SHA256)?
+        let expected_sri2 = expected_nar2.hash.to_str(.SRI, true)
+
+        // 1. Resolve HEAD to memory and check exact metadata & NAR hash.
+        let mem_head = fetch_git_to_memory(repo_root, "HEAD", DEFAULT_MAX_UNPACKED)?
+        assert mem_head.info.rev_hex == commit2_hex
+        assert mem_head.info.short_rev == commit2_hex[0..7].clone()
+        assert mem_head.info.last_modified == 1_700_000_100i64
+        assert mem_head.info.file_count == 6u64
+        assert mem_head.info.nar_hash == expected_nar2.hash
+        assert mem_head.info.nar_size == expected_nar2.num_bytes_digested
+        assert mem_head.info.out_path == ""
+
+        // 2. Resolve Commit 1 by branch ref ("refs/heads/v1", "v1") and by full SHA-1 hex OID.
+        let mem_ref = fetch_git_to_memory(repo_root, "refs/heads/v1", DEFAULT_MAX_UNPACKED)?
+        let mem_short = fetch_git_to_memory(repo_root, "v1", DEFAULT_MAX_UNPACKED)?
+        let mem_oid = fetch_git_to_memory(repo_root, commit1_hex, DEFAULT_MAX_UNPACKED)?
+        assert mem_ref.info.rev_hex == commit1_hex
+        assert mem_short.info.rev_hex == commit1_hex
+        assert mem_oid.info.rev_hex == commit1_hex
+        assert mem_ref.info.last_modified == 1_700_000_001i64
+        assert mem_ref.info.file_count == 4u64
+        assert mem_ref.info.nar_hash == mem_oid.info.nar_hash
+        assert mem_short.info.nar_size == mem_oid.info.nar_size
+        let v1_sri = mem_oid.info.nar_hash.to_str(.SRI, true)
+
+        // 3. Unpack HEAD to disk with exact expected SRI narHash.
+        let dest = tmp.join("out-head")?
+        let disk_res = fetch_git_to_path(repo_root, "HEAD", dest, expected_sri2, DEFAULT_MAX_UNPACKED)?
+        assert disk_res.rev_hex == commit2_hex
+        assert disk_res.out_path == dest
+        assert disk_res.nar_hash == expected_nar2.hash
+        assert disk_res.nar_size == expected_nar2.num_bytes_digested
+
+        // Verify contents, executable bit, and symlink target.
+        assert std.sys.Fs.read_text("${dest}/hello.txt")? == "hello v2\n"
+        assert std.sys.Fs.read_text("${dest}/run.sh")? == "#!/bin/sh\necho v2\n"
+        assert std.sys.Fs.read_text("${dest}/sub/nested.txt")? == "nested v2\n"
+        assert std.sys.Fs.read_text("${dest}/sub/extra.txt")? == "extra v2\n"
+        assert std.sys.Fs.read_text("${dest}/sub-file.txt")? == "git-before-sub\n"
+
+        let run_st = std.sys.Fs.lstat("${dest}/run.sh")?
+        assert (run_st.mode & 0o111u16) != 0u16
+        let hello_st = std.sys.Fs.lstat("${dest}/hello.txt")?
+        assert (hello_st.mode & 0o111u16) == 0u16
+        let link_st = std.sys.Fs.lstat("${dest}/link")?
+        assert link_st.kind is .Symlink
+        assert std.sys.Fs.read_link("${dest}/link")? == "sub/nested.txt"
+
+        // 4. Unpack v1 without expected hash (empty string skips hash check).
+        let dest_v1 = tmp.join("out-v1")?
+        let disk_v1 = fetch_git_to_path(repo_root, commit1_hex, dest_v1, "", DEFAULT_MAX_UNPACKED)?
+        assert disk_v1.rev_hex == commit1_hex
+        assert std.sys.Fs.read_text("${dest_v1}/hello.txt")? == "hello v1\n"
+        assert std.sys.Fs.read_link("${dest_v1}/link")? == "hello.txt"
+
+        // 5. narHash mismatch MUST refuse BEFORE writing dest_dir.
+        let bad_dest = tmp.join("out-mismatch")?
+        let mismatch = match fetch_path_result(repo_root, "HEAD", bad_dest, v1_sri, DEFAULT_MAX_UNPACKED) {
+            .Ok(_) => false
+            .Err(err) => match err {
+                GitFetchError.NarHashMismatch { .. } => !err.message().is_empty()
+                _ => false
+            }
+        }
+        assert mismatch
+        assert !path_exists_quiet(bad_dest)
+
+        // 6. Malformed SRI hash MUST refuse BEFORE writing dest_dir.
+        let invalid_sri_dest = tmp.join("out-bad-sri")?
+        let bad_sri = match fetch_path_result(repo_root, "HEAD", invalid_sri_dest, "not-an-sri-hash", DEFAULT_MAX_UNPACKED) {
+            .Ok(_) => false
+            .Err(err) => match err {
+                GitFetchError.InvalidHash { .. } => !err.message().is_empty()
+                _ => false
+            }
+        }
+        assert bad_sri
+        assert !path_exists_quiet(invalid_sri_dest)
+    }
+}
+
+test "git_fetcher rejects invalid revs, budget overflow, submodules, and .git entries" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bnix-git-err-")?
+        defer tmp.close_quiet()
+
+        let repo_root = tmp.join("repo")?
+        init_repo_skeleton(repo_root)?
+
+        let (blob_oid, _) = write_loose_object(repo_root, "blob", std.bytes.of_str("0123456789").view_of())?
+        let ok_items: Vec<TestTreeItem> = [
+            TestTreeItem { mode_octal: "100644", name: "data.bin", oid_raw: blob_oid.clone() },
+        ]
+        let (_, ok_tree_hex) = write_loose_object(repo_root, "tree", build_tree_body(ok_items.view_of()).view_of())?
+        let ok_commit_hex = write_commit(repo_root, ok_tree_hex, "", 1_700_000_000i64, "base")?
+        std.sys.Fs.write("${repo_root}/.git/refs/heads/main", std.bytes.of_str("${ok_commit_hex}\n"))?
+
+        // Empty rev spec.
+        let e_empty = expect_git_fetch_error_kind(fetch_memory_result(repo_root, "", DEFAULT_MAX_UNPACKED))
+        assert e_empty is .EmptyRevSpec
+        assert !e_empty.message().is_empty()
+
+        // Nonexistent ref.
+        let e_missing = expect_git_fetch_error_kind(fetch_memory_result(repo_root, "refs/heads/nope", DEFAULT_MAX_UNPACKED))
+        assert e_missing is .Git
+        assert !e_missing.message().is_empty()
+
+        // Budget overflow (blob is 10 bytes, budget is 4).
+        let e_budget = expect_git_fetch_error_kind(fetch_memory_result(repo_root, "HEAD", 4u64))
+        assert e_budget is .BudgetExceeded
+        assert !e_budget.message().is_empty()
+
+        // Submodule (gitlink mode 160000).
+        let sub_items: Vec<TestTreeItem> = [
+            TestTreeItem { mode_octal: "160000", name: "ext", oid_raw: blob_oid.clone() },
+        ]
+        let (_, sub_tree_hex) = write_loose_object(repo_root, "tree", build_tree_body(sub_items.view_of()).view_of())?
+        let sub_commit_hex = write_commit(repo_root, sub_tree_hex, "", 1_700_000_002i64, "submodule")?
+        let e_sub = expect_git_fetch_error_kind(fetch_memory_result(repo_root, sub_commit_hex, DEFAULT_MAX_UNPACKED))
+        let sub_ok = match e_sub {
+            GitFetchError.UnsupportedMode { mode, .. } => mode == 0xE000u32 && !e_sub.message().is_empty()
+            _ => false
+        }
+        assert sub_ok
+
+        // Unsafe `.git` tree entry (rejected fail-closed).
+        let dotgit_items: Vec<TestTreeItem> = [
+            TestTreeItem { mode_octal: "100644", name: ".git", oid_raw: blob_oid.clone() },
+        ]
+        let (_, dotgit_tree_hex) = write_loose_object(repo_root, "tree", build_tree_body(dotgit_items.view_of()).view_of())?
+        let dotgit_commit_hex = write_commit(repo_root, dotgit_tree_hex, "", 1_700_000_003i64, "dotgit")?
+        let e_dotgit = expect_git_fetch_error_kind(fetch_memory_result(repo_root, dotgit_commit_hex, DEFAULT_MAX_UNPACKED))
+        let dotgit_ok = match e_dotgit {
+            GitFetchError.UnsafePath { .. } => true
+            GitFetchError.Git { err: git.Error.BadObject { .. } } => true
+            _ => false
+        }
+        assert dotgit_ok
+    }
+}

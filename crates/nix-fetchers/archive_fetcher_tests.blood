@@ -1,0 +1,173 @@
+namespace nix_fetchers.archive_fetcher
+
+// Tests for `nix_fetchers.archive_fetcher` (unified local `.tar`/`.tar.gz`/`.tar.zst`/`.tar.xz`/`.tar.br`/`.zip`).
+
+priv fn make_sample_tar() -> Vec<u8> fails { nix_util.tar_writer.TarWriteError } {
+    let entries: Vec<nix_util.tar_writer.TarOutEntry> = [
+        nix_util.tar_writer.TarOutEntry.dir("pkg-1.0"),
+        nix_util.tar_writer.TarOutEntry.file_with_mtime(
+            "pkg-1.0/hello.txt",
+            std.bytes.of_str("hello archive fetcher").view_of(),
+            777i64,
+            false,
+        ),
+        nix_util.tar_writer.TarOutEntry.exec(
+            "pkg-1.0/run.sh",
+            std.bytes.of_str("#!/bin/sh\n").view_of(),
+        ),
+        nix_util.tar_writer.TarOutEntry.symlink("pkg-1.0/link", "hello.txt"),
+    ]
+    nix_util.tar_writer.create_tar_bytes(entries.view_of())?
+}
+
+priv fn make_sample_zip() -> Vec<u8> fails { nix_util.zipfile.ZipError } {
+    let entries: Vec<nix_util.zipfile.ZipOutEntry> = [
+        nix_util.zipfile.ZipOutEntry.dir("pkg-1.0"),
+        nix_util.zipfile.ZipOutEntry.file(
+            "pkg-1.0/hello.txt",
+            std.bytes.of_str("hello archive fetcher").view_of(),
+            true,
+        ),
+        nix_util.zipfile.ZipOutEntry.exec(
+            "pkg-1.0/run.sh",
+            std.bytes.of_str("#!/bin/sh\n").view_of(),
+            true,
+        ),
+        nix_util.zipfile.ZipOutEntry.symlink("pkg-1.0/link", "hello.txt"),
+    ]
+    nix_util.zipfile.create_zip_bytes(entries.view_of())?
+}
+
+test "archive_fetcher detects all formats by magic bytes and filename extension" {
+    let tar_raw = make_sample_tar()?
+    let gz_raw = nix_util.compression.compress(.Gzip, tar_raw.view_of())?
+    let zst_raw = nix_util.compression.compress(.Zstd, tar_raw.view_of())?
+    let xz_raw = nix_util.compression.compress(.Xz, tar_raw.view_of())?
+    let br_raw = nix_util.compression.compress(.Brotli, tar_raw.view_of())?
+    let zip_raw = make_sample_zip()?
+
+    // Magic-byte sniffing overrides misleading extension
+    assert detect_archive_kind("blob.bin", tar_raw.view_of()) == .Some(.Tar)
+    assert detect_archive_kind("blob.bin", gz_raw.view_of()) == .Some(.TarGz)
+    assert detect_archive_kind("blob.bin", zst_raw.view_of()) == .Some(.TarZst)
+    assert detect_archive_kind("blob.bin", xz_raw.view_of()) == .Some(.TarXz)
+    assert detect_archive_kind("blob.bin", zip_raw.view_of()) == .Some(.Zip)
+
+    // Filename fallback (including .tar.br which has no magic header)
+    assert detect_archive_kind("src.tar.br", br_raw.view_of()) == .Some(.TarBr)
+    assert detect_archive_kind("SRC.TAR.GZ", []) == .Some(.TarGz)
+    assert detect_archive_kind("src.tgz", []) == .Some(.TarGz)
+    assert detect_archive_kind("src.tar.zst", []) == .Some(.TarZst)
+    assert detect_archive_kind("src.tar.xz", []) == .Some(.TarXz)
+    assert detect_archive_kind("src.tar", []) == .Some(.Tar)
+    assert detect_archive_kind("src.zip", []) == .Some(.Zip)
+    assert detect_archive_kind("notes.txt", std.bytes.of_str("plain text").view_of()) == .None
+}
+
+test "archive_fetcher unpacks tar/gz/zst/xz/br/zip with strip_root and matching SRI narHash" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bnix-arch-")?
+        defer tmp.close_quiet()
+
+        let tar_raw = make_sample_tar()?
+        let gz_raw = nix_util.compression.compress(.Gzip, tar_raw.view_of())?
+        let zst_raw = nix_util.compression.compress(.Zstd, tar_raw.view_of())?
+        let xz_raw = nix_util.compression.compress(.Xz, tar_raw.view_of())?
+        let br_raw = nix_util.compression.compress(.Brotli, tar_raw.view_of())?
+        let zip_raw = make_sample_zip()?
+
+        // First unpack without expected hash to capture canonical stripped NAR hash.
+        let out_tar = tmp.join("out-tar")?
+        let r_tar = fetch_archive_bytes(.Tar, tar_raw.view_of(), out_tar, true, .None, DEFAULT_MAX_ARCHIVE_UNPACKED)?
+        assert r_tar.stripped_root == .Some("pkg-1.0")
+        assert r_tar.last_modified == 777u64
+        let expected_sri = r_tar.nar_hash.to_str(.SRI, true)
+        assert std.sys.Fs.read_text("${out_tar}/hello.txt")? == "hello archive fetcher"
+        assert std.sys.Fs.read_link("${out_tar}/link")? == "hello.txt"
+
+        // All compressed tar variants and ZIP must yield the exact same stripped NAR hash!
+        let r_gz = fetch_archive_bytes(.TarGz, gz_raw.view_of(), tmp.join("out-gz")?, true, .Some(expected_sri.clone()), DEFAULT_MAX_ARCHIVE_UNPACKED)?
+        assert r_gz.nar_hash == r_tar.nar_hash
+        let r_zst = fetch_archive_bytes(.TarZst, zst_raw.view_of(), tmp.join("out-zst")?, true, .Some(expected_sri.clone()), DEFAULT_MAX_ARCHIVE_UNPACKED)?
+        assert r_zst.nar_hash == r_tar.nar_hash
+        let r_xz = fetch_archive_bytes(.TarXz, xz_raw.view_of(), tmp.join("out-xz")?, true, .Some(expected_sri.clone()), DEFAULT_MAX_ARCHIVE_UNPACKED)?
+        assert r_xz.nar_hash == r_tar.nar_hash
+        let r_br = fetch_archive_bytes(.TarBr, br_raw.view_of(), tmp.join("out-br")?, true, .Some(expected_sri.clone()), DEFAULT_MAX_ARCHIVE_UNPACKED)?
+        assert r_br.nar_hash == r_tar.nar_hash
+        let r_zip = fetch_archive_bytes(.Zip, zip_raw.view_of(), tmp.join("out-zip")?, true, .Some(expected_sri.clone()), DEFAULT_MAX_ARCHIVE_UNPACKED)?
+        assert r_zip.nar_hash == r_tar.nar_hash
+
+        // Test fetch_archive_file from disk for .tar.br and .zip
+        let br_path = tmp.join("source.tar.br")?
+        std.sys.Fs.write(br_path, br_raw)?
+        let out_br_file = tmp.join("out-br-file")?
+        let r_br_f = fetch_archive_file(br_path, out_br_file, true, .Some(expected_sri), DEFAULT_MAX_ARCHIVE_UNPACKED)?
+        assert r_br_f.kind == .TarBr
+        assert std.sys.Fs.read_text("${out_br_file}/hello.txt")? == "hello archive fetcher"
+
+        let zip_path = tmp.join("source.zip")?
+        std.sys.Fs.write(zip_path, zip_raw)?
+        let out_zip_file = tmp.join("out-zip-file")?
+        let r_zip_f = fetch_archive_file(zip_path, out_zip_file, false, .None, DEFAULT_MAX_ARCHIVE_UNPACKED)?
+        assert r_zip_f.kind == .Zip
+        assert r_zip_f.stripped_root == .None
+        assert std.sys.Fs.read_text("${out_zip_file}/pkg-1.0/hello.txt")? == "hello archive fetcher"
+    }
+}
+
+test "archive_fetcher rejects mismatched narHash before writing dest_dir and rejects non-single root" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bnix-arch-err-")?
+        defer tmp.close_quiet()
+
+        let tar_raw = make_sample_tar()?
+        let wrong_sri = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        let untouched_dir = tmp.join("should-not-exist")?
+
+        let mismatch_caught = try {
+            let _ = fetch_archive_bytes(.Tar, tar_raw.view_of(), untouched_dir, true, .Some(wrong_sri), DEFAULT_MAX_ARCHIVE_UNPACKED)?
+            false
+        } catch {
+            ArchiveFetchError.NarHashMismatch { .. } => true
+            ArchiveFetchError.UnknownArchiveFormat { .. }
+            | ArchiveFetchError.NotSingleRootDir { .. }
+            | ArchiveFetchError.BadExpectedHash { .. }
+            | ArchiveFetchError.Compression { .. }
+            | ArchiveFetchError.Tar { .. }
+            | ArchiveFetchError.Zip { .. }
+            | ArchiveFetchError.Accessor { .. }
+            | ArchiveFetchError.Nar { .. }
+            | ArchiveFetchError.Sink { .. }
+            | ArchiveFetchError.Io { .. } => false
+        }
+        assert mismatch_caught
+        assert !std.sys.Fs.exists(untouched_dir)?
+
+        // Multiple top-level entries fail strip_root = true cleanly.
+        let multi_entries: Vec<nix_util.tar_writer.TarOutEntry> = [
+            nix_util.tar_writer.TarOutEntry.file("a.txt", std.bytes.of_str("a").view_of()),
+            nix_util.tar_writer.TarOutEntry.file("b.txt", std.bytes.of_str("b").view_of()),
+        ]
+        let multi_tar = nix_util.tar_writer.create_tar_bytes(multi_entries.view_of())?
+        let multi_out = tmp.join("multi-out")?
+        let root_caught = try {
+            let _ = fetch_archive_bytes(.Tar, multi_tar.view_of(), multi_out, true, .None, DEFAULT_MAX_ARCHIVE_UNPACKED)?
+            false
+        } catch {
+            ArchiveFetchError.NotSingleRootDir { entry_count } => entry_count == 2u64
+            ArchiveFetchError.UnknownArchiveFormat { .. }
+            | ArchiveFetchError.NarHashMismatch { .. }
+            | ArchiveFetchError.BadExpectedHash { .. }
+            | ArchiveFetchError.Compression { .. }
+            | ArchiveFetchError.Tar { .. }
+            | ArchiveFetchError.Zip { .. }
+            | ArchiveFetchError.Accessor { .. }
+            | ArchiveFetchError.Nar { .. }
+            | ArchiveFetchError.Sink { .. }
+            | ArchiveFetchError.Io { .. } => false
+        }
+        assert root_caught
+
+        assert ArchiveFetchError.message(.UnknownArchiveFormat { path: "foo.bin" }).len() > 0u64
+    }
+}

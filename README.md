@@ -23,7 +23,7 @@
 
 ## Highlights
 
-- **178 modules · 419 / 419 library tests** across 7 library crates (`nix_util`, `nix_util_os`, `nix_store`, `nix_store_os`, `nix_expr`, `nix_builder`, `nix_fetchers`), `80` builtins (incl. POSIX ERE `match`/`split` via pure-Blood `pkg/regex`), and zero C FFI in the pure crates.
+- **182 modules · 430 / 430 library tests** across 7 library crates (`nix_util`, `nix_util_os`, `nix_store`, `nix_store_os`, `nix_expr`, `nix_builder`, `nix_fetchers`), `80` builtins (incl. POSIX ERE `match`/`split` via pure-Blood `pkg/regex`), and zero C FFI in the pure crates.
 - **Verified parity** vs `nix 2.35.6` — 20-op Blood-native `nix-daemon` RPC (`worker_protocol 1.38`, incl. kernel-sandboxed `BuildDerivation`), pure-Blood `bsqlite` DBs + checksum-verified `std.MmapTable` index, `gzip`/`zstd`/`brotli`/`xz` compression, exact NAR/SRI hashes, and `diff_fuzz.py` parity.
 - **Vanilla BloodyOS** — only the Nix, minimal `nixpkgs`, and NixOS layers needed to boot a declarative, reproducible base OS in Blood (`20M` WSL2 tarball, QEMU Linux `6.18.68` in `~3s`, stdin-pipelined zero-FFI `bloody-coreutils`, kernel `unshare`+`pivot_root` sandbox builder, `bloody-init` live control socket, **6/6 bit-for-bit** double-bootstrap on Blood `0.0.26`).
 
@@ -45,13 +45,14 @@ Median of `30` runs (`10` for Nix rebuild baseline) on NixOS-WSL (`--release --l
 | Phase | Scope | Status |
 |---|---|---|
 | Phase 1–5 | `libutil` foundations, CI, SHA-256/NAR, benchmarks, `bloody-nix-hash` | Complete |
-| Phase 6 | 6.1–6.6 `nix_util` (`81`) · `nix_util_os` (`12`) · `nix_store` (`44`) · `nix_store_os` (`9`) · `nix_expr` (`23`) · `nix_builder` (`5`) · `nix_fetchers` (`4`) · `bloody-nix-eval` | 178 modules · 419 / 419 tests |
+| Phase 6 | 6.1–6.6 `nix_util` (`83`) · `nix_util_os` (`12`) · `nix_store` (`44`) · `nix_store_os` (`9`) · `nix_expr` (`23`) · `nix_builder` (`5`) · `nix_fetchers` (`6`) · `bloody-nix-eval` | 182 modules · 430 / 430 tests |
 | Phase A–F | Store/DBs/daemon RPC, lazy eval, builder, fetchers, `bloody-switch`, `bloody-init`, `build_rootfs.sh` | Complete |
 | Phase G | `tests/os/run.sh`, WSL2 + QEMU Linux `6.18.68` boot, `scripts/bootstrap_check.sh` | Complete (6/6 bit-for-bit self-hosting) |
 | Phase H | Minimal userland, `fetch-cache`, 13-op `daemon_server`, 29-cmd zero-FFI `bloody-coreutils` | Complete |
 | Phase I | Native Blood (`--native`) & JSON (`--json`) config, `.bloody-units/` cache, `diff`/reload plan, Blood `0.0.26` benchmarks | Complete |
 | Phase J | Live `--reload` IPC, 20-op writable `daemon_server` (incl. `BuildDerivation`), stdin/POSIX `bloody-coreutils`, `unshare`+`pivot_root` sandbox | Complete |
 | Wave K | Pure-Blood `pkg/regex` (`nix_util.regex_util`), `builtins.match`/`split`, `grep -E`/`-i`/`-v`/`-n`, `std.MmapTable` benchmark | Complete |
+| Wave L | Pure-Blood `pkg/tar` writer, `pkg/zip`, `pkg/git` (`git_fetcher`), unified `archive_fetcher`, `bloody-nix-store fetch-archive` / `fetch-git` | Complete |
 
 ## Quick Start
 

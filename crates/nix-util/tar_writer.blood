@@ -1,0 +1,320 @@
+namespace nix_util.tar_writer
+
+// Deterministic pure-Blood tar writer wrapping `pkg/tar`'s `Writer`
+// (zero C FFI, zero ambient capabilities).
+//
+// Produces reproducible archives (`uid=0`, `gid=0`, `uname=""`, `gname=""`,
+// `mtime=0` unless caller specifies, `mtime_nsec=0`) with entries sorted
+// lexicographically by canonical relative path.
+
+/// Typed errors raised when creating tar archives.
+@derive(Eq, Show)
+pub enum TarWriteError {
+    Tar { err: tar.Error }
+    InvalidPath { path: str }
+    InvalidSymlink { path: str, target: str }
+    SizeMismatch { path: str, expected: u64, got: u64 }
+}
+
+priv fn format_tar_error(err: tar.Error) -> str {
+    match err {
+        .Truncated { at } => "truncated tar at offset ${at}"
+        .Checksum { at } => "tar checksum error at offset ${at}"
+        .BadNumber { at, .. } => "bad tar numeric field at offset ${at}"
+        .NumberOverflow { at, .. } => "tar numeric overflow at offset ${at}"
+        .BadMagic { at } => "bad tar magic at offset ${at}"
+        .UnsupportedType { at, flag } => "unsupported tar entry type ${flag} at offset ${at}"
+        .EntryOverrun { declared, written } => "tar entry overrun: declared ${declared}, wrote ${written}"
+        .EntryUnderrun { declared, written } => "tar entry underrun: declared ${declared}, wrote ${written}"
+        .TooLarge { at, len, cap, .. } => "tar field too large at offset ${at}: ${len} > ${cap}"
+        .PaxMalformed { at } => "malformed PAX metadata at offset ${at}"
+        .PathRejected { at, .. } => "tar entry path rejected at offset ${at}"
+        .LinkRejected { at, .. } => "tar symlink target rejected at offset ${at}"
+        .WrongState { at } => "tar writer wrong state at offset ${at}"
+    }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn TarWriteError.message(err: TarWriteError) -> str {
+    match err {
+        .Tar { err: terr } => format_tar_error(terr)
+        .InvalidPath { path } => "unsafe or invalid tar path '${path}'"
+        .InvalidSymlink { path, target } => "invalid symlink target '${target}' for tar entry '${path}'"
+        .SizeMismatch { path, expected, got } => "tar entry '${path}' size mismatch: expected ${expected}, got ${got}"
+    }
+}
+
+/// Entry kind for `TarOutEntry`.
+@derive(Copy, Eq, Show)
+pub enum TarOutKind {
+    Regular
+    Directory
+    Symlink
+}
+
+/// Entry description passed to `create_tar_bytes`.
+@derive(Eq, Show)
+pub struct TarOutEntry {
+    pub path: str
+    pub kind: TarOutKind
+    pub executable: bool
+    pub mtime: i64
+    pub contents: Vec<u8>
+    pub link_target: str
+}
+
+/// Constructs a regular non-executable entry with `mtime = 0`.
+pub fn TarOutEntry.file(path: str, contents: [u8]) -> TarOutEntry {
+    let buf = std.bytes.Bytes.with_capacity(contents.len())
+    buf.push_bytes(contents)
+    TarOutEntry {
+        path: path.clone(),
+        kind: .Regular,
+        executable: false,
+        mtime: 0i64,
+        contents: buf.into_vec(),
+        link_target: "",
+    }
+}
+
+/// Constructs an executable regular entry with `mtime = 0`.
+pub fn TarOutEntry.exec(path: str, contents: [u8]) -> TarOutEntry {
+    let buf = std.bytes.Bytes.with_capacity(contents.len())
+    buf.push_bytes(contents)
+    TarOutEntry {
+        path: path.clone(),
+        kind: .Regular,
+        executable: true,
+        mtime: 0i64,
+        contents: buf.into_vec(),
+        link_target: "",
+    }
+}
+
+/// Constructs a regular entry with caller-specified `mtime` and `executable`.
+pub fn TarOutEntry.file_with_mtime(
+    path: str,
+    contents: [u8],
+    mtime: i64,
+    executable: bool,
+) -> TarOutEntry {
+    let buf = std.bytes.Bytes.with_capacity(contents.len())
+    buf.push_bytes(contents)
+    TarOutEntry {
+        path: path.clone(),
+        kind: .Regular,
+        executable: executable,
+        mtime: mtime,
+        contents: buf.into_vec(),
+        link_target: "",
+    }
+}
+
+/// Constructs a directory entry with `mtime = 0`.
+pub fn TarOutEntry.dir(path: str) -> TarOutEntry {
+    TarOutEntry {
+        path: path.clone(),
+        kind: .Directory,
+        executable: false,
+        mtime: 0i64,
+        contents: Vec.new<u8>(),
+        link_target: "",
+    }
+}
+
+/// Constructs a symlink entry with `mtime = 0`.
+pub fn TarOutEntry.symlink(path: str, target: str) -> TarOutEntry {
+    TarOutEntry {
+        path: path.clone(),
+        kind: .Symlink,
+        executable: false,
+        mtime: 0i64,
+        contents: Vec.new<u8>(),
+        link_target: target.clone(),
+    }
+}
+
+/// Validates and normalizes a relative archive path into canonical relative form (no leading or trailing `/`).
+priv fn normalize_rel_path(raw: str) -> str fails { TarWriteError } {
+    if raw.is_empty() {
+        fail .InvalidPath { path: "" }
+    }
+    let bv: [u8] = raw
+    if bv[0] == 47u8 {
+        fail .InvalidPath { path: raw.clone() }
+    }
+    for i in 0..bv.len() {
+        let b = bv[i]
+        if b == 0u8 || b == 92u8 {
+            fail .InvalidPath { path: raw.clone() }
+        }
+    }
+    let end = bv.len()
+    while end > 0u64 && bv[end - 1u64] == 47u8 {
+        end -= 1u64
+    }
+    if end == 0u64 {
+        fail .InvalidPath { path: raw.clone() }
+    }
+    let cur = nix_util.canon_path.root()
+    let i: u64 = 0u64
+    while i < end {
+        while i < end && bv[i] == 47u8 {
+            i += 1u64
+        }
+        let seg_start = i
+        while i < end && bv[i] != 47u8 {
+            i += 1u64
+        }
+        if i == seg_start {
+            continue
+        }
+        let seg = std.text.from_utf8_slice(bv[seg_start..i]) catch {
+            _ => { fail .InvalidPath { path: raw.clone() } }
+        }
+        if seg == "." {
+            continue
+        }
+        if seg == ".." {
+            fail .InvalidPath { path: raw.clone() }
+        }
+        cur.push(seg) catch {
+            _ => { fail .InvalidPath { path: raw.clone() } }
+        }
+    }
+    if cur.is_root() {
+        fail .InvalidPath { path: raw.clone() }
+    }
+    let abs = cur.abs()
+    abs[1..abs.len()].clone()
+}
+
+priv struct PreparedTarOut {
+    rel_path: str
+    kind: TarOutKind
+    executable: bool
+    mtime: i64
+    contents: Vec<u8>
+    link_target: str
+}
+
+priv fn sort_prepared_tar(mut items: Vec<PreparedTarOut>) {
+    let n = items.len()
+    let i: u64 = 1u64
+    while i < n {
+        let j = i
+        while j > 0u64 && items[j].rel_path.cmp(items[j - 1u64].rel_path) == .Less {
+            let tmp = items[j - 1u64].clone()
+            items[j - 1u64] = items[j].clone()
+            items[j] = tmp
+            j -= 1u64
+        }
+        i += 1u64
+    }
+}
+
+/// Builds a deterministic tar archive in the requested `tar.Format`.
+/// Entries are sorted by canonical relative path with `uid=0`, `gid=0`, `uname=""`, `gname=""`.
+pub fn create_tar_bytes_with_format(
+    entries: [TarOutEntry],
+    format: tar.Format,
+) -> Vec<u8> fails { TarWriteError } {
+    let prepared = Vec.with_capacity<PreparedTarOut>(entries.len())
+    for i in 0..entries.len() {
+        let e = entries[i]
+        let rel = normalize_rel_path(e.path)?
+        if e.kind == .Symlink && e.link_target.is_empty() {
+            fail .InvalidSymlink { path: e.path.clone(), target: "" }
+        }
+        if e.kind != .Regular && e.contents.len() != 0u64 {
+            fail .SizeMismatch { path: e.path.clone(), expected: 0u64, got: e.contents.len() }
+        }
+        let buf = std.bytes.Bytes.with_capacity(e.contents.len())
+        buf.push_bytes(e.contents.view_of())
+        prepared.push(PreparedTarOut {
+            rel_path: rel,
+            kind: e.kind,
+            executable: e.executable,
+            mtime: e.mtime,
+            contents: buf.into_vec(),
+            link_target: e.link_target.clone(),
+        })
+    }
+    sort_prepared_tar(mut prepared)
+
+    let opts = tar.Options.standard()
+    opts.fold_ascii_case = false
+    let w = tar.Writer.for_format(format, opts)
+    let out = Vec.new<u8>()
+
+    for i in 0..prepared.len() {
+        let p = prepared[i]
+        match p.kind {
+            .Directory => {
+                let hdr = tar.Header {
+                    path: p.rel_path.clone(),
+                    link: "",
+                    kind: .Directory,
+                    size: 0u64,
+                    mode: 493u32,
+                    uid: 0u64,
+                    gid: 0u64,
+                    mtime: p.mtime,
+                    mtime_nsec: 0u32,
+                    uname: "",
+                    gname: "",
+                }
+                w.write_entry(hdr, [], mut out) catch {
+                    err => { fail .Tar { err: err } }
+                }
+            }
+            .Symlink => {
+                let hdr = tar.Header {
+                    path: p.rel_path.clone(),
+                    link: p.link_target.clone(),
+                    kind: .Symlink,
+                    size: 0u64,
+                    mode: 511u32,
+                    uid: 0u64,
+                    gid: 0u64,
+                    mtime: p.mtime,
+                    mtime_nsec: 0u32,
+                    uname: "",
+                    gname: "",
+                }
+                w.write_entry(hdr, [], mut out) catch {
+                    err => { fail .Tar { err: err } }
+                }
+            }
+            .Regular => {
+                let mode: u32 = if p.executable { 493u32 } else { 420u32 }
+                let hdr = tar.Header {
+                    path: p.rel_path.clone(),
+                    link: "",
+                    kind: .Regular,
+                    size: p.contents.len(),
+                    mode: mode,
+                    uid: 0u64,
+                    gid: 0u64,
+                    mtime: p.mtime,
+                    mtime_nsec: 0u32,
+                    uname: "",
+                    gname: "",
+                }
+                w.write_entry(hdr, p.contents.view_of(), mut out) catch {
+                    err => { fail .Tar { err: err } }
+                }
+            }
+        }
+    }
+
+    w.finish(mut out) catch {
+        err => { fail .Tar { err: err } }
+    }
+    out
+}
+
+/// Builds a deterministic PAX/USTAR tar archive (USTAR alone whenever lossless).
+pub fn create_tar_bytes(entries: [TarOutEntry]) -> Vec<u8> fails { TarWriteError } {
+    create_tar_bytes_with_format(entries, .Pax)?
+}
