@@ -41,6 +41,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang
 
+      - name: Allow unprivileged user namespaces for sandbox_runner tests
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+
       - name: Install Nix (for differential parity & live daemon RPC)
         uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
         with:
@@ -73,6 +76,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang
+
+      - name: Allow unprivileged user namespaces for sandbox_runner tests
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 
       - name: Setup Blood
         uses: ./.github/actions/setup-blood
