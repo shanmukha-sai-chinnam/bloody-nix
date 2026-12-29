@@ -5,6 +5,7 @@ set -euo pipefail
 # Usage:
 #   ./scripts/build_rootfs.sh [--target wsl-x86_64|qemu-x86_64] [--out DIR] [--hostname NAME] [--shell PATH] [--prebuilt-dir DIR]
 
+CALLER_PWD="$PWD"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
@@ -14,13 +15,22 @@ HOSTNAME="bloodyos"
 SHELL_BIN=""
 PREBUILT_DIR=""
 
+resolve_caller_path() {
+  local p="$1"
+  if [[ "$p" == /* ]]; then
+    printf '%s\n' "$p"
+  else
+    printf '%s/%s\n' "$CALLER_PWD" "$p"
+  fi
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --target) TARGET="$2"; shift 2 ;;
-    --out) OUT_DIR="$2"; shift 2 ;;
+    --out) OUT_DIR="$(resolve_caller_path "$2")"; shift 2 ;;
     --hostname) HOSTNAME="$2"; shift 2 ;;
-    --shell) SHELL_BIN="$2"; shift 2 ;;
-    --prebuilt-dir) PREBUILT_DIR="$2"; shift 2 ;;
+    --shell) SHELL_BIN="$(resolve_caller_path "$2")"; shift 2 ;;
+    --prebuilt-dir) PREBUILT_DIR="$(resolve_caller_path "$2")"; shift 2 ;;
     --help|-h)
       sed -n '4,6p' "$0" | sed 's/^# \?//'
       exit 0

@@ -315,18 +315,27 @@ pub fn SqliteStore.query_referrers(
 
 /// Returns the first valid store path matching the 32-char Nix32 hash part
 /// inside `cfg.store_dir` (e.g. `hash_part = "q790zdjk..."`).
+/// Validates strict Nix32 chars and uses an index-friendly range scan
+/// matching `upstream/nix/src/libstore/local-store.cc:377` (no SQL `LIKE` wildcards).
 pub fn SqliteStore.query_path_from_hash_part(
     mut s: SqliteStore,
     cfg: nix_store.store_dir_config.StoreDirConfig,
     hash_part: str,
 ) -> Option<str> needs { std.sys.Fs } fails { SqliteStoreError } {
-    if hash_part.len() != 32u64 {
+    let hb = std.bytes.of_str(hash_part)
+    let hv = hb.view_of()
+    if hv.len() != 32u64 {
         return .None
     }
-    let prefix = "${cfg.store_dir}/${hash_part}-%"
+    for i in 0u64..hv.len() {
+        if nix_util.base_nix32.lookup_reverse(hv[i]).is_none() {
+            return .None
+        }
+    }
+    let prefix = "${cfg.store_dir}/${hash_part}-"
     let params = [bsqlite.OwnedVal.text(prefix)]
     let rs = s.db.query_params(
-        "select path from ValidPaths where path like ?1 order by path limit 1;",
+        "select path from ValidPaths where path >= ?1 order by path limit 1;",
         params,
     ) catch {
         err => { fail .Sql { op: "query_path_from_hash_part", err: err } }
@@ -334,7 +343,11 @@ pub fn SqliteStore.query_path_from_hash_part(
     if rs.is_empty() {
         return .None
     }
-    .Some(cell_str(rs, 0u64, 0u64, "path")?)
+    let found = cell_str(rs, 0u64, 0u64, "path")?
+    if !found.starts_with(prefix) {
+        return .None
+    }
+    .Some(found)
 }
 
 /// Returns the recorded deriver path for `sp`, or `.None` if absent/unknown.
@@ -357,6 +370,39 @@ pub fn SqliteStore.query_deriver(
         .Some(ds) => if ds.is_empty() { .None } else { .Some(ds) }
         .None => .None
     }
+}
+
+/// Returns all valid deriver paths for `sp` (union of `DerivationOutputs` rows
+/// and `ValidPaths.deriver` when valid), matching upstream `local-store.cc`.
+pub fn SqliteStore.query_valid_derivers(
+    mut s: SqliteStore,
+    cfg: nix_store.store_dir_config.StoreDirConfig,
+    sp: nix_store.store_path.StorePath,
+) -> Vec<str> needs { std.sys.Fs } fails { SqliteStoreError } {
+    let p_str = cfg.print_store_path(sp)
+    let params = [bsqlite.OwnedVal.text(p_str)]
+    let rs = s.db.query_params(
+        "select p.path from DerivationOutputs d join ValidPaths p on d.drv = p.id where d.path = ?1 order by p.path;",
+        params,
+    ) catch {
+        err => { fail .Sql { op: "query_valid_derivers", err: err } }
+    }
+    let seen = std.BTreeMap.new<str, bool>()
+    for i in 0..rs.len() {
+        let dp = cell_str(rs, i, 0u64, "path")?
+        let _ = seen.insert(dp, true)
+    }
+    if query_deriver(mut s, cfg, sp)? is .Some(drv_path) {
+        if lookup_id(mut s, drv_path)?.is_some() {
+            let _ = seen.insert(drv_path, true)
+        }
+    }
+    let entries = seen.entries_cloned()
+    let out = Vec.with_capacity<str>(entries.len())
+    for j in 0..entries.len() {
+        out.push(entries[j].0.clone())
+    }
+    out
 }
 
 /// Records a `(drv_path, output_name) -> out_path` mapping in `DerivationOutputs`.

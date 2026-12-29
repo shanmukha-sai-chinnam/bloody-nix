@@ -355,12 +355,8 @@ pub fn serve_one_op(
                 return true
             }
         }
-        let d = db.query_deriver(cfg.store_cfg, sp) catch {
+        let out = db.query_valid_derivers(cfg.store_cfg, sp) catch {
             err => { fail .Db { err: err } }
-        }
-        let out = Vec.new<str>()
-        if d is .Some(drv_path) {
-            out.push(drv_path)
         }
         write_stderr_last(fd)?
         write_strs_fd(fd, out.view_of())?

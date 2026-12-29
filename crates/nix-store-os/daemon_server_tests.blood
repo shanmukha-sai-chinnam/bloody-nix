@@ -113,6 +113,16 @@ test "daemon_server handshake, IsValidPath, QueryPathInfo, and QueryValidPaths o
         nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
         assert nix_store_os.uds_remote_store.read_string_fd(client_fd, "hash_part_path")? == store_cfg.print_store_path(sp)
 
+        // Adversarial: 32 SQL LIKE wildcard chars must NOT match arbitrary store paths.
+        let qhp_wild = nix_util.serialise.writer()
+        qhp_wild.write_u64_le(29u64)
+        qhp_wild.write_str("________________________________")
+        let qhp_wreq = qhp_wild.into_vec()
+        nix_util_os.stream_descriptor.write_all_fd(client_fd, qhp_wreq.view_of())?
+        assert serve_one_op(server_fd, proto_c, mut db, srv_cfg)?
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+        assert nix_store_os.uds_remote_store.read_string_fd(client_fd, "wildcard_path")? == ""
+
         // Op.QueryReferrers (6) returns empty list for unreferenced path.
         let qref_w = nix_util.serialise.writer()
         qref_w.write_u64_le(6u64)
