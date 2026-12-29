@@ -151,6 +151,15 @@ for spec in \
     echo "ok (bit-for-bit): ${spec##*:}  $h1"
   else
     echo "DIFF: ${spec##*:}  stage1=$h1  stage2=$h2" >&2
+    echo "  sizes: stage1=$(stat -c '%s' "$s1") stage2=$(stat -c '%s' "$s2")" >&2
+    if command -v readelf >/dev/null 2>&1; then
+      diff -u <(readelf -SW "$s1" 2>/dev/null) <(readelf -SW "$s2" 2>/dev/null) | head -n 40 >&2 || true
+      diff -u <(readelf -n "$s1" 2>/dev/null) <(readelf -n "$s2" 2>/dev/null) | head -n 20 >&2 || true
+    fi
+    if command -v cmp >/dev/null 2>&1; then
+      echo "  first diffs (cmp -l):" >&2
+      cmp -l "$s1" "$s2" 2>/dev/null | head -n 16 >&2 || true
+    fi
     MISMATCH=1
   fi
 done
