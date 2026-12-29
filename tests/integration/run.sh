@@ -177,6 +177,26 @@ PY
     expect_fail "store query-valid-paths no args" "$BLOODY_NIX_STORE" query-valid-paths
     expect_fail "store nar-hash bad algo" "$BLOODY_NIX_STORE" nar-hash --type nope "$real_path"
   fi
+  # Live Blood-native daemon loopback check (both bloody-nix-store & nix 2.35.6).
+  bd_sock="$TMP_DIR/bloody-daemon.sock"
+  bd_db="$TMP_DIR/bloody-daemon.sqlite"
+  "$BLOODY_NIX_STORE" daemon --socket "$bd_sock" --db "$bd_db" --max-clients 1 >/dev/null 2>&1 &
+  bd_pid=$!
+  for _ in $(seq 1 40); do [[ -S "$bd_sock" ]] && break; sleep 0.05; done
+  bd_ping="$(NIX_DAEMON_SOCKET_PATH="$bd_sock" "$BLOODY_NIX_STORE" ping)"
+  wait "$bd_pid"
+  echo "$bd_ping" | grep -q "Version: bloody-nix-0.3.0" || fail "bloody daemon ping failed: $bd_ping"
+  ok
+  if [[ "$HAS_NIX" -eq 1 ]]; then
+    bd_sock2="$TMP_DIR/bloody-daemon2.sock"
+    "$BLOODY_NIX_STORE" daemon --socket "$bd_sock2" --db "$bd_db" --max-clients 1 >/dev/null 2>&1 &
+    bd_pid2=$!
+    for _ in $(seq 1 40); do [[ -S "$bd_sock2" ]] && break; sleep 0.05; done
+    nix_info="$(nix store info --store "unix://$bd_sock2" 2>&1)"
+    wait "$bd_pid2"
+    echo "$nix_info" | grep -q "Version: bloody-nix-0.3.0" || fail "nix store info vs bloody daemon failed: $nix_info"
+    ok
+  fi
 fi
 
 echo "ok: integration suite passed ($checks checks, differential nix=$HAS_NIX)"

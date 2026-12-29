@@ -92,6 +92,34 @@ test "daemon_server handshake, IsValidPath, QueryPathInfo, and QueryValidPaths o
         nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
         assert nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)? == 1u64
 
+        // Op.QueryAllValidPaths (23) returns only the registered path.
+        let qall_w = nix_util.serialise.writer_with_capacity(8u64)
+        qall_w.write_u64_le(23u64)
+        let qall_req = qall_w.into_vec()
+        nix_util_os.stream_descriptor.write_all_fd(client_fd, qall_req.view_of())?
+        assert serve_one_op(server_fd, proto_c, mut db, srv_cfg)?
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+        let got_all = nix_store_os.uds_remote_store.read_strings_fd(client_fd, "all_valid")?
+        assert got_all.len() == 1u64
+        assert got_all[0] == store_cfg.print_store_path(sp)
+
+        // Op.QueryMissing (40) reports the missing path in unknown.
+        let qm_w = nix_util.serialise.writer()
+        qm_w.write_u64_le(40u64)
+        let qm_targets: [str; 2] = [store_cfg.print_store_path(sp), store_cfg.print_store_path(missing)]
+        qm_w.write_strings(qm_targets)
+        let qm_req = qm_w.into_vec()
+        nix_util_os.stream_descriptor.write_all_fd(client_fd, qm_req.view_of())?
+        assert serve_one_op(server_fd, proto_c, mut db, srv_cfg)?
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+        let wb = nix_store_os.uds_remote_store.read_strings_fd(client_fd, "will_build")?
+        let ws = nix_store_os.uds_remote_store.read_strings_fd(client_fd, "will_sub")?
+        let unk = nix_store_os.uds_remote_store.read_strings_fd(client_fd, "unknown")?
+        assert wb.len() == 0u64 && ws.len() == 0u64
+        assert unk.len() == 1u64 && unk[0] == store_cfg.print_store_path(missing)
+        assert nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)? == 0u64
+        assert nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)? == 0u64
+
         // Unsupported op returns structured STDERR_ERROR instead of crashing.
         let bad_w = nix_util.serialise.writer_with_capacity(8u64)
         bad_w.write_u64_le(9999u64)

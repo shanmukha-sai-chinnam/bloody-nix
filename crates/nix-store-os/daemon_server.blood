@@ -8,10 +8,12 @@ namespace nix_store_os.daemon_server
 // Supported ops:
 // - `Op.SetOptions` (`19`)
 // - `Op.IsValidPath` (`1`)
+// - `Op.QueryAllValidPaths` (`23`)
 // - `Op.QueryPathInfo` (`26`)
 // - `Op.QueryValidPaths` (`31`)
 // - `Op.AddTempRoot` (`11`)
 // - `Op.NarFromPath` (`38`)
+// - `Op.QueryMissing` (`40`)
 //
 // Reuses:
 // - `nix_store.worker_protocol_connection.{encode_server_greeting, decode_client_greeting}`
@@ -274,6 +276,50 @@ pub fn serve_one_op(
         }
         write_stderr_last(fd)?
         write_u64_fd(fd, if ok { 1u64 } else { 0u64 })?
+        return true
+    }
+    if op == .QueryAllValidPaths {
+        let all = db.query_all_valid_paths() catch {
+            err => { fail .Db { err: err } }
+        }
+        write_stderr_last(fd)?
+        write_strs_fd(fd, all.view_of())?
+        return true
+    }
+    if op == .QueryMissing {
+        let targets = nix_store_os.uds_remote_store.read_strings_fd(fd, "targets") catch {
+            err => { fail .Daemon { err: err } }
+        }
+        let unknown = Vec.new<str>()
+        for i in 0..targets.len() {
+            let sp_opt: Option<nix_store.store_path.StorePath> = try {
+                .Some(cfg.store_cfg.parse_store_path(targets[i])?)
+            } catch {
+                nix_store.store_dir_config.StoreDirError.BadPath { .. }
+                | nix_store.store_dir_config.StoreDirError.NotInStore { .. }
+                | nix_store.store_dir_config.StoreDirError.InvalidGitHashAlgo { .. }
+                | nix_store.store_dir_config.StoreDirError.FixedOutputRefsNotAllowed { .. }
+                | nix_store.store_dir_config.StoreDirError.NonSha256TextHash { .. } => .None
+            }
+            match sp_opt {
+                .None => unknown.push(targets[i].clone())
+                .Some(sp) => {
+                    let ok = db.is_valid(cfg.store_cfg, sp) catch {
+                        err => { fail .Db { err: err } }
+                    }
+                    if !ok {
+                        unknown.push(targets[i].clone())
+                    }
+                }
+            }
+        }
+        let empty = Vec.new<str>()
+        write_stderr_last(fd)?
+        write_strs_fd(fd, empty.view_of())?
+        write_strs_fd(fd, empty.view_of())?
+        write_strs_fd(fd, unknown.view_of())?
+        write_u64_fd(fd, 0u64)?
+        write_u64_fd(fd, 0u64)?
         return true
     }
     if op == .QueryPathInfo {

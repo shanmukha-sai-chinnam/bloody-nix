@@ -276,6 +276,20 @@ pub fn SqliteStore.query_path_info(
     })
 }
 
+/// Returns all valid store paths in sorted order.
+pub fn SqliteStore.query_all_valid_paths(
+    mut s: SqliteStore,
+) -> Vec<str> needs { std.sys.Fs } fails { SqliteStoreError } {
+    let rs = s.db.query("select path from ValidPaths order by path;") catch {
+        err => { fail .Sql { op: "query_all_valid_paths", err: err } }
+    }
+    let out = Vec.with_capacity<str>(rs.len())
+    for i in 0..rs.len() {
+        out.push(cell_str(rs, i, 0u64, "path")?)
+    }
+    out
+}
+
 /// Queries all valid store paths referencing `sp`.
 pub fn SqliteStore.query_referrers(
     mut s: SqliteStore,
