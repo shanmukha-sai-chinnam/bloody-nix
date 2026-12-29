@@ -372,7 +372,10 @@ Explicitly scoped to **complete Nix language parity** + **working Blood-only bas
   - Add `tar` (reuse `nix_util.{tarfile,tar_writer}`), `gzip`/`zstd`/`xz` (reuse `nix_util.compression`), `diff` (`pkg/diff`), `find`, and `sed` to `bloody-coreutils`.
   - Replace the QEMU `bloody-stage1` initramfs mount/`switch_root` shim with a Blood binary reusing `nix_util_os.linux_namespaces`.
   - Drop GNU `coreutils` and external archive tools from `scripts/build_rootfs.sh`.
-- **Explicit System Boundary (out of scope):** Linux kernel, `glibc`, `clang`/`lld`, TLS/crypto (`curl`/`openssl`/`ssh`, frozen by crypto/TLS policy), `busybox ash`, `ip`/`dhcpcd`, and `nixpkgs`.
+- **Explicit System Boundary (out of scope):** Linux x86_64 only (no `macOS`/`BSD`/`Windows`), Linux kernel, `glibc`, `clang`/`lld`, TLS/crypto (`curl`/`openssl`/`ssh`, frozen until Blood marks `pkg/tls`/`std.crypto` audited), `busybox ash`, `ip`/`dhcpcd`, and `nixpkgs`.
+- **End Goal (`0` runtime `*.nix`):** replace all `9` OS `.nix` files (`os/modules/*.nix`, `os/pkgs/default.nix`, `os/targets/*/config.nix`) with user-editable `config.blood` + `bloody.lock` (keeping `tests/{eval,lang,parse}/*.nix` as regression fixtures).
+- **Adopt from Blood vs Write Ourselves:** reuse `pkg/diff` (already locked via `pkg/git`) for `bloody-coreutils diff` and `pkg/log`/`pkg/time` where helpful; wait-and-adopt `pkg/http` + `pkg/tls` once audited by `anomalyco/blood`. Write only Nix/BloodyOS-specific pieces (`input_drvs`/`input_srcs` DAG in `build`, `config.blood` + `bloody.lock`, `find`/`sed`, Blood `bloody-stage1`).
+- **Remaining E2E Test Gaps:** wire `bloody-nix-store fetch-archive`, `fetch-git`, and `build` permanently into `tests/integration/run.sh`; swap GNU `tar`/`gzip` in `scripts/build_rootfs.sh` for `bloody-coreutils`.
 
 ### Deferred
 - Non-Linux platform backends (`darwin/` `140`, `freebsd/` `125`, `windows/` `1,805`).

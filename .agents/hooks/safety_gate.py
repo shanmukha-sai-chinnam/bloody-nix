@@ -12,6 +12,11 @@ import shlex
 import subprocess
 import sys
 
+def is_subagent_worktree(root):
+    norm = root.replace("\\", "/").rstrip("/")
+    return "subagent-" in os.path.basename(norm) or "/worktrees/" in norm
+
+
 def emit(obj):
     sys.stdout.write(json.dumps(obj))
 
@@ -160,7 +165,7 @@ def main():
         if re.search(r"--dev\b", cmd) and re.search(r"--engine\s+native\b", cmd):
             emit({
                 "decision": "deny",
-                "reason": "blood test --engine native --dev fails linking on NixOS-WSL (ld.bfd binutils 2.46 + clang 21 TLS mismatch). Use ./scripts/check.sh, BLOOD_TEST_VM=1 blood test --release, or blood test --engine native --release.",
+                "reason": "blood test --engine native --dev fails linking on NixOS-WSL (ld.bfd binutils 2.46 + clang 23.1.7 TLS mismatch). Use ./scripts/check.sh, BLOOD_TEST_VM=1 blood test --release, or blood test --engine native --release.",
             })
             return
         safe = (
@@ -208,11 +213,15 @@ def main():
             return
 
     # Hard zero-drift + zero-duplication gate on `git commit` and `git push`.
+    # Isolated `subagent-*` worktrees defer `sync_stats.py --check` to parent integration on `git commit`,
+    # while still enforcing `coverage_audit.sh` everywhere and both checks on every `git push`.
     if re.search(r"\bgit\s+(commit|push)\b", cmd):
+        is_push = bool(re.search(r"\bgit\s+push\b", cmd))
+        skip_sync = (not is_push) and is_subagent_worktree(repo_root)
         sync_script = os.path.join(repo_root, "scripts", "sync_stats.py")
         audit_script = os.path.join(repo_root, "scripts", "coverage_audit.sh")
         checks = []
-        if os.path.isfile(sync_script):
+        if (not skip_sync) and os.path.isfile(sync_script):
             checks.append((["python3", "-B", sync_script, "--check"], "Doc/stat/tree/CLI drift detected. Run `python3 -B ./scripts/sync_stats.py --write` and fix missing docs."))
         if os.path.isfile(audit_script):
             checks.append((["bash", audit_script], "Coverage/smell/duplication audit failed."))

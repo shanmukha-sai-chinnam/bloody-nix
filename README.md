@@ -5,7 +5,7 @@
 <h1 align="center">🩸 bloody-nix</h1>
 
 <p align="center">
-  An incremental port of <a href="https://github.com/NixOS/nix">Nix</a> (C++) to <a href="https://github.com/anomalyco/blood">Blood</a> — and a tiny declarative OS that boots on WSL2 and QEMU.<br/>
+  A port of <a href="https://github.com/NixOS/nix">Nix</a> (C++) to <a href="https://github.com/anomalyco/blood">Blood</a> — powering BloodyOS, a fast declarative OS in pure Blood for WSL2 and QEMU.<br/>
   <sub>Ported with <a href="https://antigravity.google/">Antigravity 2.x</a> · Helium</sub>
 </p>
 

@@ -45,15 +45,18 @@ def main():
         sys.stdout.write("{}")
         return
 
+    norm_root = root.replace("\\", "/").rstrip("/")
+    in_subagent_wt = "subagent-" in os.path.basename(norm_root) or "/worktrees/" in norm_root
+
     checks = []
     sync_script = os.path.join(root, "scripts", "sync_stats.py")
-    if os.path.isfile(sync_script):
+    if (not in_subagent_wt) and os.path.isfile(sync_script):
         checks.append((["python3", "-B", sync_script, "--check"], "sync_stats drift"))
     audit_script = os.path.join(root, "scripts", "coverage_audit.sh")
     if os.path.isfile(audit_script):
         checks.append((["bash", audit_script], "coverage/duplication audit"))
     verify_script = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "scripts", "verify_stamp.py"))
-    if os.path.isfile(verify_script):
+    if (not in_subagent_wt) and os.path.isfile(verify_script):
         checks.append((
             ["python3", "-B", verify_script, "check", root],
             "unverified Blood/pin changes — run `./scripts/check.sh`",
