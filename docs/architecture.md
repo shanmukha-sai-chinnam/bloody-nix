@@ -9,13 +9,26 @@ bloody-nix/
 ├── README.md
 ├── .agents/
 │   ├── hooks.json
+│   ├── agents/
+│   │   ├── package-migrator.md
+│   │   ├── release-notes-reader.md
+│   │   ├── upgrade-reviewer.md
+│   │   └── upgrade-verifier.md
 │   ├── hooks/
+│   │   ├── pre_invocation_drift.py
 │   │   ├── safety_gate.py
-│   │   └── session_context.py
+│   │   ├── session_context.py
+│   │   └── stop_gate.py
+│   ├── rules/
+│   │   ├── upgrade-safety.md
+│   │   └── zero-drift-and-dedup.md
 │   └── skills/
-│       ├── bloody-nix-audit/SKILL.md
-│       ├── port-nix-module/SKILL.md
-│       └── release-and-pages/SKILL.md
+│       ├── blood-code-audit/SKILL.md
+│       ├── blood-upgrade/SKILL.md
+│       ├── bloodyos-dev/SKILL.md
+│       ├── debug-blood/SKILL.md
+│       ├── plan-and-search/SKILL.md
+│       └── port-nix-module/SKILL.md
 ├── .github/workflows/
 │   ├── ci.yml
 │   └── release.yml
@@ -25,6 +38,7 @@ bloody-nix/
 │   ├── test_qemu.sh
 │   ├── bootstrap_check.sh
 │   ├── test_hooks.py
+│   ├── verify_stamp.py
 │   ├── build_rootfs.sh
 │   ├── release_artifacts.sh
 │   ├── sync_stats.py

@@ -137,4 +137,8 @@ PY
 run_stage "scripts, docs & asset checks" check_scripts_and_docs
 run_stage "coverage & smell audit" ./scripts/coverage_audit.sh
 
+if [[ "$SKIP_CLI" -eq 0 && -z "$FILTER" ]]; then
+  python3 -B ./scripts/verify_stamp.py write
+fi
+
 echo "ok: all checks passed"
