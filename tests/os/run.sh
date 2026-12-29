@@ -113,11 +113,14 @@ if command -v unshare >/dev/null 2>&1 && command -v chroot >/dev/null 2>&1 && un
   if [[ -x "$EX/bin/ls" ]]; then
     unshare -rU chroot "$EX" /bin/ls /bin >/dev/null
   fi
-  for tool in grep sed awk find xargs tar gzip curl xz zstd diff cmp patch jq less nano; do
+  for tool in grep sed find xargs tar gzip curl xz zstd diff cmp patch jq less nano; do
     if [[ -x "$EX/bin/$tool" ]]; then
       unshare -rU chroot "$EX" "/bin/$tool" --version >/dev/null
     fi
   done
+  if [[ -x "$EX/bin/awk" ]]; then
+    unshare -rU chroot "$EX" /bin/awk 'BEGIN { exit 0 }'
+  fi
   if [[ -x "$EX/bin/openssl" ]]; then
     unshare -rU chroot "$EX" /bin/openssl version >/dev/null
   fi

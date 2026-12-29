@@ -35,9 +35,9 @@ test "find_runtime_roots scans /proc safely without failing" {
         let cfg = nix_store.store_dir_config.default_config()
         let roots = find_runtime_roots(cfg)
         // On NixOS, live processes reference /nix/store paths; on non-NixOS hosts
-        // scanning still completes cleanly with zero entries.
-        let has_store = nix_util.file_system.path_exists("/nix/store")?
-        if has_store {
+        // (including Ubuntu with Nix installed) scanning still completes cleanly.
+        let is_nixos = nix_util.file_system.path_exists("/run/current-system")?
+        if is_nixos {
             assert roots.len() > 0u64
         }
     }
