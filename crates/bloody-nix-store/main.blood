@@ -109,7 +109,7 @@ priv fn format_path_info_text(
     nix_util.strings.concat_sep("\n", out.view_of())
 }
 
-fn main() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix } fails { std.sys.IoError } {
+fn main() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Unix } fails { std.sys.IoError } {
     let args = std.os.args()
     if args.len() == 0u64 {
         std.sys.Stdio.eprintln(usage())

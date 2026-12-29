@@ -9,7 +9,7 @@ namespace nix_builder.output_scanner
 // - `nix_util.hash.hash_bytes`
 // - `nix_store.path_references.scan_bytes`
 // - `nix_store.content_address.ContentAddress`
-// - `nix_store_os.posix_fs_canonicalise.canonicalise_tree`
+// - `nix_util_os.posix_fs_canonicalise.canonicalise_tree`
 
 /// Metadata collected for a single verified build output.
 @derive(Eq, Show)
@@ -33,7 +33,7 @@ pub enum OutputScanError {
     UnsupportedMethod { name: str, method: str }
     FsNar { err: nix_util.fs_nar.FsNarError }
     Archive { err: nix_util.nar.BadArchive }
-    Canonicalise { err: nix_store_os.posix_fs_canonicalise.CanonicaliseError }
+    Canonicalise { err: nix_util_os.posix_fs_canonicalise.CanonicaliseError }
     Io { op: str, err: std.sys.IoError }
 }
 
@@ -128,7 +128,7 @@ pub fn canonicalise_and_promote(
     staged_path: str,
     final_store_path: str,
 ) needs { std.os.Libc, std.sys.Fs } fails { OutputScanError } {
-    nix_store_os.posix_fs_canonicalise.canonicalise_tree(staged_path) catch {
+    nix_util_os.posix_fs_canonicalise.canonicalise_tree(staged_path) catch {
         err => { fail .Canonicalise { err: err } }
     }
     let already_exists = std.sys.Fs.exists(final_store_path) catch {
@@ -167,7 +167,7 @@ pub fn canonicalise_and_promote(
         } catch {
             err => .Err(err)
         }
-        nix_store_os.posix_fs_canonicalise.canonicalise_fd(dir_fd, true) catch {
+        nix_util_os.posix_fs_canonicalise.canonicalise_fd(dir_fd, true) catch {
             err => { fail .Canonicalise { err: err } }
         }
         if rename_res is .Err(io_err) {

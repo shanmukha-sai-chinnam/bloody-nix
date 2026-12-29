@@ -193,10 +193,10 @@ bloody-nix/
     ├── nix-store-os/
     │   ├── package.blood
     │   ├── eval_cache_sqlite.blood
+    │   ├── mmap_index.blood
     │   ├── nar_info_disk_cache_sqlite.blood
     │   ├── optimise_store.blood
     │   ├── path_locks.blood
-    │   ├── posix_fs_canonicalise.blood
     │   ├── sqlite_helpers.blood
     │   ├── sqlite_store.blood
     │   ├── uds_remote_store.blood
@@ -211,6 +211,7 @@ bloody-nix/
     │   ├── file_system_os.blood
     │   ├── linux_namespaces.blood
     │   ├── linux_processes_os.blood
+    │   ├── posix_fs_canonicalise.blood
     │   ├── processes_os.blood
     │   ├── signals_os.blood
     │   ├── stream_descriptor.blood

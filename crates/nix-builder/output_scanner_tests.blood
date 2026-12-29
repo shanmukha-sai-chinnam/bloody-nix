@@ -55,6 +55,6 @@ test "scan_and_verify_output finds refs, verifies FOD hash, rejects mismatch, an
         assert !std.sys.Fs.exists(staged)?
         assert std.sys.Fs.exists(final_path)?
         // Restore write bit so TempDir cleanup can remove canonicalised 0555 dir.
-        nix_store_os.posix_fs_canonicalise.make_writable_tree(final_path)?
+        nix_util_os.posix_fs_canonicalise.make_writable_tree(final_path)?
     }
 }

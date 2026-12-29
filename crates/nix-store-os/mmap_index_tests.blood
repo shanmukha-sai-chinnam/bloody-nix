@@ -1,0 +1,55 @@
+namespace nix_store_os.mmap_index
+
+// Dedicated tests for `nix_store_os.mmap_index` (`std.MmapTable` wrapper).
+
+test "mmap_index builds, persists atomically, verifies checksum, and detects corruption" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bnix-mmap-idx-")?
+        defer tmp.close_quiet()
+        let path = tmp.join("store.idx")?
+
+        let k1 = key_from_bytes(nix_util.hash.hash_bytes(.SHA256, std.bytes.of_str("entry-1").view_of()).bytes.view_of())?
+        let k2 = key_from_bytes(nix_util.hash.hash_bytes(.SHA256, std.bytes.of_str("entry-2").view_of()).bytes.view_of())?
+        let k_missing = key_from_bytes(nix_util.hash.hash_bytes(.SHA256, std.bytes.of_str("absent").view_of()).bytes.view_of())?
+
+        let b = new_builder()
+        b.add_u64(k1, 42u64)
+        b.add_hash(k2, k1)
+        b.write_atomic(path)?
+
+        let tbl = open_file_verified(path)?
+        assert tbl.len() == 2u64
+        assert tbl.lookup_u64(k1) == .Some(42u64)
+        assert tbl.lookup_hash(k2) == .Some(k1)
+        assert tbl.lookup_u64(k_missing).is_none()
+        tbl.close()?
+
+        // Flipping a byte in the serialized table must fail checksum verification.
+        let raw = std.sys.Fs.read(path)?
+        raw[raw.len() - 1u64] = raw[raw.len() - 1u64] ^ 0xffu8
+        let corrupt = std.bytes.Bytes.from_vec(move raw)
+        let rejected = try {
+            let bad = open_bytes_verified(move corrupt)?
+            bad.close()?
+            false
+        } catch {
+            MmapIndexError.Table { .. } => true
+            MmapIndexError.Io { .. } => false
+            MmapIndexError.BadDigestLen { .. } => false
+            std.os.Errno { .. } => false
+        }
+        assert rejected
+
+        // Wrong digest length is rejected cleanly.
+        let short_key: [u8; 4] = [1u8, 2u8, 3u8, 4u8]
+        let bad_len = try {
+            let _ = key_from_bytes(short_key)?
+            false
+        } catch {
+            MmapIndexError.BadDigestLen { got } => got == 4u64
+            MmapIndexError.Table { .. } => false
+            MmapIndexError.Io { .. } => false
+        }
+        assert bad_len
+    }
+}
