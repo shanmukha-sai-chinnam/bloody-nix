@@ -51,3 +51,27 @@ test "run_service_once executes a real child service and computes next state" {
         assert next == .Stopped
     }
 }
+
+test "parse_services rejects max_restarts overflow and NUL bytes" {
+    let overflow = try {
+        let _ = parse_services("x\t/bin/true\talways\t4294967296\n")?
+        false
+    } catch {
+        InitError.InvalidLine { .. } => true
+        InitError.InvalidRestart { .. } => false
+        InitError.MissingField { .. } => false
+        InitError.Io { .. } => false
+    }
+    assert overflow
+
+    let nul = try {
+        let _ = parse_services("x\t/bin/tr\0ue\tnever\t0\n")?
+        false
+    } catch {
+        InitError.InvalidLine { .. } => true
+        InitError.InvalidRestart { .. } => false
+        InitError.MissingField { .. } => false
+        InitError.Io { .. } => false
+    }
+    assert nul
+}

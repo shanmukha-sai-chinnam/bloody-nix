@@ -138,6 +138,9 @@ if command -v unshare >/dev/null 2>&1 && command -v chroot >/dev/null 2>&1 && un
   unshare -rU chroot "$EX" /bin/bloody-nix-hash --version >/dev/null
   unshare -rU chroot "$EX" /bin/bloody-nix-eval --json --file /share/bloody/os/targets/wsl-x86_64/config.nix >/dev/null
   unshare -rU chroot "$EX" /bin/bloody-nix-store --version >/dev/null
+  unshare -rU chroot "$EX" /bin/bloody-coreutils --version >/dev/null
+  unshare -rU chroot "$EX" /bin/bloody-coreutils sha256sum /etc/hostname | grep -q '^[0-9a-f]\{64\}  /etc/hostname$'
+  unshare -rU chroot "$EX" /bin/bloody-coreutils grep bloodyos /etc/hostname | grep -q '^bloodyos$'
   unshare -rU chroot "$EX" /bin/bloody-switch list-generations --profile /nix/var/nix/profiles/system | grep -q '^1 (current) -> '
   unshare -rU chroot "$EX" /sbin/bloody-init --check /etc/bloody/services.tsv >/dev/null
   touch "$EX/dev/null"

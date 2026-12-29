@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`11`) · `nix_store` (`44`) · `nix_store_os` (`9`) · `nix_expr` (`23`) · `nix_builder` (`4`) · `nix_fetchers` (`4`) · `bloody-nix-eval` | 175 modules (406 / 406 tests) |
+| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`11`) · `nix_store` (`44`) · `nix_store_os` (`9`) · `nix_expr` (`23`) · `nix_builder` (`4`) · `nix_fetchers` (`4`) · `bloody-nix-eval` | 175 modules (407 / 407 tests) |
 | Phase A | Store engine, pure-Blood `bsqlite` DBs, OS layer, GC & live daemon RPC | Complete (raw sandbox syscalls in Phase C) |
 | Phase B | Full lazy evaluator (`thunk_eval`), `StringContext`, multi-output/`__structuredAttrs` drvs, `import`, floats | Nearly complete (B.1–B.5 done; B.6 matrix left) |
 | Phase C | Sandboxed Linux builder (`crates/nix-builder`, namespaces, FODs, ref scan, atomic promote) | C.1–C.3 done (unpriv kernel `clone`/`pivot_root` shim optional) |
@@ -304,7 +304,8 @@ Goal: a NixOS-feature-complete OS whose control plane runs **100% in Blood** ins
 ### Phase H — Working BloodyOS Userland & Control Plane *(in progress)*
 - [x] **H.1 Essential userland packages:** bundled `xz`, `zstd`, `bzip2`, `diff`, `cmp`, `patch`, `less`, `which`, `ps`, `free`, `jq`, `nano`, `ssh`, and `openssl` into `scripts/build_rootfs.sh` (`18M` reproducible tarball; verified in isolated `unshare -rU chroot` + QEMU Linux `6.18.68`).
 - [x] **H.2 Signed binary-cache CLI:** wired `bloody-nix-store fetch-cache` reusing zero-FFI `nix_fetchers.cache_fetcher` + `nix_store.named_key`.
-- [x] **H.3 Blood-native `nix-daemon` server loop:** `crates/nix-store-os/daemon_server.blood` + `bloody-nix-store daemon` serve `worker_protocol 1.38` (`SetOptions`, `IsValidPath`, `QueryPathInfo`, `QueryValidPaths`, `AddTempRoot`, `NarFromPath`) over Unix sockets backed by `sqlite_store` + `nix_util.fs_nar`. Verified live against **both** `bloody-nix-store ping` and **upstream C++ `nix 2.35.6 store info --store unix://...`** (`Version: bloody-nix-0.3.0`, `Trusted: 1`).
+- [x] **H.3 Blood-native `nix-daemon` server loop:** `crates/nix-store-os/daemon_server.blood` + `bloody-nix-store daemon` serve `worker_protocol 1.38` (`SetOptions`, `IsValidPath`, `QueryAllValidPaths`, `QueryPathInfo`, `QueryValidPaths`, `AddTempRoot`, `NarFromPath`, `QueryMissing`) over Unix sockets backed by `sqlite_store` + `nix_util.fs_nar`. Verified live against **both** `bloody-nix-store ping` and **upstream C++ `nix 2.35.6 store info --store unix://...`** (`Version: bloody-nix-0.3.0`, `Trusted: 1`).
+- [x] **H.4 Adversarial hardening & Blood-native `bloody-coreutils`:** fixed unbounded collection-count OOM DoS (`MAX_DAEMON_COLLECTION_LEN = 65536`), `bloody-init` `max_restarts > u32::MAX` & NUL validation, and added zero-C-FFI `crates/bloody-coreutils` (21 everyday commands verified in unit tests + chroot + **6/6 bit-for-bit double-bootstrap**). Remaining non-Blood components inside BloodyOS are explicitly scoped to the Linux kernel, `glibc`, `busybox` `ash`, `mount`, `bloody-stage1`, and external C networking/compression/editor tools (`curl`, `openssl`, `ssh`, `ip`, `nano`, etc.).
 
 ### Deferred
 - Non-Linux platform backends (`darwin/` `140`, `freebsd/` `125`, `windows/` `1,805`).

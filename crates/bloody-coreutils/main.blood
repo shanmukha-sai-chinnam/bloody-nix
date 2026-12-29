@@ -1,0 +1,250 @@
+namespace bloody_coreutils
+
+// Zero-C-FFI Blood-native core userland CLI for BloodyOS.
+// Usage: bloody-coreutils <cmd> [args...]
+
+pub const VERSION: str = "bloody-coreutils 0.1.0 (Blood 0.0.26, zero C FFI)"
+
+priv fn usage() -> str {
+    "usage: bloody-coreutils (echo|true|false|pwd|cat|ls|mkdir|rm|cp|mv|touch|basename|dirname|head|tail|wc|sha256sum|readlink|grep|printenv|hostname) [args...] | --version"
+}
+
+fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() == 0u64 || args[0] == "--help" || args[0] == "-h" {
+        std.sys.Stdio.write_out("${usage()}\n")?
+        return 0u8
+    }
+    let cmd = args[0]
+    if cmd == "--version" || cmd == "-V" {
+        std.sys.Stdio.write_out("${VERSION}\n")?
+        return 0u8
+    }
+    if cmd == "true" { return 0u8 }
+    if cmd == "false" { return 1u8 }
+    if cmd == "echo" {
+        let no_nl = false
+        let start: u64 = 1u64
+        if args.len() > 1u64 && args[1] == "-n" {
+            no_nl = true
+            start = 2u64
+        }
+        let parts = Vec.new<str>()
+        for i in start..args.len() {
+            parts.push(args[i].clone())
+        }
+        let line = nix_util.strings.concat_sep(" ", parts.view_of())
+        if no_nl {
+            std.sys.Stdio.write_out(line)?
+        } else {
+            std.sys.Stdio.write_out("${line}\n")?
+        }
+        return 0u8
+    }
+    if cmd == "pwd" {
+        let cur = match std.sys.Env.var("PWD") {
+            .Some(v) => v
+            .None => "."
+        }
+        std.sys.Stdio.write_out("${cur}\n")?
+        return 0u8
+    }
+    if cmd == "hostname" {
+        let h = std.sys.Env.hostname() catch {
+            err => { std.sys.Stdio.eprintln("hostname: ${err.path}"); return 1u8 }
+        }
+        std.sys.Stdio.write_out("${h}\n")?
+        return 0u8
+    }
+    if cmd == "printenv" {
+        if args.len() < 2u64 {
+            std.sys.Stdio.eprintln("error: printenv requires <KEY>")
+            return 1u8
+        }
+        match std.sys.Env.var(args[1]) {
+            .Some(v) => { std.sys.Stdio.write_out("${v}\n")?; return 0u8 }
+            .None => { return 1u8 }
+        }
+    }
+    if cmd == "basename" {
+        if args.len() < 2u64 { std.sys.Stdio.eprintln("error: basename requires <path>"); return 1u8 }
+        std.sys.Stdio.write_out("${bloody_coreutils.ops.base_name(args[1])}\n")?
+        return 0u8
+    }
+    if cmd == "dirname" {
+        if args.len() < 2u64 { std.sys.Stdio.eprintln("error: dirname requires <path>"); return 1u8 }
+        std.sys.Stdio.write_out("${bloody_coreutils.ops.dir_name(args[1])}\n")?
+        return 0u8
+    }
+    if cmd == "cat" {
+        if args.len() < 2u64 { std.sys.Stdio.eprintln("error: cat requires <file>..."); return 1u8 }
+        for i in 1u64..args.len() {
+            let data = bloody_coreutils.ops.read_file_bytes(args[i]) catch {
+                err => { std.sys.Stdio.eprintln("cat: ${err.message()}"); return 1u8 }
+            }
+            let text = std.text.from_utf8_slice(data.view_of()) catch {
+                _ => { std.sys.Stdio.eprintln("cat: invalid UTF-8 in '${args[i]}'"); return 1u8 }
+            }
+            std.sys.Stdio.write_out(text)?
+        }
+        return 0u8
+    }
+    if cmd == "ls" {
+        let target = if args.len() >= 2u64 { args[1] } else { "." }
+        let entries = std.sys.Fs.list(target) catch {
+            err => { std.sys.Stdio.eprintln("ls: ${err.path}"); return 1u8 }
+        }
+        let names = Vec.with_capacity<str>(entries.len())
+        for i in 0u64..entries.len() {
+            names.push(entries[i].name.clone())
+        }
+        names.sort()
+        for i in 0u64..names.len() {
+            std.sys.Stdio.write_out("${names[i]}\n")?
+        }
+        return 0u8
+    }
+    if cmd == "mkdir" {
+        let parents = false
+        let start: u64 = 1u64
+        if args.len() > 1u64 && args[1] == "-p" { parents = true; start = 2u64 }
+        if start >= args.len() { std.sys.Stdio.eprintln("error: mkdir requires <dir>..."); return 1u8 }
+        for i in start..args.len() {
+            if parents {
+                std.sys.Fs.make_dir_all(args[i]) catch {
+                    err => { std.sys.Stdio.eprintln("mkdir: ${err.path}"); return 1u8 }
+                }
+            } else {
+                std.sys.Fs.create_dir(args[i]) catch {
+                    err => { std.sys.Stdio.eprintln("mkdir: ${err.path}"); return 1u8 }
+                }
+            }
+        }
+        return 0u8
+    }
+    if cmd == "rm" {
+        let recursive = false
+        let start: u64 = 1u64
+        if args.len() > 1u64 && (args[1] == "-r" || args[1] == "-rf") { recursive = true; start = 2u64 }
+        if start >= args.len() { std.sys.Stdio.eprintln("error: rm requires <path>..."); return 1u8 }
+        for i in start..args.len() {
+            if recursive {
+                std.sys.Fs.remove_tree(args[i]) catch {
+                    err => { std.sys.Stdio.eprintln("rm: ${err.path}"); return 1u8 }
+                }
+            } else {
+                std.sys.Fs.remove(args[i]) catch {
+                    err => { std.sys.Stdio.eprintln("rm: ${err.path}"); return 1u8 }
+                }
+            }
+        }
+        return 0u8
+    }
+    if cmd == "cp" {
+        if args.len() != 3u64 { std.sys.Stdio.eprintln("error: cp requires <src> <dst>"); return 1u8 }
+        let data = bloody_coreutils.ops.read_file_bytes(args[1]) catch {
+            err => { std.sys.Stdio.eprintln("cp: ${err.message()}"); return 1u8 }
+        }
+        std.sys.Fs.write(args[2], data) catch {
+            err => { std.sys.Stdio.eprintln("cp: ${err.path}"); return 1u8 }
+        }
+        return 0u8
+    }
+    if cmd == "mv" {
+        if args.len() != 3u64 { std.sys.Stdio.eprintln("error: mv requires <src> <dst>"); return 1u8 }
+        std.sys.Fs.rename(args[1], args[2]) catch {
+            err => { std.sys.Stdio.eprintln("mv: ${err.path}"); return 1u8 }
+        }
+        return 0u8
+    }
+    if cmd == "touch" {
+        if args.len() < 2u64 { std.sys.Stdio.eprintln("error: touch requires <file>..."); return 1u8 }
+        for i in 1u64..args.len() {
+            let exists = std.sys.Fs.exists(args[i]) catch {
+                err => { std.sys.Stdio.eprintln("touch: ${err.path}"); return 1u8 }
+            }
+            if !exists {
+                let empty = Vec.new<u8>()
+                std.sys.Fs.write(args[i], empty) catch {
+                    err => { std.sys.Stdio.eprintln("touch: ${err.path}"); return 1u8 }
+                }
+            }
+        }
+        return 0u8
+    }
+    if cmd == "readlink" {
+        if args.len() != 2u64 { std.sys.Stdio.eprintln("error: readlink requires <path>"); return 1u8 }
+        let tgt = std.sys.Fs.read_link(args[1]) catch {
+            err => { std.sys.Stdio.eprintln("readlink: ${err.path}"); return 1u8 }
+        }
+        std.sys.Stdio.write_out("${tgt}\n")?
+        return 0u8
+    }
+    if cmd == "sha256sum" {
+        if args.len() < 2u64 { std.sys.Stdio.eprintln("error: sha256sum requires <file>..."); return 1u8 }
+        for i in 1u64..args.len() {
+            let data = bloody_coreutils.ops.read_file_bytes(args[i]) catch {
+                err => { std.sys.Stdio.eprintln("sha256sum: ${err.message()}"); return 1u8 }
+            }
+            std.sys.Stdio.write_out("${bloody_coreutils.ops.sha256_hex(data.view_of())}  ${args[i]}\n")?
+        }
+        return 0u8
+    }
+    if cmd == "wc" {
+        if args.len() < 2u64 { std.sys.Stdio.eprintln("error: wc requires [-l|-c] <file>"); return 1u8 }
+        let mode = "all"
+        let path_idx: u64 = 1u64
+        if args.len() >= 3u64 && (args[1] == "-l" || args[1] == "-c") {
+            mode = args[1]
+            path_idx = 2u64
+        }
+        let data = bloody_coreutils.ops.read_file_bytes(args[path_idx]) catch {
+            err => { std.sys.Stdio.eprintln("wc: ${err.message()}"); return 1u8 }
+        }
+        let (lines, bytes) = bloody_coreutils.ops.wc_counts(data.view_of())
+        if mode == "-l" {
+            std.sys.Stdio.write_out("${lines}\n")?
+        } else if mode == "-c" {
+            std.sys.Stdio.write_out("${bytes}\n")?
+        } else {
+            std.sys.Stdio.write_out("${lines} ${bytes} ${args[path_idx]}\n")?
+        }
+        return 0u8
+    }
+    if cmd == "head" || cmd == "tail" {
+        let n: u64 = 10u64
+        let path_idx: u64 = 1u64
+        if args.len() >= 4u64 && args[1] == "-n" {
+            let .Some(parsed) = nix_util.util.string_to_u64(args[2]) else {
+                std.sys.Stdio.eprintln("${cmd}: invalid count '${args[2]}'")
+                return 1u8
+            }
+            n = parsed
+            path_idx = 3u64
+        }
+        if path_idx >= args.len() { std.sys.Stdio.eprintln("error: ${cmd} requires <file>"); return 1u8 }
+        let text = bloody_coreutils.ops.read_file_text(args[path_idx]) catch {
+            err => { std.sys.Stdio.eprintln("${cmd}: ${err.message()}"); return 1u8 }
+        }
+        let out = if cmd == "head" {
+            bloody_coreutils.ops.head_lines(text, n)
+        } else {
+            bloody_coreutils.ops.tail_lines(text, n)
+        }
+        std.sys.Stdio.write_out(out)?
+        return 0u8
+    }
+    if cmd == "grep" {
+        if args.len() != 3u64 { std.sys.Stdio.eprintln("error: grep requires <pattern> <file>"); return 2u8 }
+        let text = bloody_coreutils.ops.read_file_text(args[2]) catch {
+            err => { std.sys.Stdio.eprintln("grep: ${err.message()}"); return 2u8 }
+        }
+        let hits = bloody_coreutils.ops.grep_literal(text, args[1])
+        for i in 0u64..hits.len() {
+            std.sys.Stdio.write_out("${hits[i]}\n")?
+        }
+        return if hits.len() > 0u64 { 0u8 } else { 1u8 }
+    }
+    std.sys.Stdio.eprintln("error: unknown command '${cmd}'\n${usage()}")
+    1u8
+}

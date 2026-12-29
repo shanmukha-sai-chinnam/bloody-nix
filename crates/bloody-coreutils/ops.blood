@@ -1,0 +1,142 @@
+namespace bloody_coreutils.ops
+
+// Pure-Blood, zero-C-FFI core userland helpers for BloodyOS.
+// Reuses `nix_util.hash`, `nix_util.file_system`, `nix_util.strings`, and `nix_util.util`.
+
+/// Errors raised by `bloody-coreutils` operations.
+@derive(Eq, Show)
+pub enum CoreError {
+    InvalidArg { msg: str }
+    Io { op: str, err: std.sys.IoError }
+    Utf8 { path: str }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn CoreError.message(err: CoreError) -> str {
+    match err {
+        .InvalidArg { msg } => msg.clone()
+        .Io { op, err: io } => "${op} (${nix_util.error.io_kind_label(io.kind)}): ${io.path}"
+        .Utf8 { path } => "invalid UTF-8 in '${path}'"
+    }
+}
+
+/// Splits `text` into lines, preserving empty input as an empty list.
+pub fn split_lines(text: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let rest = text.clone()
+    while !rest.is_empty() {
+        let (line, next) = nix_util.util.get_line(rest)
+        out.push(line)
+        rest = next
+    }
+    out
+}
+
+/// Returns the first `n` lines of `text` joined with `\n` (plus trailing newline if non-empty).
+pub fn head_lines(text: str, n: u64) -> str {
+    if n == 0u64 || text.is_empty() {
+        return ""
+    }
+    let lines = split_lines(text)
+    let limit = if n < lines.len() { n } else { lines.len() }
+    let out = Vec.with_capacity<str>(limit)
+    for i in 0u64..limit {
+        out.push(lines[i].clone())
+    }
+    "${nix_util.strings.concat_sep("\n", out.view_of())}\n"
+}
+
+/// Returns the last `n` lines of `text` joined with `\n` (plus trailing newline if non-empty).
+pub fn tail_lines(text: str, n: u64) -> str {
+    if n == 0u64 || text.is_empty() {
+        return ""
+    }
+    let lines = split_lines(text)
+    let start: u64 = if n < lines.len() { lines.len() - n } else { 0u64 }
+    let out = Vec.with_capacity<str>(lines.len() - start)
+    for i in start..lines.len() {
+        out.push(lines[i].clone())
+    }
+    "${nix_util.strings.concat_sep("\n", out.view_of())}\n"
+}
+
+/// Counts `(lines, bytes)` in `raw` bytes (newline count for lines).
+pub fn wc_counts(raw: [u8]) -> (u64, u64) {
+    let lines: u64 = 0u64
+    for i in 0u64..raw.len() {
+        if raw[i] == 10u8 {
+            lines += 1u64
+        }
+    }
+    (lines, raw.len())
+}
+
+/// Returns lines in `text` containing literal substring `pattern`.
+pub fn grep_literal(text: str, pattern: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let lines = split_lines(text)
+    for i in 0u64..lines.len() {
+        if lines[i].contains(pattern) {
+            out.push(lines[i].clone())
+        }
+    }
+    out
+}
+
+/// Computes lowercase hex SHA-256 of `data` reusing `nix_util.hash.hash_bytes`.
+pub fn sha256_hex(data: [u8]) -> str {
+    let h = nix_util.hash.hash_bytes(.SHA256, data)
+    h.to_str(.Base16, false)
+}
+
+priv fn strip_trailing_slashes(path: str) -> str {
+    let bytes = std.bytes.of_str(path)
+    let bv = bytes.view_of()
+    let end = bv.len()
+    while end > 0u64 && bv[end - 1u64] == '/' {
+        end -= 1u64
+    }
+    path[0u64..end].clone()
+}
+
+/// Computes `basename` matching POSIX trailing-slash handling.
+pub fn base_name(path: str) -> str {
+    if path.is_empty() {
+        return "."
+    }
+    let trimmed = strip_trailing_slashes(path)
+    if trimmed.is_empty() {
+        return "/"
+    }
+    nix_util.file_system.base_name_of(trimmed)
+}
+
+/// Computes `dirname` reusing `nix_util.file_system.dir_of`.
+pub fn dir_name(path: str) -> str {
+    if path.is_empty() {
+        return "."
+    }
+    let trimmed = strip_trailing_slashes(path)
+    if trimmed.is_empty() {
+        return "/"
+    }
+    match nix_util.file_system.dir_of(trimmed) {
+        .Some(parent) => if parent.is_empty() { "/" } else { parent }
+        .None => "."
+    }
+}
+
+/// Reads all bytes from `path`.
+pub fn read_file_bytes(path: str) -> Vec<u8> needs { std.sys.Fs } fails { CoreError } {
+    std.sys.Fs.read(path) catch {
+        err => { fail .Io { op: "read", err: err } }
+    }
+}
+
+/// Reads UTF-8 text from `path` (reuses `read_file_bytes`).
+pub fn read_file_text(path: str) -> str needs { std.sys.Fs } fails { CoreError } {
+    let bytes = read_file_bytes(path)?
+    std.text.from_utf8_slice(bytes.view_of()) catch {
+        _ => { fail .Utf8 { path: path.clone() } }
+    }
+}

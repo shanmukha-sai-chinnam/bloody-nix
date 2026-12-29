@@ -67,6 +67,11 @@ bloody-nix/
     │   ├── supervisor.blood
     │   ├── main.blood
     │   └── *_tests.blood
+    ├── bloody-coreutils/
+    │   ├── package.blood
+    │   ├── ops.blood
+    │   ├── main.blood
+    │   └── *_tests.blood
     ├── bloody-switch/
     │   ├── package.blood
     │   ├── etc_builder.blood

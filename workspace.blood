@@ -11,6 +11,7 @@ Workspace {
         "crates/bloody-nix-eval",
         "crates/bloody-nix-store",
         "crates/bloody-switch",
-        "crates/bloody-init"
+        "crates/bloody-init",
+        "crates/bloody-coreutils"
     ]
 }

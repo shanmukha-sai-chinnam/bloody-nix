@@ -15,6 +15,10 @@ pub const DEFAULT_DAEMON_SOCKET: str = "/nix/var/nix/daemon-socket/socket"
 /// Maximum string/collection length accepted from a daemon frame (`64 MiB`).
 pub const MAX_DAEMON_FIELD_LEN: u64 = 67108864u64
 
+/// Maximum collection element count accepted from a daemon frame (`65,536`).
+/// Prevents immediate OOM via forged `count = 60_000_000` allocations.
+pub const MAX_DAEMON_COLLECTION_LEN: u64 = 65536u64
+
 /// Errors raised during Unix-socket daemon connection or RPC framing.
 @derive(Eq, Show)
 pub enum DaemonError {
@@ -119,7 +123,7 @@ pub fn read_string_fd(fd: std.os.Fd, field: str) -> str needs { std.os.Libc } fa
 
 pub fn read_strings_fd(fd: std.os.Fd, field: str) -> Vec<str> needs { std.os.Libc } fails { DaemonError } {
     let count = read_u64_le_fd(fd)?
-    if count > MAX_DAEMON_FIELD_LEN {
+    if count > MAX_DAEMON_COLLECTION_LEN {
         fail .FieldTooLarge { len: count }
     }
     let out = Vec.with_capacity<str>(count)
@@ -131,7 +135,7 @@ pub fn read_strings_fd(fd: std.os.Fd, field: str) -> Vec<str> needs { std.os.Lib
 
 priv fn skip_logger_fields(fd: std.os.Fd) needs { std.os.Libc } fails { DaemonError } {
     let count = read_u64_le_fd(fd)?
-    if count > MAX_DAEMON_FIELD_LEN {
+    if count > MAX_DAEMON_COLLECTION_LEN {
         fail .FieldTooLarge { len: count }
     }
     for _ in 0u64..count {

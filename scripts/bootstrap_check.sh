@@ -119,6 +119,7 @@ chroot "$STAGE1" /bin/sh -eu -c '
   blood build bloody_nix_store.main --release -o /tmp/stage2/bloody-nix-store
   blood build bloody_switch.main --release -o /tmp/stage2/bloody-switch
   blood build bloody_init.main --release -o /tmp/stage2/bloody-init
+  blood build bloody_coreutils.main --release -o /tmp/stage2/bloody-coreutils
   echo "==> 4. Exercise Stage 2 binaries inside BloodyOS"
   /tmp/stage2/bloody-nix-hash path --type sha256 --sri /share/bloody/os/modules > /tmp/stage2/hash.out
   /tmp/stage2/bloody-nix-eval --json --file /share/bloody/os/targets/wsl-x86_64/config.nix > /tmp/stage2/eval.out
@@ -140,6 +141,7 @@ for spec in \
   "bin/bloody-nix-eval:bloody-nix-eval" \
   "bin/bloody-nix-store:bloody-nix-store" \
   "bin/bloody-switch:bloody-switch" \
+  "bin/bloody-coreutils:bloody-coreutils" \
   "sbin/bloody-init:bloody-init"; do
   s1="$STAGE1/${spec%%:*}"
   s2="$STAGE1/tmp/stage2/${spec##*:}"
@@ -162,4 +164,4 @@ if [[ "$MISMATCH" -ne 0 ]]; then
   echo "FAIL: Stage 1 and Stage 2 binaries differ" >&2
   exit 1
 fi
-echo "ok: double-bootstrap self-hosting PASSED (5/5 binaries bit-for-bit identical!)"
+echo "ok: double-bootstrap self-hosting PASSED (6/6 binaries bit-for-bit identical!)"

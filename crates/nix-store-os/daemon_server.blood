@@ -246,7 +246,7 @@ pub fn serve_one_op(
         let n_overrides = nix_store_os.uds_remote_store.read_u64_le_fd(fd) catch {
             err => { fail .Daemon { err: err } }
         }
-        if n_overrides > 65536u64 {
+        if n_overrides > nix_store_os.uds_remote_store.MAX_DAEMON_COLLECTION_LEN {
             write_stderr_error(fd, proto, "SetOptions overrides count ${n_overrides} exceeds limit")?
             return true
         }

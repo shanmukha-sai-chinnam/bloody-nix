@@ -113,8 +113,16 @@ pub fn parse_services(text: str) -> Vec<ServiceSpec> fails { InitError } {
         if cols[1].is_empty() {
             fail .MissingField { field: "command" }
         }
+        if nix_util.strings.contains_byte(std.bytes.of_str(cols[0]).view_of(), 0u8)
+            || nix_util.strings.contains_byte(std.bytes.of_str(cols[1]).view_of(), 0u8)
+        {
+            fail .InvalidLine { line: trimmed }
+        }
         let restart = parse_restart_policy(cols[2])?
         let .Some(max_u64) = nix_util.util.string_to_u64(cols[3]) else {
+            fail .InvalidLine { line: trimmed }
+        }
+        if max_u64 > 4294967295u64 {
             fail .InvalidLine { line: trimmed }
         }
         let cmd_parts = nix_util.strings.tokenize_ws(cols[1])

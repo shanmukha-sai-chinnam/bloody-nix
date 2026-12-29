@@ -1,0 +1,42 @@
+namespace bloody_coreutils.ops
+
+test "head_lines, tail_lines, wc_counts, and grep_literal handle normal and empty inputs" {
+    let sample = "alpha\nbeta\ngamma\ndelta\n"
+    assert head_lines(sample, 2u64) == "alpha\nbeta\n"
+    assert head_lines(sample, 0u64) == ""
+    assert head_lines("", 5u64) == ""
+    assert head_lines(sample, 99u64) == sample
+
+    assert tail_lines(sample, 2u64) == "gamma\ndelta\n"
+    assert tail_lines(sample, 0u64) == ""
+    assert tail_lines("", 5u64) == ""
+    assert tail_lines(sample, 99u64) == sample
+
+    let (lines, bytes) = wc_counts(std.bytes.of_str(sample).view_of())
+    assert lines == 4u64
+    assert bytes == 23u64
+    let (z_lines, z_bytes) = wc_counts(std.bytes.of_str("").view_of())
+    assert z_lines == 0u64 && z_bytes == 0u64
+
+    let hits = grep_literal(sample, "ta")
+    assert hits.len() == 2u64
+    assert hits[0] == "beta"
+    assert hits[1] == "delta"
+    assert grep_literal(sample, "zzz").len() == 0u64
+}
+
+test "sha256_hex, base_name, and dir_name match POSIX and RFC vectors" {
+    assert sha256_hex(std.bytes.of_str("").view_of()) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    assert sha256_hex(std.bytes.of_str("abc").view_of()) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+
+    assert base_name("/a/b/c") == "c"
+    assert base_name("/a/b/c/") == "c"
+    assert base_name("/") == "/"
+    assert base_name("") == "."
+
+    assert dir_name("/a/b/c") == "/a/b"
+    assert dir_name("/a/b/c/") == "/a/b"
+    assert dir_name("/") == "/"
+    assert dir_name("foo") == "."
+    assert dir_name("") == "."
+}

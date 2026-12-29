@@ -1,0 +1,8 @@
+Package {
+    name: "bloody_coreutils"
+    version: "0.1.0"
+    entry: "bloody_coreutils.main"
+    deps: [
+        Dep { name: "nix_util", source: .Path { path: "../nix-util" }, caps: [.Fs, .Env] }
+    ]
+}

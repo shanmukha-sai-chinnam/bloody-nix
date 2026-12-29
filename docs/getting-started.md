@@ -39,6 +39,7 @@ blood build bloody_nix_hash.main --release -o dist/bloody-nix-hash
 | `bloody_nix_store` | Standalone CLI (`ping`, `is-valid`, `path-info`, `query-valid-paths`, `nar-hash`, `fetch-cache`, `daemon`) | Exact match vs `nix 2.35.6` + Blood daemon & cache pull |
 | `bloody_switch` | Declarative OS manager (`init-etc`, `rebuild`, `switch`, `boot`, `rollback`, `list-generations`, `gc`) | Live WSL2 eval → switch → rollback |
 | `bloody_init` | Minimal PID 1 supervisor (`--boot`, `--plan`, `--check`, `--run`) | Verified in WSL2 & QEMU Linux `6.18.68` |
+| `bloody_coreutils` | Zero-FFI Blood-native coreutils (`echo`, `true`, `false`, `pwd`, `cat`, `ls`, `mkdir`, `rm`, `cp`, `mv`, `touch`, `basename`, `dirname`, `head`, `tail`, `wc`, `sha256sum`, `readlink`, `grep`, `printenv`, `hostname`) | Unit + isolated chroot verified |
 
 Reference C++ commit: `NixOS/nix` `1e58ec10a440517a3ff81decac8d501f369ac3d6`.
 

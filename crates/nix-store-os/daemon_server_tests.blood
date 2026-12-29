@@ -139,3 +139,29 @@ test "daemon_server handshake, IsValidPath, QueryPathInfo, and QueryValidPaths o
         assert got_err
     }
 }
+
+test "daemon_server rejects oversized collection count (OOM DoS guard)" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.Unix.Live } {
+        let (client_fd, server_fd) = std.sys.Unix.pair()?
+        defer std.sys.Fs.close_quiet(move client_fd)
+        defer std.sys.Fs.close_quiet(move server_fd)
+
+        // Forge count = 60_000_000 (below old 64M byte cap, above new 65,536 item cap).
+        let w = nix_util.serialise.writer_with_capacity(8u64)
+        w.write_u64_le(60000000u64)
+        let forged = w.into_vec()
+        nix_util_os.stream_descriptor.write_all_fd(client_fd, forged.view_of())?
+
+        let rejected = try {
+            let _ = nix_store_os.uds_remote_store.read_strings_fd(server_fd, "forged")?
+            false
+        } catch {
+            nix_store_os.uds_remote_store.DaemonError.FieldTooLarge { len } => len == 60000000u64
+            err => {
+                assert false
+                false
+            }
+        }
+        assert rejected
+    }
+}
