@@ -406,3 +406,33 @@ test "thunk_eval: builtins.match and builtins.split POSIX ERE parity" {
         assert is_invalid_regex("builtins.tryEval (builtins.split \"[unclosed\" \"a\")")
     }
 }
+
+test "thunk_eval: getContext, appendContext, and readFileType" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        // getContext on toFile (path = true), drvPath (allOutputs = true), outputs (sorted list).
+        let ctx_expr = "let f = builtins.toFile \"x\" \"hi\"; d = derivation { name = \"t\"; system = \"x86_64-linux\"; builder = \"/bin/sh\"; outputs = [\"out\" \"dev\"]; }; in builtins.toJSON { gc_f = builtins.getContext f; gc_drv = builtins.getContext d.drvPath; gc_out = builtins.getContext d.outPath; gc_dev = builtins.getContext d.dev.outPath; ac = builtins.getContext (builtins.appendContext \"a\" { $${builtins.unsafeDiscardStringContext f} = { path = true; }; $${builtins.unsafeDiscardStringContext d.drvPath} = { allOutputs = true; outputs = [ \"out\" \"dev\" ]; }; }); }"
+        let got_json = eval_str_lazy(ctx_expr)?
+        let .Str { value: s } = got_json else {
+            assert false
+            return
+        }
+        assert s.contains("\"path\":true")
+        assert s.contains("\"allOutputs\":true")
+        assert s.contains("\"outputs\":[\"dev\",\"out\"]")
+        // Invalid store path rejected by appendContext.
+        assert is_thrown("builtins.appendContext \"a\" { \"/not/store/foo\" = { path = true; }; }")
+        // readFileType disabled in pure eval_str_lazy.
+        assert is_thrown("builtins.readFileType \"./README.md\"")
+        // readFileType on regular file and directory in isolated TempDir.
+        let tmp = std.r#test.TempDir.with_prefix("bnix-rft-")?
+        defer tmp.close_quiet()
+        let sub = tmp.join("sub")?
+        std.sys.Fs.make_dir_all(sub)?
+        let fpath = tmp.join("hello.txt")?
+        std.sys.Fs.write(fpath, std.bytes.of_str("hi"))?
+        let ft_file = eval_str_lazy_fs("builtins.readFileType ./hello.txt", tmp.path())?
+        assert ft_file == .Str { value: "regular" }
+        let ft_dir = eval_str_lazy_fs("builtins.readFileType ./sub", tmp.path())?
+        assert ft_dir == .Str { value: "directory" }
+    }
+}
