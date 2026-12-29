@@ -38,7 +38,7 @@ priv fn make_obj(keys: Vec<str>, values: Vec<std.json.Value>) -> std.json.Value 
         std.buf.push(mut kb, keys[i].clone())
         std.buf.push(mut vb, values[i].clone())
     }
-    std.json.Value.Object { keys: kb, values: vb }
+    .Object { keys: kb, values: vb }
 }
 
 priv fn check_filename(name: str) fails { AccessorJsonError } {
@@ -99,9 +99,9 @@ pub fn nar_node_to_json(node: nix_util.nar.NarNode) -> std.json.Value fails { Ac
             make_obj(
                 ["type", "executable", "contents"],
                 [
-                    std.json.Value.Str { value: "regular" },
-                    std.json.Value.Bool { value: executable },
-                    std.json.Value.Str { value: text },
+                    .Str { value: "regular" },
+                    .Bool { value: executable },
+                    .Str { value: text },
                 ],
             )
         }
@@ -109,8 +109,8 @@ pub fn nar_node_to_json(node: nix_util.nar.NarNode) -> std.json.Value fails { Ac
             make_obj(
                 ["type", "target"],
                 [
-                    std.json.Value.Str { value: "symlink" },
-                    std.json.Value.Str { value: target.clone() },
+                    .Str { value: "symlink" },
+                    .Str { value: target.clone() },
                 ],
             )
         }
@@ -124,7 +124,7 @@ pub fn nar_node_to_json(node: nix_util.nar.NarNode) -> std.json.Value fails { Ac
             make_obj(
                 ["type", "entries"],
                 [
-                    std.json.Value.Str { value: "directory" },
+                    .Str { value: "directory" },
                     make_obj(ekeys, evals),
                 ],
             )
@@ -139,14 +139,14 @@ pub fn nar_node_from_json(v: std.json.Value) -> nix_util.nar.NarNode fails { Acc
     if ftype == "regular" {
         let executable = get_bool_v(val_at(obj, "executable")?)?
         let contents = get_str(val_at(obj, "contents")?)?
-        return nix_util.nar.NarNode.Regular {
+        return .Regular {
             executable: executable,
             contents: std.bytes.of_str(contents),
         }
     }
     if ftype == "symlink" {
         let target = get_str(val_at(obj, "target")?)?
-        return nix_util.nar.NarNode.Symlink { target: target }
+        return .Symlink { target: target }
     }
     if ftype == "directory" {
         let entries_val = get_obj(val_at(obj, "entries")?)?
@@ -160,11 +160,11 @@ pub fn nar_node_from_json(v: std.json.Value) -> nix_util.nar.NarNode fails { Acc
                         node: nar_node_from_json(values[i])?,
                     })
                 }
-                return nix_util.nar.NarNode.Directory { entries: out }
+                return .Directory { entries: out }
             }
             _ => {
                 fail .Json {
-                    err: nix_util.json_utils.JsonError.TypeMismatch { expected: "object", got: "non-object" },
+                    err: .TypeMismatch { expected: "object", got: "non-object" },
                 }
             }
         }
@@ -189,13 +189,13 @@ priv fn regular_listing_to_json(
     let keys = Vec.new<str>()
     let vals = Vec.new<std.json.Value>()
     keys.push("type")
-    vals.push(std.json.Value.Str { value: "regular" })
+    vals.push(.Str { value: "regular" })
     if contents.file_size is .Some(sz) {
         keys.push("size")
         vals.push(std.json.Value.from_u64(sz))
     }
     keys.push("executable")
-    vals.push(std.json.Value.Bool { value: executable })
+    vals.push(.Bool { value: executable })
     if contents.nar_offset is .Some(off) {
         keys.push("narOffset")
         vals.push(std.json.Value.from_u64(off))
@@ -235,8 +235,8 @@ pub fn nar_listing_to_json(listing: nix_util.nar_listing.NarListing) -> std.json
             make_obj(
                 ["type", "target"],
                 [
-                    std.json.Value.Str { value: "symlink" },
-                    std.json.Value.Str { value: target.clone() },
+                    .Str { value: "symlink" },
+                    .Str { value: target.clone() },
                 ],
             )
         }
@@ -250,7 +250,7 @@ pub fn nar_listing_to_json(listing: nix_util.nar_listing.NarListing) -> std.json
             make_obj(
                 ["type", "entries"],
                 [
-                    std.json.Value.Str { value: "directory" },
+                    .Str { value: "directory" },
                     make_obj(ekeys, evals),
                 ],
             )
@@ -264,14 +264,14 @@ pub fn nar_listing_from_json(v: std.json.Value) -> nix_util.nar_listing.NarListi
     let ftype = get_str(val_at(obj, "type")?)?
     if ftype == "regular" {
         let (executable, contents) = regular_listing_from_json(obj)?
-        return nix_util.nar_listing.NarListing.Regular {
+        return .Regular {
             executable: executable,
             contents: contents,
         }
     }
     if ftype == "symlink" {
         let target = get_str(val_at(obj, "target")?)?
-        return nix_util.nar_listing.NarListing.Symlink { target: target }
+        return .Symlink { target: target }
     }
     if ftype == "directory" {
         let entries_val = get_obj(val_at(obj, "entries")?)?
@@ -285,11 +285,11 @@ pub fn nar_listing_from_json(v: std.json.Value) -> nix_util.nar_listing.NarListi
                         node: nar_listing_from_json(values[i])?,
                     })
                 }
-                return nix_util.nar_listing.NarListing.Directory { entries: out }
+                return .Directory { entries: out }
             }
             _ => {
                 fail .Json {
-                    err: nix_util.json_utils.JsonError.TypeMismatch { expected: "object", got: "non-object" },
+                    err: .TypeMismatch { expected: "object", got: "non-object" },
                 }
             }
         }
@@ -305,8 +305,8 @@ pub fn shallow_nar_listing_to_json(listing: nix_util.nar_listing.ShallowNarListi
             make_obj(
                 ["type", "target"],
                 [
-                    std.json.Value.Str { value: "symlink" },
-                    std.json.Value.Str { value: target.clone() },
+                    .Str { value: "symlink" },
+                    .Str { value: target.clone() },
                 ],
             )
         }
@@ -320,7 +320,7 @@ pub fn shallow_nar_listing_to_json(listing: nix_util.nar_listing.ShallowNarListi
             make_obj(
                 ["type", "entries"],
                 [
-                    std.json.Value.Str { value: "directory" },
+                    .Str { value: "directory" },
                     make_obj(ekeys, evals),
                 ],
             )
@@ -336,14 +336,14 @@ pub fn shallow_nar_listing_from_json(
     let ftype = get_str(val_at(obj, "type")?)?
     if ftype == "regular" {
         let (executable, contents) = regular_listing_from_json(obj)?
-        return nix_util.nar_listing.ShallowNarListing.Regular {
+        return .Regular {
             executable: executable,
             contents: contents,
         }
     }
     if ftype == "symlink" {
         let target = get_str(val_at(obj, "target")?)?
-        return nix_util.nar_listing.ShallowNarListing.Symlink { target: target }
+        return .Symlink { target: target }
     }
     if ftype == "directory" {
         let entries_val = get_obj(val_at(obj, "entries")?)?
@@ -354,11 +354,11 @@ pub fn shallow_nar_listing_from_json(
                     check_filename(keys[i])?
                     names.push(keys[i].clone())
                 }
-                return nix_util.nar_listing.ShallowNarListing.Directory { entry_names: names }
+                return .Directory { entry_names: names }
             }
             _ => {
                 fail .Json {
-                    err: nix_util.json_utils.JsonError.TypeMismatch { expected: "object", got: "non-object" },
+                    err: .TypeMismatch { expected: "object", got: "non-object" },
                 }
             }
         }

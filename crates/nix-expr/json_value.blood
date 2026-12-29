@@ -85,7 +85,7 @@ pub fn to_json(v: nix_expr.value.Value) -> std.json.Value {
         .Float { raw } => .Number { value: std.json.Number { text: raw.clone() } }
         .Str { value } => .Str { value: value.clone() }
         .Path { value } => .Str { value: value.clone() }
-        .Lambda { .. } => .Str { value: "«lambda»" }
+        .Lambda => .Str { value: "«lambda»" }
         .PrimOp { name, .. } => .Str { value: "«primop ${name}»" }
         .List { items } => {
             let out = std.buf.new<std.json.Value>()

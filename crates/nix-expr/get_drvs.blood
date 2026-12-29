@@ -129,10 +129,10 @@ priv fn check_meta_rec(v: nix_expr.value.Value, depth: u64) -> bool fails { GetD
         fail .DepthExceeded
     }
     match v {
-        .Int { .. } => true
-        .Bool { .. } => true
-        .Str { .. } => true
-        .Float { .. } => true
+        .Int => true
+        .Bool => true
+        .Str => true
+        .Float => true
         .List { items } => {
             for i in 0..items.len() {
                 if !check_meta_rec(items[i], depth + 1u64)? {
@@ -170,7 +170,7 @@ pub fn query_meta(
     let .Some(meta) = v.attr_get("meta") else {
         return .None
     }
-    if !(meta is .Attrs { .. }) {
+    if !(meta is .Attrs) {
         return .None
     }
     let .Some(attr) = meta.attr_get(name) else {

@@ -257,7 +257,7 @@ priv fn parse_inherit(
         let _ = p.bump()
         let src_val = parse_expr(mut p, outer_env)?
         p.expect(.RParen, "')'")?
-        let .Attrs { .. } = src_val else {
+        let .Attrs = src_val else {
             fail .TypeError { expected: "set", got: src_val.type_name() }
         }
         .Some(src_val)
@@ -322,7 +322,7 @@ priv fn leave(mut p: Parser) {
 priv fn tag_lambda_self(v: nix_expr.value.Value, name: str) -> nix_expr.value.Value {
     match v {
         .Lambda { param, body_src, captured_env, captured_with, .. } => {
-            nix_expr.value.Value.Lambda {
+            .Lambda {
                 param: param.clone(),
                 body_src: body_src.clone(),
                 captured_env: captured_env.clone(),
@@ -337,7 +337,7 @@ priv fn tag_lambda_self(v: nix_expr.value.Value, name: str) -> nix_expr.value.Va
 priv fn looks_like_attrset_lambda(p: Parser) -> bool {
     let start: u64 = 0u64
     // Optional `args @` prefix.
-    if p.peek_at(0u64) is .Id { .. } && p.peek_at(1u64) == .At && p.peek_at(2u64) == .LBrace {
+    if p.peek_at(0u64) is .Id && p.peek_at(1u64) == .At && p.peek_at(2u64) == .LBrace {
         start = 2u64
     } else if p.peek_at(0u64) != .LBrace {
         return false
@@ -356,7 +356,7 @@ priv fn looks_like_attrset_lambda(p: Parser) -> bool {
                 if next == .Colon {
                     return true
                 }
-                if next == .At && p.peek_at(i + 2u64) is .Id { .. } && p.peek_at(i + 3u64) == .Colon {
+                if next == .At && p.peek_at(i + 2u64) is .Id && p.peek_at(i + 3u64) == .Colon {
                     return true
                 }
                 return false
@@ -583,7 +583,7 @@ priv fn value_to_nix_string(v: nix_expr.value.Value) -> str fails { EvalError } 
             }
             out.into_str_lossy()
         }
-        .Attrs { .. } => {
+        .Attrs => {
             if v.attr_get("outPath") is .Some(op) {
                 return value_to_nix_string(op)?
             }
@@ -720,14 +720,14 @@ priv fn eval_primop(
     }
     if name == "hasAttr" {
         let k = expect_str_val(args[0])?
-        let .Attrs { .. } = args[1] else {
+        let .Attrs = args[1] else {
             fail .TypeError { expected: "set", got: args[1].type_name() }
         }
         return .Bool { value: args[1].attr_get(k).is_some() }
     }
     if name == "getAttr" {
         let k = expect_str_val(args[0])?
-        let .Attrs { .. } = args[1] else {
+        let .Attrs = args[1] else {
             fail .TypeError { expected: "set", got: args[1].type_name() }
         }
         match args[1].attr_get(k) {
@@ -1231,7 +1231,7 @@ priv fn eval_primop(
         match args[0] {
             .Lambda { param, .. } => {
                 match param {
-                    .Ident { .. } => { return .Attrs { entries: Vec.new<(str, nix_expr.value.Value)>() } }
+                    .Ident => { return .Attrs { entries: Vec.new<(str, nix_expr.value.Value)>() } }
                     .AttrSet { formals, .. } => {
                         let sorted = std.BTreeMap.new<str, bool>()
                         for i in 0..formals.len() {
@@ -1246,7 +1246,7 @@ priv fn eval_primop(
                     }
                 }
             }
-            .PrimOp { .. } => { return .Attrs { entries: Vec.new<(str, nix_expr.value.Value)>() } }
+            .PrimOp => { return .Attrs { entries: Vec.new<(str, nix_expr.value.Value)>() } }
             other => { fail .TypeError { expected: "lambda", got: other.type_name() } }
         }
     }
@@ -1436,12 +1436,12 @@ priv fn apply_lambda(
 
 priv fn can_start_atom(k: nix_expr.lexer.TokenKind) -> bool {
     match k {
-        .IntLit { .. } => true
-        .FloatLit { .. } => true
-        .StrLit { .. } => true
-        .IndStrLit { .. } => true
-        .PathLit { .. } => true
-        .Id { .. } => true
+        .IntLit => true
+        .FloatLit => true
+        .StrLit => true
+        .IndStrLit => true
+        .PathLit => true
+        .Id => true
         .LParen => true
         .LBracket => true
         .LBrace => true
@@ -1456,7 +1456,7 @@ priv fn parse_expr(mut p: Parser, env: Vec<(str, nix_expr.value.Value)>) -> nix_
         let _ = p.bump()
         let _ = p.bump()
         let body_src = capture_body_src(mut p)?
-        nix_expr.value.Value.Lambda {
+        .Lambda {
             param: .Ident { name: name },
             body_src: body_src,
             captured_env: env.clone(),
@@ -1466,7 +1466,7 @@ priv fn parse_expr(mut p: Parser, env: Vec<(str, nix_expr.value.Value)>) -> nix_
     } else if looks_like_attrset_lambda(p) {
         let param = parse_attrset_lambda_param(mut p)?
         let body_src = capture_body_src(mut p)?
-        nix_expr.value.Value.Lambda {
+        .Lambda {
             param: param,
             body_src: body_src,
             captured_env: env.clone(),

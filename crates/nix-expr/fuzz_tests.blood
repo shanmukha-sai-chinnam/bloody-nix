@@ -47,7 +47,7 @@ test "fuzz: lexer never panics and always terminates with Eof on mutated inputs"
         let sample = buf.into_str_lossy()
         let ok = try {
             let toks = nix_expr.lexer.tokenize(sample)?
-            toks.len() >= 1u64 && toks[toks.len() - 1u64].kind == nix_expr.lexer.TokenKind.Eof
+            toks.len() >= 1u64 && toks[toks.len() - 1u64].kind == .Eof
         } catch {
             nix_expr.lexer.LexError.UnexpectedChar { .. } => true
             nix_expr.lexer.LexError.UnterminatedString { .. } => true

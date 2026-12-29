@@ -45,7 +45,7 @@ pub fn classify_derivation(drv: nix_store.derivations.Derivation) -> SandboxPoli
         return .HermeticOffline
     }
     let all_fixed = for i in 0..drv.outputs.len() {
-        if !(drv.outputs[i].output is .CAFixed { .. }) {
+        if !(drv.outputs[i].output is .CAFixed) {
             break false
         }
     } else {

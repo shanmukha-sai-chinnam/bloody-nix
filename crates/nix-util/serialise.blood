@@ -162,7 +162,7 @@ pub fn WireReader.skip(mut r: WireReader, len: u64) fails { SerialiseError } {
     let rem = r.remaining()
     if len > rem {
         r.pos = r.data.len()
-        fail SerialiseError.UnexpectedEof
+        fail .UnexpectedEof
     }
     r.pos = r.pos + len
 }
@@ -170,7 +170,7 @@ pub fn WireReader.skip(mut r: WireReader, len: u64) fails { SerialiseError } {
 /// Reads exactly `len` bytes into a new `Vec<u8>` (bulk copy).
 pub fn WireReader.read_exact(mut r: WireReader, len: u64) -> Vec<u8> fails { SerialiseError } {
     if len > r.remaining() {
-        fail SerialiseError.UnexpectedEof
+        fail .UnexpectedEof
     }
     let p = r.pos
     let buf = std.bytes.Bytes.with_capacity(len)
@@ -182,7 +182,7 @@ pub fn WireReader.read_exact(mut r: WireReader, len: u64) -> Vec<u8> fails { Ser
 /// Reads an 8-byte little-endian `u64`.
 pub fn WireReader.read_u64_le(mut r: WireReader) -> u64 fails { SerialiseError } {
     if r.remaining() < 8 {
-        fail SerialiseError.UnexpectedEof
+        fail .UnexpectedEof
     }
     let p = r.pos
     let n: u64 = 0
@@ -199,7 +199,7 @@ pub fn WireReader.read_u64_le(mut r: WireReader) -> u64 fails { SerialiseError }
 pub fn WireReader.read_num_max(mut r: WireReader, max: u64) -> u64 fails { SerialiseError } {
     let n = r.read_u64_le()?
     if n > max {
-        fail SerialiseError.IntegerTooLarge { value: n, max: max }
+        fail .IntegerTooLarge { value: n, max: max }
     }
     n
 }
@@ -223,7 +223,7 @@ pub fn WireReader.read_padding(mut r: WireReader, len: u64) fails { SerialiseErr
     }
     let pad = 8 - rem
     if pad > r.remaining() {
-        fail SerialiseError.UnexpectedEof
+        fail .UnexpectedEof
     }
     let non_zero = false
     for i in 0..pad {
@@ -233,7 +233,7 @@ pub fn WireReader.read_padding(mut r: WireReader, len: u64) fails { SerialiseErr
     }
     r.pos = r.pos + pad
     if non_zero {
-        fail SerialiseError.NonZeroPadding
+        fail .NonZeroPadding
     }
 }
 
@@ -241,11 +241,11 @@ pub fn WireReader.read_padding(mut r: WireReader, len: u64) fails { SerialiseErr
 pub fn WireReader.read_bytes_framed(mut r: WireReader, max: u64) -> Vec<u8> fails { SerialiseError } {
     let len = r.read_u64_le()?
     if len > max {
-        fail SerialiseError.StringTooLong { len: len, max: max }
+        fail .StringTooLong { len: len, max: max }
     }
     // Never allocate `len` up-front if the source doesn't actually contain `len` bytes.
     if len > r.remaining() {
-        fail SerialiseError.UnexpectedEof
+        fail .UnexpectedEof
     }
     let bytes = r.read_exact(len)?
     r.read_padding(len)?
@@ -256,10 +256,10 @@ pub fn WireReader.read_bytes_framed(mut r: WireReader, max: u64) -> Vec<u8> fail
 pub fn WireReader.read_string_max(mut r: WireReader, max: u64) -> str fails { SerialiseError } {
     let len = r.read_u64_le()?
     if len > max {
-        fail SerialiseError.StringTooLong { len: len, max: max }
+        fail .StringTooLong { len: len, max: max }
     }
     if len > r.remaining() {
-        fail SerialiseError.UnexpectedEof
+        fail .UnexpectedEof
     }
     let p = r.pos
     let out = std.bytes.Bytes.with_capacity(len)
@@ -278,7 +278,7 @@ pub fn WireReader.read_string(mut r: WireReader) -> str fails { SerialiseError }
 pub fn WireReader.read_strings(mut r: WireReader) -> Vec<str> fails { SerialiseError } {
     let count = r.read_u64_le()?
     if count > r.remaining() / 8 {
-        fail SerialiseError.UnexpectedEof
+        fail .UnexpectedEof
     }
     let out = Vec.with_capacity<str>(count)
     for _ in 0..count {
@@ -291,7 +291,7 @@ pub fn WireReader.read_strings(mut r: WireReader) -> Vec<str> fails { SerialiseE
 pub fn WireReader.read_error(mut r: WireReader) -> WireError fails { SerialiseError } {
     let kind = r.read_string()?
     if kind != "Error" {
-        fail SerialiseError.UnexpectedErrorType { got: kind }
+        fail .UnexpectedErrorType { got: kind }
     }
     let raw_level = r.read_u32()?.to_u64()
     let level = if raw_level > LVL_VOMIT { LVL_VOMIT } else { raw_level }
@@ -299,17 +299,17 @@ pub fn WireReader.read_error(mut r: WireReader) -> WireError fails { SerialiseEr
     let msg = r.read_string()?
     let have_pos = r.read_u64_le()?
     if have_pos != 0 {
-        fail SerialiseError.UnsupportedErrorPos
+        fail .UnsupportedErrorPos
     }
     let nr_traces = r.read_u64_le()?
     if nr_traces > r.remaining() / 16 {
-        fail SerialiseError.UnexpectedEof
+        fail .UnexpectedEof
     }
     let traces = Vec.with_capacity<str>(nr_traces)
     for _ in 0..nr_traces {
         let trace_pos = r.read_u64_le()?
         if trace_pos != 0 {
-            fail SerialiseError.UnsupportedErrorPos
+            fail .UnsupportedErrorPos
         }
         traces.push(r.read_string()?)
     }

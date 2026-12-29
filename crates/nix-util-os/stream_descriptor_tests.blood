@@ -5,9 +5,9 @@ namespace nix_util_os.stream_descriptor
 priv fn send_and_close(move s: AutoCloseStreamFd, data: [u8]) needs { std.sys.Fs } fails { StreamFdError } {
     let maybe_err: Option<StreamFdError> = try {
         s.write_all(data)?
-        Option.None
+        .None
     } catch {
-        err => Option.Some { value: err }
+        err => .Some { value: err }
     }
     match maybe_err {
         .None => s.close()?

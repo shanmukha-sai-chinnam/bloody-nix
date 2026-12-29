@@ -78,14 +78,14 @@ pub enum CachedValue {
 pub fn CachedValue.attr_type(v: CachedValue) -> AttrType {
     match v {
         .Placeholder => .Placeholder
-        .FullAttrs { .. } => .FullAttrs
-        .Str { .. } => .String
+        .FullAttrs => .FullAttrs
+        .Str => .String
         .Missing => .Missing
         .Misc => .Misc
         .Failed => .Failed
-        .Bool { .. } => .Bool
-        .ListOfStrings { .. } => .ListOfStrings
-        .Int { .. } => .Int
+        .Bool => .Bool
+        .ListOfStrings => .ListOfStrings
+        .Int => .Int
     }
 }
 

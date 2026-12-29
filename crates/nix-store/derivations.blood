@@ -92,9 +92,9 @@ pub fn DerivationOutput.store_path(
             }
             .Some(sp)
         }
-        .CAFloating { .. } => .None
+        .CAFloating => .None
         .Deferred => .None
-        .Impure { .. } => .None
+        .Impure => .None
     }
 }
 

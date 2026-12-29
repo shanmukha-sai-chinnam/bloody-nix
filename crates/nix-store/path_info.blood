@@ -33,7 +33,7 @@ pub fn parse_named_signature(raw: str) -> NamedSignature fails { PathInfoError }
         err => { fail .Crypto { err: err } }
     }
     if bytes.len() != 64u64 {
-        fail .Crypto { err: nix_util.crypto.CryptoError.InvalidSignature }
+        fail .Crypto { err: .InvalidSignature }
     }
     NamedSignature {
         key_name: name,

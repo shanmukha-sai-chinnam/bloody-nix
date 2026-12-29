@@ -89,7 +89,7 @@ pub fn parse_hash_algo(s: str) -> HashAlgorithm fails { BadHash } {
     if parse_hash_algo_opt(s) is .Some(ha) {
         return ha
     }
-    fail BadHash.UnknownAlgo { name: s.clone() }
+    fail .UnknownAlgo { name: s.clone() }
 }
 
 /// Returns the canonical name of `fmt`.
@@ -116,7 +116,7 @@ pub fn parse_hash_format(s: str) -> HashFormat fails { BadHash } {
     if parse_hash_format_opt(s) is .Some(fmt) {
         return fmt
     }
-    fail BadHash.UnknownFormat { name: s.clone() }
+    fail .UnknownFormat { name: s.clone() }
 }
 
 /// Creates a zero-filled hash for `algo`.
@@ -239,28 +239,28 @@ pub fn parse_explicit_format_unprefixed(s: str, algo: HashAlgorithm, fmt: HashFo
     let raw: Vec<u8> = match fmt {
         .Base16 => {
             if s.len() != nix_util.base16.encoded_len(expected_len) {
-                fail BadHash.WrongLength { expected: nix_util.base16.encoded_len(expected_len), got: s.len() }
+                fail .WrongLength { expected: nix_util.base16.encoded_len(expected_len), got: s.len() }
             }
-            nix_util.base16.decode(s) catch { err => { fail BadHash.Format { err: err } } }
+            nix_util.base16.decode(s) catch { err => { fail .Format { err: err } } }
         }
         .Nix32 => {
             if s.len() != nix_util.base_nix32.encoded_len(expected_len) {
-                fail BadHash.WrongLength { expected: nix_util.base_nix32.encoded_len(expected_len), got: s.len() }
+                fail .WrongLength { expected: nix_util.base_nix32.encoded_len(expected_len), got: s.len() }
             }
-            nix_util.base_nix32.decode(s) catch { err => { fail BadHash.Format { err: err } } }
+            nix_util.base_nix32.decode(s) catch { err => { fail .Format { err: err } } }
         }
         .Base64 => {
             if s.len() != nix_util.base64.encoded_len(expected_len) {
-                fail BadHash.WrongLength { expected: nix_util.base64.encoded_len(expected_len), got: s.len() }
+                fail .WrongLength { expected: nix_util.base64.encoded_len(expected_len), got: s.len() }
             }
-            nix_util.base64.decode(s) catch { err => { fail BadHash.Format { err: err } } }
+            nix_util.base64.decode(s) catch { err => { fail .Format { err: err } } }
         }
         .SRI => {
-            fail BadHash.WrongFormat { expected: .SRI }
+            fail .WrongFormat { expected: .SRI }
         }
     }
     if raw.len() != expected_len {
-        fail BadHash.WrongLength { expected: expected_len, got: raw.len() }
+        fail .WrongLength { expected: expected_len, got: raw.len() }
     }
     Hash { algo: algo, bytes: raw }
 }
@@ -277,22 +277,22 @@ pub fn parse_non_sri_unprefixed(s: str, algo: HashAlgorithm) -> (Hash, HashForma
     if s.len() == nix_util.base64.encoded_len(size) {
         return (parse_explicit_format_unprefixed(s, algo, .Base64)?, .Base64)
     }
-    fail BadHash.WrongLength { expected: size, got: s.len() }
+    fail .WrongLength { expected: size, got: s.len() }
 }
 
 /// Parses an SRI hash string `<algo>-<base64>`.
 pub fn parse_sri(s: str) -> Hash fails { BadHash } {
     let bs: [u8] = s
     let .Some(dash) = find_byte(bs, '-') else {
-        fail BadHash.InvalidSri
+        fail .InvalidSri
     }
     let algo_name = s[0..dash].clone()
     let algo = parse_hash_algo(algo_name)?
     let b64 = s[(dash + 1)..bs.len()].clone()
-    let raw = nix_util.base64.decode(b64) catch { err => { fail BadHash.Format { err: err } } }
+    let raw = nix_util.base64.decode(b64) catch { err => { fail .Format { err: err } } }
     let expected = regular_hash_size(algo)
     if raw.len() != expected {
-        fail BadHash.WrongLength { expected: expected, got: raw.len() }
+        fail .WrongLength { expected: expected, got: raw.len() }
     }
     Hash { algo: algo, bytes: raw }
 }
@@ -305,7 +305,7 @@ pub fn parse_any_returning_format(s: str, opt_algo: Option<HashAlgorithm>) -> (H
     if find_byte(bs, ':') is .Some(colon) {
         let algo = parse_hash_algo(s[0..colon].clone())?
         if opt_algo is .Some(expected) && algo != expected {
-            fail BadHash.AlgoMismatch { expected: expected, got: algo }
+            fail .AlgoMismatch { expected: expected, got: algo }
         }
         let rest = s[(colon + 1)..bs.len()].clone()
         return parse_non_sri_unprefixed(rest, algo)?
@@ -315,13 +315,13 @@ pub fn parse_any_returning_format(s: str, opt_algo: Option<HashAlgorithm>) -> (H
         if parse_hash_algo_opt(maybe_algo) is .Some(_) {
             let h = parse_sri(s)?
             if opt_algo is .Some(expected) && h.algo != expected {
-                fail BadHash.AlgoMismatch { expected: expected, got: h.algo }
+                fail .AlgoMismatch { expected: expected, got: h.algo }
             }
             return (h, .SRI)
         }
     }
     let .Some(algo) = opt_algo else {
-        fail BadHash.MissingAlgo
+        fail .MissingAlgo
     }
     parse_non_sri_unprefixed(s, algo)?
 }
@@ -341,7 +341,7 @@ pub fn parse_any_prefixed(s: str) -> Hash fails { BadHash } {
 pub fn new_hash_allow_empty(s: str, opt_algo: Option<HashAlgorithm>) -> Hash fails { BadHash } {
     if s.len() == 0 {
         let .Some(algo) = opt_algo else {
-            fail BadHash.MissingAlgo
+            fail .MissingAlgo
         }
         return zero(algo)
     }

@@ -25,7 +25,7 @@ priv fn kind_name(v: std.json.Value) -> str {
 /// Returns `.Some(value)` if `obj` is a JSON object containing `key`, else `.None`.
 pub fn optional_value_at(obj: std.json.Value, key: str) -> Option<std.json.Value> fails { JsonError } {
     if !obj.is_object() {
-        fail JsonError.TypeMismatch { expected: "object", got: kind_name(obj) }
+        fail .TypeMismatch { expected: "object", got: kind_name(obj) }
     }
     if obj.get_view(key) is .Some(v) {
         return .Some(v.to_owned())
@@ -36,12 +36,12 @@ pub fn optional_value_at(obj: std.json.Value, key: str) -> Option<std.json.Value
 /// Returns the value for `key` in JSON object `obj`, or fails with `MissingKey`.
 pub fn value_at(obj: std.json.Value, key: str) -> std.json.Value fails { JsonError } {
     if !obj.is_object() {
-        fail JsonError.TypeMismatch { expected: "object", got: kind_name(obj) }
+        fail .TypeMismatch { expected: "object", got: kind_name(obj) }
     }
     if obj.get_view(key) is .Some(v) {
         return v.to_owned()
     }
-    fail JsonError.MissingKey { key: key.clone() }
+    fail .MissingKey { key: key.clone() }
 }
 
 /// Returns `.None` if `v` is JSON `null`, else `.Some(v)`.
@@ -55,7 +55,7 @@ pub fn get_nullable(v: std.json.Value) -> Option<std.json.Value> {
 /// Ensures `v` is a JSON object.
 pub fn get_object(v: std.json.Value) -> std.json.Value fails { JsonError } {
     if !v.is_object() {
-        fail JsonError.TypeMismatch { expected: "object", got: kind_name(v) }
+        fail .TypeMismatch { expected: "object", got: kind_name(v) }
     }
     v.clone()
 }
@@ -71,7 +71,7 @@ pub fn get_array(v: std.json.Value) -> Vec<std.json.Value> fails { JsonError } {
             out
         }
         other => {
-            fail JsonError.TypeMismatch { expected: "array", got: kind_name(other) }
+            fail .TypeMismatch { expected: "array", got: kind_name(other) }
         }
     }
 }
@@ -81,7 +81,7 @@ pub fn get_string(v: std.json.Value) -> str fails { JsonError } {
     if v.as_str() is .Some(s) {
         return s
     }
-    fail JsonError.TypeMismatch { expected: "string", got: kind_name(v) }
+    fail .TypeMismatch { expected: "string", got: kind_name(v) }
 }
 
 /// Extracts a JSON unsigned integer value (`u64`).
@@ -99,7 +99,7 @@ pub fn get_unsigned(v: std.json.Value) -> u64 fails { JsonError } {
         }
         other => kind_name(other)
     }
-    fail JsonError.TypeMismatch { expected: "unsigned integral number", got: got }
+    fail .TypeMismatch { expected: "unsigned integral number", got: got }
 }
 
 /// Extracts a JSON signed integer value (`i64`).
@@ -112,19 +112,19 @@ pub fn get_signed(v: std.json.Value) -> i64 fails { JsonError } {
             if value.text.contains(".") || value.text.contains("e") || value.text.contains("E") {
                 "floating point number"
             } else {
-                fail JsonError.OutOfRange { value: value.text.clone(), bits: 64 }
+                fail .OutOfRange { value: value.text.clone(), bits: 64 }
             }
         }
         other => kind_name(other)
     }
-    fail JsonError.TypeMismatch { expected: "signed integral number", got: got }
+    fail .TypeMismatch { expected: "signed integral number", got: got }
 }
 
 /// Extracts a bounded signed integer checking `[min, max]` (ports `getInteger<T>`).
 pub fn get_integer_bounded(v: std.json.Value, min: i64, max: i64, bits: u64) -> i64 fails { JsonError } {
     let n = get_signed(v)?
     if n < min || n > max {
-        fail JsonError.OutOfRange { value: "${n}", bits: bits }
+        fail .OutOfRange { value: "${n}", bits: bits }
     }
     n
 }
@@ -158,7 +158,7 @@ pub fn get_map<V, E>(v: std.json.Value, f: std.json.Value -> V fails E) -> std.M
             out
         }
         other => {
-            fail JsonError.TypeMismatch { expected: "object", got: kind_name(other) }
+            fail .TypeMismatch { expected: "object", got: kind_name(other) }
         }
     }
 }
@@ -168,7 +168,7 @@ pub fn get_bool(v: std.json.Value) -> bool fails { JsonError } {
     if v.as_bool() is .Some(b) {
         return b
     }
-    fail JsonError.TypeMismatch { expected: "boolean", got: kind_name(v) }
+    fail .TypeMismatch { expected: "boolean", got: kind_name(v) }
 }
 
 /// Extracts a JSON array of strings.
@@ -192,7 +192,7 @@ pub fn get_string_map(v: std.json.Value) -> std.Map<str, str> fails { JsonError 
             out
         }
         other => {
-            fail JsonError.TypeMismatch { expected: "object", got: kind_name(other) }
+            fail .TypeMismatch { expected: "object", got: kind_name(other) }
         }
     }
 }

@@ -95,10 +95,10 @@ pub fn DiskCacheDb.upsert_cache(
 ) -> i64 needs { std.sys.Fs } fails { DiskCacheDbError } {
     let params = [
         bsqlite.OwnedVal.text(entry.uri),
-        bsqlite.OwnedVal.Int(entry.timestamp),
+        .Int(entry.timestamp),
         bsqlite.OwnedVal.text(entry.store_dir),
-        bsqlite.OwnedVal.Int(if entry.want_mass_query { 1i64 } else { 0i64 }),
-        bsqlite.OwnedVal.Int(entry.priority),
+        .Int(if entry.want_mass_query { 1i64 } else { 0i64 }),
+        .Int(entry.priority),
     ]
     let _ = d.db.exec_params(
         "insert into BinaryCaches(url, timestamp, storeDir, wantMassQuery, priority) values (?1, ?2, ?3, ?4, ?5) on conflict(url) do update set timestamp = ?2, storeDir = ?3, wantMassQuery = ?4, priority = ?5;",
@@ -120,7 +120,7 @@ pub fn DiskCacheDb.query_fresh_cache(
     now: i64,
     ttl_meta: i64,
 ) -> Option<nix_store.nar_info_disk_cache.CacheEntry> needs { std.sys.Fs } fails { DiskCacheDbError } {
-    let params = [bsqlite.OwnedVal.text(uri), bsqlite.OwnedVal.Int(now - ttl_meta)]
+    let params = [bsqlite.OwnedVal.text(uri), .Int(now - ttl_meta)]
     let rs = d.db.query_params(
         "select id, storeDir, wantMassQuery, priority, timestamp from BinaryCaches where url = ?1 and timestamp > ?2;",
         params,
@@ -157,7 +157,7 @@ pub fn DiskCacheDb.upsert_nar_info(
         let mparams = [
             bsqlite.OwnedVal.Int(cache_id),
             bsqlite.OwnedVal.text(hash_part),
-            bsqlite.OwnedVal.Int(now),
+            .Int(now),
         ]
         let _ = d.db.exec_params(
             "insert or replace into NARs(cache, hashPart, timestamp, present) values (?1, ?2, ?3, 0);",
@@ -195,14 +195,14 @@ pub fn DiskCacheDb.upsert_nar_info(
         bsqlite.OwnedVal.text(ni.url),
         bsqlite.OwnedVal.text(nix_util.compression_algo.show_algo(ni.compression)),
         file_hash_val,
-        bsqlite.OwnedVal.Int(ni.file_size.to_i64()),
+        .Int(ni.file_size.to_i64()),
         bsqlite.OwnedVal.text(ni.info.nar_hash.to_str(.Nix32, true)),
-        bsqlite.OwnedVal.Int(ni.info.nar_size.to_i64()),
+        .Int(ni.info.nar_size.to_i64()),
         bsqlite.OwnedVal.text(nix_util.strings.concat_sep(" ", ref_strs.view_of())),
         deriver_val,
         bsqlite.OwnedVal.text(nix_util.strings.concat_sep(" ", sig_strs.view_of())),
         ca_val,
-        bsqlite.OwnedVal.Int(now),
+        .Int(now),
     ]
     let _ = d.db.exec_params(
         "insert or replace into NARs(cache, hashPart, namePart, url, compression, fileHash, fileSize, narHash, narSize, refs, deriver, sigs, ca, timestamp, present) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 1);",
@@ -223,8 +223,8 @@ pub fn DiskCacheDb.lookup_nar_info(
     let params = [
         bsqlite.OwnedVal.Int(cache_id),
         bsqlite.OwnedVal.text(hash_part),
-        bsqlite.OwnedVal.Int(now - settings.ttl_negative),
-        bsqlite.OwnedVal.Int(now - settings.ttl_positive),
+        .Int(now - settings.ttl_negative),
+        .Int(now - settings.ttl_positive),
     ]
     let rs = d.db.query_params(
         "select present, namePart, url, compression, fileHash, fileSize, narHash, narSize, refs, deriver, sigs, ca from NARs where cache = ?1 and hashPart = ?2 and ((present = 0 and timestamp > ?3) or (present = 1 and timestamp > ?4));",
@@ -354,7 +354,7 @@ pub fn DiskCacheDb.purge_expired(
     } else {
         nix_store.nar_info_disk_cache.MIN_PURGE_POSITIVE_TTL
     }
-    let dparams = [bsqlite.OwnedVal.Int(now - neg_ttl), bsqlite.OwnedVal.Int(now - pos_ttl)]
+    let dparams = [bsqlite.OwnedVal.Int(now - neg_ttl), .Int(now - pos_ttl)]
     let deleted = d.db.exec_params(
         "delete from NARs where ((present = 0 and timestamp < ?1) or (present = 1 and timestamp < ?2));",
         dparams,

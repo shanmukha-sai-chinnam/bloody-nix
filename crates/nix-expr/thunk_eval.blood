@@ -93,15 +93,15 @@ pub enum LazyVal {
 pub fn LazyVal.type_name(v: LazyVal) -> str {
     match v {
         .Null => "null"
-        .Bool { .. } => "bool"
-        .Int { .. } => "int"
-        .Float { .. } => "float"
-        .Str { .. } => "string"
-        .Path { .. } => "path"
-        .List { .. } => "list"
-        .Attrs { .. } => "set"
-        .Closure { .. } => "lambda"
-        .PrimOp { .. } => "lambda"
+        .Bool => "bool"
+        .Int => "int"
+        .Float => "float"
+        .Str => "string"
+        .Path => "path"
+        .List => "list"
+        .Attrs => "set"
+        .Closure => "lambda"
+        .PrimOp => "lambda"
     }
 }
 
@@ -521,27 +521,27 @@ priv fn apply_primop(
     }
     if name == "isInt" {
         let v = force_whnf(mut vm, args[0])?
-        return .Bool { value: v is .Int { .. } }
+        return .Bool { value: v is .Int }
     }
     if name == "isBool" {
         let v = force_whnf(mut vm, args[0])?
-        return .Bool { value: v is .Bool { .. } }
+        return .Bool { value: v is .Bool }
     }
     if name == "isString" {
         let v = force_whnf(mut vm, args[0])?
-        return .Bool { value: v is .Str { .. } }
+        return .Bool { value: v is .Str }
     }
     if name == "isList" {
         let v = force_whnf(mut vm, args[0])?
-        return .Bool { value: v is .List { .. } }
+        return .Bool { value: v is .List }
     }
     if name == "isAttrs" {
         let v = force_whnf(mut vm, args[0])?
-        return .Bool { value: v is .Attrs { .. } }
+        return .Bool { value: v is .Attrs }
     }
     if name == "isFunction" {
         let v = force_whnf(mut vm, args[0])?
-        return .Bool { value: (v is .Closure { .. }) || (v is .PrimOp { .. }) }
+        return .Bool { value: (v is .Closure) || (v is .PrimOp) }
     }
     if name == "length" {
         match force_whnf(mut vm, args[0])? {
@@ -693,11 +693,11 @@ priv fn apply_primop(
     }
     if name == "isFloat" {
         let v = force_whnf(mut vm, args[0])?
-        return .Bool { value: v is .Float { .. } }
+        return .Bool { value: v is .Float }
     }
     if name == "isPath" {
         let v = force_whnf(mut vm, args[0])?
-        return .Bool { value: v is .Path { .. } }
+        return .Bool { value: v is .Path }
     }
     if name == "floor" {
         let v = force_whnf(mut vm, args[0])?
@@ -1188,7 +1188,7 @@ priv fn apply_primop(
         let fv = force_whnf(mut vm, args[0])?
         match fv {
             .Closure { param, .. } => match param {
-                .Ident { .. } => { return .Attrs { entries: std.BTreeMap.new<str, ThunkId>() } }
+                .Ident => { return .Attrs { entries: std.BTreeMap.new<str, ThunkId>() } }
                 .AttrSet { formals, .. } => {
                     let out = std.BTreeMap.new<str, ThunkId>()
                     for i in 0..formals.len() {
@@ -1197,7 +1197,7 @@ priv fn apply_primop(
                     return .Attrs { entries: out }
                 }
             }
-            .PrimOp { .. } => { return .Attrs { entries: std.BTreeMap.new<str, ThunkId>() } }
+            .PrimOp => { return .Attrs { entries: std.BTreeMap.new<str, ThunkId>() } }
             other => { fail .TypeError { expected: "lambda", got: other.type_name(), line: span.line, col: span.col } }
         }
     }
@@ -1374,7 +1374,7 @@ priv fn apply_primop(
                         let _ = input_drv_map.insert(dk, outs)
                     }
                 }
-                .DrvDeep { .. } => {}
+                .DrvDeep => {}
             }
         }
         let input_drvs = Vec.new<nix_store.derivations.InputDrv>()
@@ -2167,8 +2167,8 @@ priv fn force_deep_thunk_ctx(
             }
             .Attrs { entries: out }
         }
-        .Closure { .. } => .Null
-        .PrimOp { .. } => .Null
+        .Closure => .Null
+        .PrimOp => .Null
     }
 }
 
@@ -2211,7 +2211,7 @@ priv fn force_deep_val(mut vm: Vm, move v: LazyVal, strict_utf8: bool) -> nix_ex
             }
             .Attrs { entries: out }
         }
-        .Closure { .. } => .Lambda {
+        .Closure => .Lambda {
             param: .Ident { name: "_" },
             body_src: "",
             captured_env: Vec.new<(str, nix_expr.value.Value)>(),

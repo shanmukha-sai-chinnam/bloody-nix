@@ -34,7 +34,7 @@ pub fn format_table(rows: [Vec<str>]) -> str fails { TableError } {
     for r in 0..rows.len() {
         let row = rows[r].view_of()
         if row.len() != nr_cols {
-            fail TableError.RaggedRow { row: r, expected: nr_cols, got: row.len() }
+            fail .RaggedRow { row: r, expected: nr_cols, got: row.len() }
         }
         for c in 0..nr_cols {
             let cell_len = row[c].len()

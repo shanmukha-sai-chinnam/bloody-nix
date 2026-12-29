@@ -3,14 +3,14 @@ namespace nix_util.processes
 // Tests for `nix_util.processes` (runs on native host via `std.sys.Process`).
 
 test "status_ok and status_to_string" {
-    assert status_ok(std.sys.Exit.Code { code: 0u8 })
-    assert !status_ok(std.sys.Exit.Code { code: 1u8 })
-    assert !status_ok(std.sys.Exit.Signal { number: 9u8 })
-    assert !status_ok(std.sys.Exit.Unknown)
+    assert status_ok(.Code { code: 0u8 })
+    assert !status_ok(.Code { code: 1u8 })
+    assert !status_ok(.Signal { number: 9u8 })
+    assert !status_ok(.Unknown)
 
-    assert status_to_string(std.sys.Exit.Code { code: 42u8 }) == "with exit code 42"
-    assert status_to_string(std.sys.Exit.Signal { number: 15u8 }) == "with signal 15"
-    assert status_to_string(std.sys.Exit.Unknown) == "with unknown status"
+    assert status_to_string(.Code { code: 42u8 }) == "with exit code 42"
+    assert status_to_string(.Signal { number: 15u8 }) == "with signal 15"
+    assert status_to_string(.Unknown) == "with unknown status"
     assert sh_program() == "/bin/sh"
 }
 
@@ -21,7 +21,7 @@ test "run_program captures stdout, non-zero status, and rejects nonexistent bina
 
         let res = run_program(spawn_options("/bin/sh", ["-c", "printf out; printf err >&2; exit 7"]))?
         assert !status_ok(res.status)
-        assert res.status == std.sys.Exit.Code { code: 7u8 }
+        assert res.status == .Code { code: 7u8 }
         assert res.stdout == "out"
         assert res.stderr == "err"
 
@@ -29,7 +29,7 @@ test "run_program captures stdout, non-zero status, and rejects nonexistent bina
             let _ = run_program_stdout("/bin/sh", ["-c", "exit 3"])?
             false
         } catch {
-            ExecError.NonZero { status, .. } => status == std.sys.Exit.Code { code: 3u8 }
+            ExecError.NonZero { status, .. } => status == .Code { code: 3u8 }
             ExecError.Io { .. } => false
         }
         assert nz

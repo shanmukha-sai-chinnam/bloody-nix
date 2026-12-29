@@ -175,7 +175,7 @@ pub fn ParsedS3URL.to_https_url(s: ParsedS3URL) -> nix_util.url.ParsedURL fails 
     }
     let style: S3AddressingStyle = match s.addressing_style {
         .Some(st) => st
-        .None => S3AddressingStyle.Auto
+        .None => .Auto
     }
     match s.endpoint {
         .Default => {

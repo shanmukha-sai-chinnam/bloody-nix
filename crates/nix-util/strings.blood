@@ -175,7 +175,7 @@ pub fn shell_split(s: str) -> Vec<str> fails { StringError } {
                 }
             }
             if !closed {
-                fail StringError.UnterminatedDoubleQuote
+                fail .UnterminatedDoubleQuote
             }
         } else if c == '\'' {
             started = true
@@ -190,7 +190,7 @@ pub fn shell_split(s: str) -> Vec<str> fails { StringError } {
                 current.push_byte(q)
             }
             if !closed {
-                fail StringError.UnterminatedSingleQuote
+                fail .UnterminatedSingleQuote
             }
         } else {
             current.push_byte(c)
@@ -231,7 +231,7 @@ pub fn require_no_nul(s: str) -> str fails { StringError } {
     let sb: [u8] = s
     for i in 0..sb.len() {
         if sb[i] == 0 {
-            fail StringError.NullByte { at: i }
+            fail .NullByte { at: i }
         }
     }
     s.clone()

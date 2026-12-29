@@ -163,10 +163,10 @@ pub fn SqliteStore.register_path(
     let params = [
         bsqlite.OwnedVal.text(p_str),
         bsqlite.OwnedVal.text(h_str),
-        bsqlite.OwnedVal.Int(info.registration_time.to_i64()),
+        .Int(info.registration_time.to_i64()),
         deriver_val,
-        bsqlite.OwnedVal.Int(info.nar_size.to_i64()),
-        if info.ultimate { bsqlite.OwnedVal.Int(1i64) } else { bsqlite.OwnedVal.Null },
+        .Int(info.nar_size.to_i64()),
+        if info.ultimate { .Int(1i64) } else { .Null },
         sigs_val,
         ca_val,
     ]
@@ -182,7 +182,7 @@ pub fn SqliteStore.register_path(
         let .Some(ref_id) = lookup_id(mut s, ref_str)? else {
             fail .MissingRow { path: ref_str }
         }
-        let rparams = [bsqlite.OwnedVal.Int(row_id), bsqlite.OwnedVal.Int(ref_id)]
+        let rparams = [bsqlite.OwnedVal.Int(row_id), .Int(ref_id)]
         let _ = s.db.exec_params(
             "insert or ignore into Refs(referrer, reference) values (?1, ?2);",
             rparams,
