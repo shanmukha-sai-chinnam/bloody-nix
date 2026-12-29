@@ -32,7 +32,7 @@ env:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -41,39 +41,31 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang
 
-      - name: Cache Blood toolchain
-        id: cache-blood
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      - name: Install Nix (for differential parity & live daemon RPC)
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
         with:
-          path: |
-            ~/.blood
-            ~/.cache/blood/v1/pkgs
-          key: blood-${{ runner.os }}-${{ env.BLOOD_VERSION }}-${{ env.BLOOD_SHA256 }}-${{ hashFiles('package.lock') }}
+          extra_nix_config: |
+            experimental-features = nix-command flakes
 
-      - name: Install Blood ${{ env.BLOOD_VERSION }}
-        if: steps.cache-blood.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          mkdir -p "$HOME/.blood/toolchains/${BLOOD_VERSION}" "$HOME/.blood/bin"
-          curl -fsSL "https://github.com/anomalyco/blood/releases/download/${BLOOD_VERSION}/${BLOOD_ARCHIVE}" -o "/tmp/${BLOOD_ARCHIVE}"
-          echo "${BLOOD_SHA256}  /tmp/${BLOOD_ARCHIVE}" | sha256sum -c -
-          tar -xzf "/tmp/${BLOOD_ARCHIVE}" -C "$HOME/.blood/toolchains/${BLOOD_VERSION}"
-          ln -sfn "../toolchains/${BLOOD_VERSION}/blood" "$HOME/.blood/bin/blood"
-          ln -sfn "../toolchains/${BLOOD_VERSION}/blood-dev" "$HOME/.blood/bin/blood-dev"
-          rm -f "/tmp/${BLOOD_ARCHIVE}"
+      - name: Setup Blood
+        uses: ./.github/actions/setup-blood
+        with:
+          blood-version: ${{ env.BLOOD_VERSION }}
+          blood-archive: ${{ env.BLOOD_ARCHIVE }}
+          blood-sha256: ${{ env.BLOOD_SHA256 }}
 
-      - name: Add Blood to PATH
-        run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-
-      - name: Fetch locked Blood packages
-        run: blood pkg fetch
-
-      - name: Run checks, VM + native tests, CLIs, diff suite, docs & stats
+      - name: Run checks, VM + native tests, CLIs, live Nix diff suite, docs & audit
         run: ./scripts/check.sh
+
+      - name: Verify release_artifacts.sh (CLIs, SHA256SUMS, CycloneDX SBOM)
+        run: ./scripts/release_artifacts.sh dist/release
+
+      - name: Verify nix flake check --no-build
+        run: nix flake check --no-build
 
   sanitizers:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -82,32 +74,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang
 
-      - name: Cache Blood toolchain
-        id: cache-blood
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      - name: Setup Blood
+        uses: ./.github/actions/setup-blood
         with:
-          path: |
-            ~/.blood
-            ~/.cache/blood/v1/pkgs
-          key: blood-${{ runner.os }}-${{ env.BLOOD_VERSION }}-${{ env.BLOOD_SHA256 }}-${{ hashFiles('package.lock') }}
-
-      - name: Install Blood ${{ env.BLOOD_VERSION }}
-        if: steps.cache-blood.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          mkdir -p "$HOME/.blood/toolchains/${BLOOD_VERSION}" "$HOME/.blood/bin"
-          curl -fsSL "https://github.com/anomalyco/blood/releases/download/${BLOOD_VERSION}/${BLOOD_ARCHIVE}" -o "/tmp/${BLOOD_ARCHIVE}"
-          echo "${BLOOD_SHA256}  /tmp/${BLOOD_ARCHIVE}" | sha256sum -c -
-          tar -xzf "/tmp/${BLOOD_ARCHIVE}" -C "$HOME/.blood/toolchains/${BLOOD_VERSION}"
-          ln -sfn "../toolchains/${BLOOD_VERSION}/blood" "$HOME/.blood/bin/blood"
-          ln -sfn "../toolchains/${BLOOD_VERSION}/blood-dev" "$HOME/.blood/bin/blood-dev"
-          rm -f "/tmp/${BLOOD_ARCHIVE}"
-
-      - name: Add Blood to PATH
-        run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-
-      - name: Fetch locked Blood packages
-        run: blood pkg fetch
+          blood-version: ${{ env.BLOOD_VERSION }}
+          blood-archive: ${{ env.BLOOD_ARCHIVE }}
+          blood-sha256: ${{ env.BLOOD_SHA256 }}
 
       - name: Run memory-guard lane
         run: blood test --engine native --release --guard
@@ -120,3 +92,69 @@ jobs:
 
       - name: Run VM deterministic fuzz lane
         run: blood test --engine vm -k "fuzz:"
+
+  os-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install clang, lld, and userland deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld
+
+      - name: Allow unprivileged user namespaces for chroot tests
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+
+      - name: Install Nix (for os/*.nix parity)
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Setup Blood
+        uses: ./.github/actions/setup-blood
+        with:
+          blood-version: ${{ env.BLOOD_VERSION }}
+          blood-archive: ${{ env.BLOOD_ARCHIVE }}
+          blood-sha256: ${{ env.BLOOD_SHA256 }}
+
+      - name: Run BloodyOS E2E suite (determinism, parity, chaos switch/gc, chroot)
+        run: ./tests/os/run.sh
+
+      - name: Run 6/6 bit-for-bit double-bootstrap self-hosting check
+        run: ./scripts/bootstrap_check.sh
+
+  qemu-boot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install clang, cpio, and qemu-system-x86
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang cpio qemu-system-x86
+
+      - name: Install Nix (to fetch cached Linux bzImage)
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Setup Blood
+        uses: ./.github/actions/setup-blood
+        with:
+          blood-version: ${{ env.BLOOD_VERSION }}
+          blood-archive: ${{ env.BLOOD_ARCHIVE }}
+          blood-sha256: ${{ env.BLOOD_SHA256 }}
+
+      - name: Build BloodyOS QEMU initramfs
+        run: ./scripts/build_rootfs.sh --target qemu-x86_64 --out dist/os
+
+      - name: Fetch Linux bzImage and run QEMU serial boot smoke test
+        run: |
+          set -euo pipefail
+          KERNEL="$(nix build --no-link --print-out-paths nixpkgs#linuxPackages.kernel)/bzImage"
+          BLOODY_KERNEL="$KERNEL" ./scripts/test_qemu.sh

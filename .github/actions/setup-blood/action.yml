@@ -1,0 +1,47 @@
+name: Setup Blood toolchain
+description: Installs and caches the pinned Blood toolchain and locked workspace packages.
+
+inputs:
+  blood-version:
+    required: true
+  blood-archive:
+    required: true
+  blood-sha256:
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Cache Blood toolchain
+      id: cache-blood
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: |
+          ~/.blood
+          ~/.cache/blood/v1/pkgs
+        key: blood-${{ runner.os }}-${{ inputs.blood-version }}-${{ inputs.blood-sha256 }}-${{ hashFiles('package.lock') }}
+
+    - name: Install Blood ${{ inputs.blood-version }}
+      if: steps.cache-blood.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        BLOOD_VERSION: ${{ inputs.blood-version }}
+        BLOOD_ARCHIVE: ${{ inputs.blood-archive }}
+        BLOOD_SHA256: ${{ inputs.blood-sha256 }}
+      run: |
+        set -euo pipefail
+        mkdir -p "$HOME/.blood/toolchains/${BLOOD_VERSION}" "$HOME/.blood/bin"
+        curl -fsSL "https://github.com/anomalyco/blood/releases/download/${BLOOD_VERSION}/${BLOOD_ARCHIVE}" -o "/tmp/${BLOOD_ARCHIVE}"
+        echo "${BLOOD_SHA256}  /tmp/${BLOOD_ARCHIVE}" | sha256sum -c -
+        tar -xzf "/tmp/${BLOOD_ARCHIVE}" -C "$HOME/.blood/toolchains/${BLOOD_VERSION}"
+        ln -sfn "../toolchains/${BLOOD_VERSION}/blood" "$HOME/.blood/bin/blood"
+        ln -sfn "../toolchains/${BLOOD_VERSION}/blood-dev" "$HOME/.blood/bin/blood-dev"
+        rm -f "/tmp/${BLOOD_ARCHIVE}"
+
+    - name: Add Blood to PATH
+      shell: bash
+      run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+    - name: Fetch locked Blood packages
+      shell: bash
+      run: blood pkg fetch

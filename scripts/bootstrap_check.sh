@@ -72,7 +72,7 @@ mkdir -p "$STAGE1/proc"
 mount --rbind /proc "$STAGE1/proc"
 EOF
 
-if command -v nix-store >/dev/null 2>&1; then
+if [[ "$CLANG_REAL" == /nix/store/* ]] && command -v nix-store >/dev/null 2>&1; then
   CLOSURES="$(nix-store -qR "$CLANG_REAL")"
   if [[ -n "${LLD_REAL:-}" ]]; then
     CLOSURES="$CLOSURES $(nix-store -qR "$LLD_REAL")"
