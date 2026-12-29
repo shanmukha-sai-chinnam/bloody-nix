@@ -42,6 +42,7 @@ test "thunk_eval catches blackhole infinite recursion and supports lazy tryEval"
         LazyEvalError.IndexOutOfBounds { .. } => false
         LazyEvalError.EmptyList => false
         LazyEvalError.DepthExceeded => false
+        LazyEvalError.InvalidRegex { .. } => false
     }
     assert inf_ok
 
@@ -70,6 +71,7 @@ test "thunk_eval catches blackhole infinite recursion and supports lazy tryEval"
         LazyEvalError.IndexOutOfBounds { .. } => false
         LazyEvalError.EmptyList => false
         LazyEvalError.DepthExceeded => false
+        LazyEvalError.InvalidRegex { .. } => false
     }
     assert te_rec_propagated
 
@@ -94,6 +96,7 @@ test "thunk_eval catches blackhole infinite recursion and supports lazy tryEval"
         LazyEvalError.IndexOutOfBounds { .. } => false
         LazyEvalError.EmptyList => false
         LazyEvalError.DepthExceeded => false
+        LazyEvalError.InvalidRegex { .. } => false
     }
     assert abort_propagated
     }
@@ -203,6 +206,7 @@ priv fn is_thrown(src: str) -> bool needs { std.sys.Fs } {
         LazyEvalError.IndexOutOfBounds { .. } => false
         LazyEvalError.EmptyList => false
         LazyEvalError.DepthExceeded => false
+        LazyEvalError.InvalidRegex { .. } => false
     }
 }
 
@@ -268,7 +272,137 @@ test "thunk_eval: byte-oriented strings (multibyte, split, hash, replace, order,
             LazyEvalError.IndexOutOfBounds { .. } => false
             LazyEvalError.EmptyList => false
             LazyEvalError.DepthExceeded => false
+            LazyEvalError.InvalidRegex { .. } => false
         }
         assert nul_rejected
+    }
+}
+
+priv fn is_invalid_regex(src: str) -> bool needs { std.sys.Fs } {
+    try {
+        let _ = eval_str_lazy(src)?
+        false
+    } catch {
+        LazyEvalError.InvalidRegex { .. } => true
+        LazyEvalError.Parse { .. } => false
+        LazyEvalError.InfiniteRecursion { .. } => false
+        LazyEvalError.TypeError { .. } => false
+        LazyEvalError.UndefinedVar { .. } => false
+        LazyEvalError.AttrMissing { .. } => false
+        LazyEvalError.AssertionFailed { .. } => false
+        LazyEvalError.IntOverflow { .. } => false
+        LazyEvalError.DivisionByZero { .. } => false
+        LazyEvalError.Thrown { .. } => false
+        LazyEvalError.Aborted { .. } => false
+        LazyEvalError.MissingArg { .. } => false
+        LazyEvalError.UnexpectedArg { .. } => false
+        LazyEvalError.IndexOutOfBounds { .. } => false
+        LazyEvalError.EmptyList => false
+        LazyEvalError.DepthExceeded => false
+    }
+}
+
+priv fn is_type_error(src: str) -> bool needs { std.sys.Fs } {
+    try {
+        let _ = eval_str_lazy(src)?
+        false
+    } catch {
+        LazyEvalError.TypeError { .. } => true
+        LazyEvalError.Parse { .. } => false
+        LazyEvalError.InfiniteRecursion { .. } => false
+        LazyEvalError.UndefinedVar { .. } => false
+        LazyEvalError.AttrMissing { .. } => false
+        LazyEvalError.AssertionFailed { .. } => false
+        LazyEvalError.IntOverflow { .. } => false
+        LazyEvalError.DivisionByZero { .. } => false
+        LazyEvalError.Thrown { .. } => false
+        LazyEvalError.Aborted { .. } => false
+        LazyEvalError.MissingArg { .. } => false
+        LazyEvalError.UnexpectedArg { .. } => false
+        LazyEvalError.IndexOutOfBounds { .. } => false
+        LazyEvalError.EmptyList => false
+        LazyEvalError.DepthExceeded => false
+        LazyEvalError.InvalidRegex { .. } => false
+    }
+}
+
+test "thunk_eval: builtins.match and builtins.split POSIX ERE parity" {
+    provide { std.sys.SystemFs } {
+        // builtins.match: partial match -> null, full match -> list of groups, optional unmatched -> null.
+        assert eval_str_lazy("builtins.match \"ab\" \"abc\"")? == .Null
+        assert eval_str_lazy("builtins.match \"abc\" \"abc\"")? == .List { items: [] }
+        assert eval_str_lazy("builtins.match \"([a-z]+)-([0-9]+)\" \"foo-42\"")? == .List {
+            items: [.Str { value: "foo" }, .Str { value: "42" }],
+        }
+        assert eval_str_lazy("builtins.match \"([a-z]+)(-([0-9]+))?\" \"foo\"")? == .List {
+            items: [.Str { value: "foo" }, .Null, .Null],
+        }
+        assert eval_str_lazy("builtins.match \"a(b*)\" \"a\"")? == .List {
+            items: [.Str { value: "" }],
+        }
+        // Alternation leftmost-longest full-string matching.
+        assert eval_str_lazy("builtins.match \"foo|foobar\" \"foobar\"")? == .List { items: [] }
+        assert eval_str_lazy("builtins.match \"(foo|foobar)\" \"foobar\"")? == .List {
+            items: [.Str { value: "foobar" }],
+        }
+        // Context rules: regex rejects context; matched groups drop context.
+        assert is_thrown("builtins.match (builtins.toFile \"t\" \"hi\") \"hi\"")
+        assert eval_str_lazy("builtins.hasContext (builtins.head (builtins.match \"(.*)\" (builtins.toFile \"t\" \"hi\")))")? == .Bool { value: false }
+        // Paths and non-strings are rejected with TypeError.
+        assert is_type_error("builtins.match \".*\" ./foo")
+        assert is_type_error("builtins.match \"a\" 123")
+        // Invalid regex raises InvalidRegex and propagates out of tryEval.
+        assert is_invalid_regex("builtins.match \"[unclosed\" \"a\"")
+        assert is_invalid_regex("builtins.tryEval (builtins.match \"[unclosed\" \"a\")")
+
+        // builtins.split: alternating strings and capture group lists.
+        assert eval_str_lazy("builtins.split \"(a)b\" \"abc\"")? == .List {
+            items: [
+                .Str { value: "" },
+                .List { items: [.Str { value: "a" }] },
+                .Str { value: "c" },
+            ],
+        }
+        assert eval_str_lazy("builtins.split \"(a)|(c)\" \"abc\"")? == .List {
+            items: [
+                .Str { value: "" },
+                .List { items: [.Str { value: "a" }, .Null] },
+                .Str { value: "b" },
+                .List { items: [.Null, .Str { value: "c" }] },
+                .Str { value: "" },
+            ],
+        }
+        assert eval_str_lazy("builtins.split \"x\" \"abc\"")? == .List {
+            items: [.Str { value: "abc" }],
+        }
+        assert eval_str_lazy("builtins.split \"()\" \"ab\"")? == .List {
+            items: [
+                .Str { value: "" },
+                .List { items: [.Str { value: "" }] },
+                .Str { value: "a" },
+                .List { items: [.Str { value: "" }] },
+                .Str { value: "b" },
+                .List { items: [.Str { value: "" }] },
+                .Str { value: "" },
+            ],
+        }
+        assert eval_str_lazy("builtins.split \"a\" \"aaa\"")? == .List {
+            items: [
+                .Str { value: "" },
+                .List { items: [] },
+                .Str { value: "" },
+                .List { items: [] },
+                .Str { value: "" },
+                .List { items: [] },
+                .Str { value: "" },
+            ],
+        }
+        // Context rules: regex rejects context; no-match preserves context; match drops context.
+        assert is_thrown("builtins.split (builtins.toFile \"t\" \"hi\") \"hi\"")
+        assert eval_str_lazy("builtins.hasContext (builtins.elemAt (builtins.split \"ZZZ\" (\"axb\" + builtins.toFile \"t\" \"hi\")) 0)")? == .Bool { value: true }
+        assert eval_str_lazy("builtins.hasContext (builtins.elemAt (builtins.split \"x\" (\"axb\" + builtins.toFile \"t\" \"hi\")) 0)")? == .Bool { value: false }
+        // Invalid regex raises InvalidRegex and propagates out of tryEval.
+        assert is_invalid_regex("builtins.split \"[unclosed\" \"a\"")
+        assert is_invalid_regex("builtins.tryEval (builtins.split \"[unclosed\" \"a\")")
     }
 }
