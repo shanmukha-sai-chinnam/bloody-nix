@@ -68,3 +68,53 @@ test "config_to_system decodes target wrapper and hashes deterministic store pat
     assert p1.starts_with("/nix/store/")
     assert p1.ends_with("-bloodyos-system-0.1")
 }
+
+test "write_system_etc_cached reuses unchanged units and activate_etc_incremental skips unchanged links" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bnix-inc-")?
+        defer tmp.close_quiet()
+        let store = tmp.join("store")?
+        let etc_dir = tmp.join("etc")?
+
+        let cfg1 = bloody_switch.native_config.default_wsl_config()
+        let files1 = render_etc_files(cfg1)?
+        let sys1 = system_store_dir(store, files1)
+        let st1 = write_system_etc_cached(sys1, store, files1)?
+        assert st1.written == files1.len()
+        assert st1.reused == 0u64
+
+        // Re-writing same generation reuses every single unit without rewriting.
+        let st1_again = write_system_etc_cached(sys1, store, files1)?
+        assert st1_again.written == 0u64
+        assert st1_again.reused == files1.len()
+
+        // First activation links all managed files and skips internal manifest.
+        let act1 = activate_etc_incremental(etc_dir, nix_util.fs_nar.join_path(sys1, "etc"))?
+        assert act1.linked == files1.len()
+        assert act1.skipped == 0u64
+        assert act1.removed == 0u64
+        let has_manifest_link = std.sys.Fs.exists(nix_util.fs_nar.join_path(etc_dir, UNIT_MANIFEST_NAME))?
+        assert !has_manifest_link
+
+        // Re-activating identical generation skips every single symlink swap.
+        let act1_noop = activate_etc_incremental(etc_dir, nix_util.fs_nar.join_path(sys1, "etc"))?
+        assert act1_noop.linked == 0u64
+        assert act1_noop.skipped == files1.len()
+        assert act1_noop.removed == 0u64
+
+        // 1-field edit (timezone) writes only 1 new cached unit and reuses the rest!
+        let cfg2 = bloody_switch.native_config.default_wsl_config()
+        cfg2.timezone = "Asia/Kolkata"
+        let files2 = render_etc_files(cfg2)?
+        let sys2 = system_store_dir(store, files2)
+        assert sys1 != sys2
+        let st2 = write_system_etc_cached(sys2, store, files2)?
+        assert st2.written == 1u64
+        assert st2.reused == files2.len() - 1u64
+
+        let act2 = activate_etc_incremental(etc_dir, nix_util.fs_nar.join_path(sys2, "etc"))?
+        assert act2.linked == files2.len()
+        assert act2.removed == 0u64
+        assert std.sys.Fs.read_text(nix_util.fs_nar.join_path(etc_dir, "timezone"))? == "Asia/Kolkata\n"
+    }
+}

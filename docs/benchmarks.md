@@ -1,34 +1,60 @@
 # Benchmarks
 
-## Blood `0.0.23` CLI & Binary Snapshot vs `nix 2.35.6`
+## Blood `0.0.26` (`--release --lto thin`) vs `nix 2.35.6`
 
-Measured on NixOS-WSL · `blood 0.0.23 (#304e45c1)` · `nix 2.35.6` · `clang 21.1.8` (single warm-up run followed by `n = 20–50` sequential invocations; measures process startup + execution, not long-running throughput).
+Measured on NixOS-WSL · `blood 0.0.26 (#9278c48e, store vintage #33f2e756)` · `nix 2.35.6` · `clang 21.1.8` (single warm-up run followed by `n = 30` sequential invocations for CLIs, `n = 10` for the Nix rebuild baseline; measures process startup + execution).
 
-| Workload | `nix 2.35.6` | `bloody-nix` (`--release`) | Ratio |
+| Workload | `nix 2.35.6` | `bloody-nix` (`--lto thin`) | Ratio |
 |---|---:|---:|---:|
-| `eval --json --expr ...` (`50×`) | 17.90 ms/call | **0.69 ms/call** | **25.9× faster** |
-| `hash path --type sha256 --sri os/modules` (`50×`) | 17.04 ms/call | **0.63 ms/call** | **27.0× faster** |
-| `hash path --type blake3 --sri os/modules` (`50×`) | *(flag disabled by default)* | **0.59 ms/call** | — |
-| `store ping` (`20×`, live daemon RPC) | 22.37 ms/call | **3.76 ms/call** | **5.9× faster** |
+| `eval --json --expr ...` (`30×`) | 16.93 ms *(med)* | **0.57 ms** *(med)* | **29.8× faster** |
+| `eval --json --file os/targets/wsl-x86_64/config.nix` (`30×`) | 16.46 ms *(med)* | **0.81 ms** *(med)* | **20.2× faster** |
+| `hash path --type sha256 --sri os/modules` (`30×`) | 16.05 ms *(med)* | **0.52 ms** *(med)* | **30.8× faster** |
+| `hash path --type blake3 --sri os/modules` (`30×`) | *(flag disabled by default)* | **0.54 ms** *(med)* | — |
 
-### Release Build Times, Peak RSS & Binary Sizes (`scripts/bench.sh`)
+### Rebuild Benchmarks: `bloody-switch rebuild` vs `nix eval` + `/etc` + `nix hash path`
 
-| Binary | Size | Build (`--release`) | Peak RSS |
-|---|---:|---:|---:|
-| `bloody-nix-hash` | 376K | 2,779.7 ms | 676,508 KB |
-| `bloody-init` | 428K | 3,039.7 ms | 736,120 KB |
-| `bloody-nix-store` | 604K | 714.5 ms *(warm)* | 110,008 KB |
-| `bloody-nix-eval` | 1,021K | 3,764.4 ms | 775,028 KB |
-| `bloody-switch` | 1,128K | 4,136.5 ms | 761,128 KB |
+Compares end-to-end `bloody-switch rebuild` (evaluating config, rendering & content-addressing 11 `/etc` files into `<store>/.bloody-units/`, hard-linking generation tree, switching profile + `/etc` symlinks) against an equivalent Python loop calling `nix eval --json --file`, writing the 11 `/etc` files, and running `nix hash path --type sha256`:
+
+| Mode | Median / Run | vs Nix Baseline (`34.45 ms`) | Unit Cache / Notes |
+|---|---:|---:|---|
+| `nix eval` + write 11 `/etc` + `nix hash path` (`10×`) | 34.45 ms | 1.0× | baseline (no profile/symlink swap) |
+| `bloody-switch rebuild` cold (`.nix`) | **9.23 ms** | **3.7× faster** | `written=11, reused=0, linked=11` |
+| `bloody-switch rebuild` 1-field edit (`.nix`, hostname) | **5.96 ms** | **5.8× faster** | `written=3, reused=8` (hard-linked) |
+| `bloody-switch rebuild` no-op (`.nix`, `30×`) | **0.88 ms** | **39.2× faster** | `unchanged (generation 1)` — skips writes & links |
+| `bloody-switch rebuild` no-op (`--native`, `30×`) | **0.56 ms** | **61.6× faster** | zero `.nix` evaluation |
+| `bloody-switch rebuild --dry-run` (`.nix`, `30×`) | **0.80 ms** | — | 11 `/etc` files hashed |
+| `bloody-switch rebuild --dry-run --native` (`30×`) | **0.47 ms** | — | 11 `/etc` files hashed |
+
+### Release Build Times & Binary Sizes (Blood `0.0.26`, `--release --lto thin`, warm deps)
+
+| Binary | Size | Build Time |
+|---|---:|---:|
+| `bloody-nix-hash` | 370.9 KiB *(379,792 B)* | 758.5 ms |
+| `bloody-coreutils` | 436.3 KiB *(446,768 B)* | 844.9 ms |
+| `bloody-init` | 473.6 KiB *(484,984 B)* | 960.5 ms |
+| `bloody-nix-eval` | 925.9 KiB *(948,096 B)* | 955.6 ms |
+| `bloody-switch` | 1,061.1 KiB *(1,086,528 B)* | 1,577.1 ms |
+| `bloody-nix-store` | 6,059.7 KiB *(6,205,144 B)* | 2,761.0 ms *(incl. `bsqlite`, `daemon_server`, `nix-fetchers`)* |
+
+Peak RSS across the build subprocess set: `922,636 KB` (`max child`).
 
 ### BloodyOS Boot & Artifact Sizes
 
-- **WSL2 rootfs (`bloodyos-wsl-x86_64.tar.gz`):** `16M` compressed (bit-for-bit reproducible; includes 5 Blood control-plane binaries, `curl`, `ip`, CA bundle, `grep`/`sed`/`awk`/`find`/`xargs`/`tar`/`gzip`, GNU `coreutils`, `mount`, static `busybox` `ash`, and glibc runtime libs).
+- **WSL2 rootfs (`bloodyos-wsl-x86_64.tar.gz`):** `18M` compressed (bit-for-bit reproducible; includes 6 Blood binaries incl. `bloody-coreutils`, 14 extra userland tools, `curl`, `ip`, CA bundle, `grep`/`sed`/`awk`/`find`/`xargs`/`tar`/`gzip`, GNU `coreutils`, `mount`, static `busybox` `ash`, and glibc runtime libs).
 - **QEMU Linux `6.18.68` (`-cpu max`):** `2.97s` from kernel boot to `BloodyOS init ready (PID 1)` and interactive `# ` serial shell.
 
 ---
 
-## Historical Micro-Benchmarks (`blood 0.0.19`)
+## Historical Benchmarks
+
+### Blood `0.0.23` CLI Snapshot vs `nix 2.35.6`
+
+- `eval --json --expr` (`50×`): `0.69 ms/call` vs `17.90 ms/call` (`25.9× faster`)
+- `hash path --type sha256` (`50×`): `0.63 ms/call` vs `17.04 ms/call` (`27.0× faster`)
+- `hash path --type blake3` (`50×`): `0.59 ms/call`
+- `store ping` (`20×`, live daemon RPC): `3.76 ms/call` vs `22.37 ms/call` (`5.9× faster`)
+
+### Historical Micro-Benchmarks (`blood 0.0.19`)
 
 Measured on **Intel Core Ultra 7 258V** · `clang 21.1.8` · `blood 0.0.19` · `OpenSSL 3.5.9` · 3 interleaved processes × 5 runs (`n = 15` samples/metric). Identical digests and checksums verified across all binaries.
 

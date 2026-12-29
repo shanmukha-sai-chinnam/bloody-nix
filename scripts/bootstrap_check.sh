@@ -117,12 +117,12 @@ chroot "$STAGE1" /bin/sh -eu -c '
   blood --version
   command -v clang && clang --version | head -n1
   command -v ld.lld && ld.lld --version | head -n1
-  blood build bloody_nix_hash.main --release --lto off -o /tmp/stage2/bloody-nix-hash
-  blood build bloody_nix_eval.main --release --lto off -o /tmp/stage2/bloody-nix-eval
-  blood build bloody_nix_store.main --release --lto off -o /tmp/stage2/bloody-nix-store
-  blood build bloody_switch.main --release --lto off -o /tmp/stage2/bloody-switch
-  blood build bloody_init.main --release --lto off -o /tmp/stage2/bloody-init
-  blood build bloody_coreutils.main --release --lto off -o /tmp/stage2/bloody-coreutils
+  blood build bloody_nix_hash.main --release --lto thin -o /tmp/stage2/bloody-nix-hash
+  blood build bloody_nix_eval.main --release --lto thin -o /tmp/stage2/bloody-nix-eval
+  blood build bloody_nix_store.main --release --lto thin -o /tmp/stage2/bloody-nix-store
+  blood build bloody_switch.main --release --lto thin -o /tmp/stage2/bloody-switch
+  blood build bloody_init.main --release --lto thin -o /tmp/stage2/bloody-init
+  blood build bloody_coreutils.main --release --lto thin -o /tmp/stage2/bloody-coreutils
   echo "==> 4. Exercise Stage 2 binaries inside BloodyOS"
   /tmp/stage2/bloody-nix-hash path --type sha256 --sri /share/bloody/os/modules > /tmp/stage2/hash.out
   /tmp/stage2/bloody-nix-eval --json --file /share/bloody/os/targets/wsl-x86_64/config.nix > /tmp/stage2/eval.out

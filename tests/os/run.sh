@@ -39,9 +39,9 @@ echo "==> 2. Archive symlink & permission audit"
 LIST="$(tar -tvzf "$ARCHIVE")"
 BAD_LINKS="$(printf '%s\n' "$LIST" | grep -E ' -> .*/tmp/' || true)"
 test -z "$BAD_LINKS" || { echo "FAIL: /tmp symlink leak: $BAD_LINKS" >&2; exit 1; }
-printf '%s\n' "$LIST" | grep -E '\./nix/store/[0-9a-z]{32}-bloodyos-system-0\.1/etc/(hostname|wsl\.conf|passwd|group)$' | grep -qv '^-rw-r--r--' && { echo "FAIL: bad /etc mode" >&2; exit 1; } || true
-printf '%s\n' "$LIST" | grep -qE '^-rw-r--r--.*\./nix/store/[0-9a-z]{32}-bloodyos-system-0\.1/etc/hostname$' || { echo "FAIL: missing hashed gen1 /etc/hostname" >&2; exit 1; }
-printf '%s\n' "$LIST" | grep -q '^-rw-r--r--.*\./etc/bloody/services\.tsv$' || { echo "FAIL: services.tsv not 0644" >&2; exit 1; }
+grep -E '\./nix/store/[0-9a-z]{32}-bloodyos-system-0\.1/etc/(hostname|wsl\.conf|passwd|group)( link to .*)?$' <<< "$LIST" | grep -qvE '^[-h]rw-r--r--' && { echo "FAIL: bad /etc mode" >&2; exit 1; } || true
+grep -qE '^[-h]rw-r--r--.*\./nix/store/[0-9a-z]{32}-bloodyos-system-0\.1/etc/hostname( link to .*)?$' <<< "$LIST" || { echo "FAIL: missing hashed gen1 /etc/hostname" >&2; exit 1; }
+grep -q '^-rw-r--r--.*\./etc/bloody/services\.tsv$' <<< "$LIST" || { echo "FAIL: services.tsv not 0644" >&2; exit 1; }
 echo "ok: zero symlink leaks, store /etc + services.tsv are 0644"
 
 EX="$WORK/rootfs"
@@ -168,9 +168,11 @@ if command -v unshare >/dev/null 2>&1 && command -v chroot >/dev/null 2>&1 && un
   unshare -rmU bash -c "mount --bind /dev/null '$EX/dev/null' && chroot '$EX' /sbin/bloody-init --run /etc/bloody/services.tsv" | grep -q 'ServiceState.Stopped' || { echo "FAIL: bloody-init --run" >&2; exit 1; }
   rm -f "$EX/dev/null"
   unshare -rU chroot "$EX" /bin/bloody-switch rebuild --dry-run /share/bloody/os/targets/wsl-x86_64/config.nix | grep -q '^dry-run: /nix/store/.*-bloodyos-system-0.1 ' || { echo "FAIL: bloody-switch rebuild --dry-run" >&2; exit 1; }
+  unshare -rU chroot "$EX" /bin/bloody-switch rebuild --dry-run --native wsl-x86_64 | grep -q '^dry-run: /nix/store/.*-bloodyos-system-0.1 ' || { echo "FAIL: bloody-switch rebuild --native --dry-run" >&2; exit 1; }
   unshare -rU chroot "$EX" /bin/sh -eu -c '
     cp -r /share/bloody/os /tmp/os-mut
     bloody-switch rebuild --store /tmp/s --profile /tmp/p/system --current /tmp/cur --etc /tmp/etc /tmp/os-mut/targets/wsl-x86_64/config.nix | grep -q "^rebuilt and switched to generation 1 "
+    bloody-switch rebuild --store /tmp/s --profile /tmp/p/system --current /tmp/cur --etc /tmp/etc --native wsl-x86_64 | grep -q "^unchanged (generation 1): "
     test "$(cat /tmp/etc/hostname)" = "bloodyos"
     sed -i "s/\"bloodyos\"/\"bloodyos-v2\"/" /tmp/os-mut/modules/system.nix
     bloody-switch rebuild --store /tmp/s --profile /tmp/p/system --current /tmp/cur --etc /tmp/etc /tmp/os-mut/targets/wsl-x86_64/config.nix | grep -q "^rebuilt and switched to generation 2 "

@@ -1,0 +1,88 @@
+namespace bloody_switch.native_config
+
+// Native compile-checked BloodyOS system configuration (Phase I.1).
+//
+// Fast zero-evaluation alternative to `os/targets/*/config.nix` that produces
+// the exact same `SystemConfig` and rendered `/etc` output.
+
+/// Returns the default `wsl-x86_64` configuration matching
+/// `os/targets/wsl-x86_64/config.nix`.
+pub fn default_wsl_config() -> bloody_switch.etc_builder.SystemConfig {
+    bloody_switch.etc_builder.SystemConfig {
+        hostname: "bloodyos",
+        timezone: "UTC",
+        wsl_interop: true,
+        wsl_default_user: "bloody",
+        ssh_enabled: true,
+        firewall_allowed_ports: [22u16],
+        users: [
+            bloody_switch.etc_builder.UserSpec {
+                name: "bloody",
+                uid: 1000u32,
+                gid: 100u32,
+                home: "/home/bloody",
+                shell: "/bin/sh",
+            },
+            bloody_switch.etc_builder.UserSpec {
+                name: "root",
+                uid: 0u32,
+                gid: 0u32,
+                home: "/root",
+                shell: "/bin/sh",
+            },
+        ],
+        extra_etc: std.BTreeMap.new<str, str>(),
+    }
+}
+
+/// Returns the default `qemu-x86_64` configuration matching
+/// `os/targets/qemu-x86_64/config.nix` (shares `os/modules/default.nix`).
+pub fn default_qemu_config() -> bloody_switch.etc_builder.SystemConfig {
+    default_wsl_config()
+}
+
+/// Resolves a named native BloodyOS target (`wsl-x86_64` or `qemu-x86_64`).
+pub fn native_target_config(target: str) -> bloody_switch.etc_builder.SystemConfig fails { bloody_switch.etc_builder.EtcError } {
+    if target == "wsl-x86_64" {
+        return default_wsl_config()
+    }
+    if target == "qemu-x86_64" {
+        return default_qemu_config()
+    }
+    fail .Config { msg: "unknown native target '${target}' (expected wsl-x86_64 or qemu-x86_64)" }
+}
+
+priv fn validate_token(field: str, value: str) fails { bloody_switch.etc_builder.EtcError } {
+    if value.is_empty() {
+        fail .Config { msg: "field '${field}' must not be empty" }
+    }
+    let bv = std.bytes.of_str(value)
+    if nix_util.strings.contains_byte(bv.view_of(), 0u8)
+        || nix_util.strings.contains_byte(bv.view_of(), 10u8)
+        || nix_util.strings.contains_byte(bv.view_of(), 13u8)
+    {
+        fail .Config { msg: "field '${field}' must not contain NUL or newline" }
+    }
+}
+
+/// Validates a `SystemConfig` before rendering `/etc` files.
+pub fn validate_system_config(cfg: bloody_switch.etc_builder.SystemConfig) fails { bloody_switch.etc_builder.EtcError } {
+    validate_token("system.hostname", cfg.hostname)?
+    validate_token("system.timezone", cfg.timezone)?
+    validate_token("wsl.defaultUser", cfg.wsl_default_user)?
+    let seen = std.BTreeMap.new<str, bool>()
+    for i in 0..cfg.users.len() {
+        let u = cfg.users[i]
+        validate_token("users.name", u.name)?
+        validate_token("users.home", u.home)?
+        validate_token("users.shell", u.shell)?
+        let ub = std.bytes.of_str(u.name)
+        if nix_util.strings.contains_byte(ub.view_of(), 58u8) {
+            fail .Config { msg: "username '${u.name}' must not contain ':'" }
+        }
+        if seen.contains(u.name) {
+            fail .Config { msg: "duplicate user '${u.name}'" }
+        }
+        let _ = seen.insert(u.name.clone(), true)
+    }
+}

@@ -113,12 +113,12 @@ pub fn boot_system(
 }
 
 /// Creates a new generation, switches `profile_link` and `current_system_link`
-/// atomically, and activates `<system_path>/etc` into `paths.etc_dir`
-/// (implements `bloody-switch switch`).
-pub fn switch_system(
+/// atomically, and incrementally activates `<system_path>/etc` into `paths.etc_dir`,
+/// returning `(generation_number, activate_stats)`.
+pub fn switch_system_stats(
     paths: SystemPaths,
     system_path: str,
-) -> u64 needs { std.sys.Fs } fails { SwitchError } {
+) -> (u64, bloody_switch.etc_builder.ActivateStats) needs { std.sys.Fs } fails { SwitchError } {
     let gen = boot_system(paths, system_path)?
     ensure_parent(paths.current_system_link)?
     nix_store.profiles.switch_link(paths.current_system_link, system_path) catch {
@@ -128,11 +128,24 @@ pub fn switch_system(
     let has_etc = std.sys.Fs.exists(sys_etc) catch {
         std.sys.IoError { .. } => false
     }
-    if has_etc {
-        bloody_switch.etc_builder.activate_etc(paths.etc_dir, sys_etc) catch {
+    let stats = if has_etc {
+        bloody_switch.etc_builder.activate_etc_incremental(paths.etc_dir, sys_etc) catch {
             err => { fail .Etc { err: err } }
         }
+    } else {
+        bloody_switch.etc_builder.ActivateStats { linked: 0u64, skipped: 0u64, removed: 0u64 }
     }
+    (gen, stats)
+}
+
+/// Creates a new generation, switches `profile_link` and `current_system_link`
+/// atomically, and activates `<system_path>/etc` into `paths.etc_dir`
+/// (implements `bloody-switch switch`).
+pub fn switch_system(
+    paths: SystemPaths,
+    system_path: str,
+) -> u64 needs { std.sys.Fs } fails { SwitchError } {
+    let (gen, _) = switch_system_stats(paths, system_path)?
     gen
 }
 

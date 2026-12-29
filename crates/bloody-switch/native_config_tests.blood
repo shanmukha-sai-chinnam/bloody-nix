@@ -1,0 +1,75 @@
+namespace bloody_switch.native_config
+
+test "native wsl config matches evaluated os/targets/wsl-x86_64/config.nix bit-for-bit" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let native_cfg = native_target_config("wsl-x86_64")?
+        validate_system_config(native_cfg)?
+        let native_files = bloody_switch.etc_builder.render_etc_files(native_cfg)?
+
+        let val = nix_expr.thunk_eval.eval_file_lazy("os/targets/wsl-x86_64/config.nix")?
+        let doc = nix_expr.json_value.to_json(val)
+        let nix_cfg = bloody_switch.etc_builder.config_to_system(doc)?
+        let nix_files = bloody_switch.etc_builder.render_etc_files(nix_cfg)?
+
+        assert bloody_switch.etc_builder.system_store_dir("/nix/store", native_files)
+            == bloody_switch.etc_builder.system_store_dir("/nix/store", nix_files)
+    }
+}
+
+test "native qemu config matches evaluated os/targets/qemu-x86_64/config.nix bit-for-bit" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let native_cfg = native_target_config("qemu-x86_64")?
+        validate_system_config(native_cfg)?
+        let native_files = bloody_switch.etc_builder.render_etc_files(native_cfg)?
+
+        let val = nix_expr.thunk_eval.eval_file_lazy("os/targets/qemu-x86_64/config.nix")?
+        let doc = nix_expr.json_value.to_json(val)
+        let nix_cfg = bloody_switch.etc_builder.config_to_system(doc)?
+        let nix_files = bloody_switch.etc_builder.render_etc_files(nix_cfg)?
+
+        assert bloody_switch.etc_builder.system_store_dir("/nix/store", native_files)
+            == bloody_switch.etc_builder.system_store_dir("/nix/store", nix_files)
+    }
+}
+
+test "validate_system_config rejects bad fields and unknown target" {
+    let unknown = try {
+        let _ = native_target_config("mips-unknown")?
+        false
+    } catch {
+        bloody_switch.etc_builder.EtcError.Config { .. } => true
+        bloody_switch.etc_builder.EtcError.InvalidPath { .. } => false
+        bloody_switch.etc_builder.EtcError.Io { .. } => false
+    }
+    assert unknown
+
+    let bad = default_wsl_config()
+    bad.hostname = "bad\nhost"
+    let bad_nl = try {
+        validate_system_config(bad)?
+        false
+    } catch {
+        bloody_switch.etc_builder.EtcError.Config { .. } => true
+        bloody_switch.etc_builder.EtcError.InvalidPath { .. } => false
+        bloody_switch.etc_builder.EtcError.Io { .. } => false
+    }
+    assert bad_nl
+
+    let dup = default_wsl_config()
+    dup.users.push(bloody_switch.etc_builder.UserSpec {
+        name: "root",
+        uid: 0u32,
+        gid: 0u32,
+        home: "/root",
+        shell: "/bin/sh",
+    })
+    let bad_dup = try {
+        validate_system_config(dup)?
+        false
+    } catch {
+        bloody_switch.etc_builder.EtcError.Config { .. } => true
+        bloody_switch.etc_builder.EtcError.InvalidPath { .. } => false
+        bloody_switch.etc_builder.EtcError.Io { .. } => false
+    }
+    assert bad_dup
+}

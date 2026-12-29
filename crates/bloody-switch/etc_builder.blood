@@ -224,6 +224,151 @@ pub fn render_etc_files(cfg: SystemConfig) -> std.BTreeMap<str, str> fails { Etc
     out
 }
 
+/// Internal manifest filename storing `rel\tsha256_hex` per rendered `/etc` unit.
+pub const UNIT_MANIFEST_NAME: str = ".bloody-unit-manifest"
+
+/// Counters returned by content-addressed unit caching (`write_system_etc_cached`).
+@derive(Copy, Eq, Show)
+pub struct EtcCacheStats {
+    pub written: u64
+    pub reused: u64
+}
+
+/// Counters returned by incremental `/etc` symlink activation (`activate_etc_incremental`).
+@derive(Copy, Eq, Show)
+pub struct ActivateStats {
+    pub linked: u64
+    pub skipped: u64
+    pub removed: u64
+}
+
+/// Computes a deterministic SHA-256 hex digest for a single `/etc` unit (`rel\0content`).
+pub fn unit_digest(rel: str, content: str) -> str {
+    let buf = std.bytes.Bytes.with_capacity(rel.len() + 1u64 + content.len())
+    buf.push_str(rel)
+    buf.push_byte(0u8)
+    buf.push_str(content)
+    nix_util.hash.hash_bytes(.SHA256, buf.view_of()).to_str(.Base16, false)
+}
+
+/// Computes the sorted per-unit digest map (`rel -> sha256_hex`).
+pub fn render_etc_manifest(files: std.BTreeMap<str, str>) -> std.BTreeMap<str, str> {
+    let out = std.BTreeMap.new<str, str>()
+    let pairs = files.entries_cloned()
+    for i in 0..pairs.len() {
+        let _ = out.insert(pairs[i].0.clone(), unit_digest(pairs[i].0, pairs[i].1))
+    }
+    out
+}
+
+priv fn read_unit_manifest(path: str) -> std.BTreeMap<str, str> needs { std.sys.Fs } {
+    let out = std.BTreeMap.new<str, str>()
+    let exists = std.sys.Fs.exists(path) catch {
+        std.sys.IoError { .. } => false
+    }
+    if !exists {
+        return out
+    }
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => { return out }
+        std.Malformed { .. } => { return out }
+    }
+    let rest = text
+    while !rest.is_empty() {
+        let (line, next) = nix_util.util.get_line(rest)
+        rest = next
+        let parsed: Option<std.text.Pair> = try {
+            .Some(line.split_once("\t")?)
+        } catch {
+            std.NotFound { .. } => .None
+        }
+        if parsed is .Some(pair) {
+            let _ = out.insert(pair.before.clone(), pair.after.clone())
+        }
+    }
+    out
+}
+
+/// Writes rendered `/etc` files into `<system_dir>/etc` using a content-addressed
+/// unit cache under `<store_dir>/.bloody-units/<sha256_hex>` so unchanged files
+/// are hard-linked/reused instead of rewritten.
+pub fn write_system_etc_cached(
+    system_dir: str,
+    store_dir: str,
+    files: std.BTreeMap<str, str>,
+) -> EtcCacheStats needs { std.sys.Fs } fails { EtcError } {
+    let etc_root = nix_util.fs_nar.join_path(system_dir, "etc")
+    let unit_cache = nix_util.fs_nar.join_path(store_dir, ".bloody-units")
+    std.sys.Fs.make_dir_all(etc_root) catch {
+        err => { fail .Io { op: "mkdir system etc", err: err } }
+    }
+    std.sys.Fs.make_dir_all(unit_cache) catch {
+        err => { fail .Io { op: "mkdir unit cache", err: err } }
+    }
+    let manifest_path = nix_util.fs_nar.join_path(etc_root, UNIT_MANIFEST_NAME)
+    let prev_manifest = read_unit_manifest(manifest_path)
+    let next_manifest = std.bytes.Bytes.new()
+    let written: u64 = 0u64
+    let reused: u64 = 0u64
+
+    let pairs = files.entries_cloned()
+    for i in 0..pairs.len() {
+        let rel = pairs[i].0
+        let content = pairs[i].1
+        validate_rel_etc_path(rel)?
+        let digest = unit_digest(rel, content)
+        next_manifest.push_str("${rel}\t${digest}\n")
+
+        let full = nix_util.fs_nar.join_path(etc_root, rel)
+        let full_exists = std.sys.Fs.exists(full) catch {
+            err => { fail .Io { op: "stat etc file", err: err } }
+        }
+        if full_exists && prev_manifest.get_cloned(rel) == .Some(digest.clone()) {
+            reused += 1u64
+            continue
+        }
+
+        if nix_util.file_system.dir_of(full) is .Some(parent) {
+            std.sys.Fs.make_dir_all(parent) catch {
+                err => { fail .Io { op: "mkdir etc subdir", err: err } }
+            }
+        }
+        let cached = nix_util.fs_nar.join_path(unit_cache, digest)
+        let cached_exists = std.sys.Fs.exists(cached) catch {
+            err => { fail .Io { op: "stat unit cache", err: err } }
+        }
+        let raw = std.bytes.of_str(content)
+        if !cached_exists {
+            std.sys.Fs.write_atomic(cached, raw.view_of()) catch {
+                err => { fail .Io { op: "write cached unit", err: err } }
+            }
+            written += 1u64
+        } else {
+            reused += 1u64
+        }
+        if full_exists {
+            std.sys.Fs.remove(full) catch {
+                err => { fail .Io { op: "remove stale etc file", err: err } }
+            }
+        }
+        let linked = try {
+            std.sys.Fs.link_os(std.path.OsPath.from_str(cached), std.path.OsPath.from_str(full))?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if !linked {
+            std.sys.Fs.write_atomic(full, raw.view_of()) catch {
+                err => { fail .Io { op: "write etc file", err: err } }
+            }
+        }
+    }
+    std.sys.Fs.write_atomic(manifest_path, next_manifest.view_of()) catch {
+        err => { fail .Io { op: "write unit manifest", err: err } }
+    }
+    EtcCacheStats { written: written, reused: reused }
+}
+
 /// Writes rendered `/etc` files into `<system_dir>/etc` (used when building a
 /// system generation output tree).
 pub fn write_system_etc(system_dir: str, files: std.BTreeMap<str, str>) needs { std.sys.Fs } fails { EtcError } {
@@ -257,6 +402,9 @@ priv fn collect_rel_files(
     }
     for i in 0..entries.len() {
         let name = entries[i].name
+        if rel_prefix.is_empty() && name == UNIT_MANIFEST_NAME {
+            continue
+        }
         let rel = if rel_prefix.is_empty() { name.clone() } else { nix_util.fs_nar.join_path(rel_prefix, name) }
         if entries[i].kind == .Dir {
             collect_rel_files(base_dir, rel, mut out)?
@@ -304,10 +452,13 @@ priv fn read_optional_manifest(path: str) -> Vec<str> needs { std.sys.Fs } fails
     out
 }
 
-/// Atomically links all files from `system_etc_dir` into `etc_dir` via temp
-/// symlink swap, recording managed paths in `<etc_dir>/.bloody-managed` and
-/// removing stale managed symlinks on switch/rollback.
-pub fn activate_etc(etc_dir: str, system_etc_dir: str) needs { std.sys.Fs } fails { EtcError } {
+/// Incrementally links files from `system_etc_dir` into `etc_dir`, skipping
+/// symlinks that already point to the exact target and removing stale managed
+/// links. Only rewrites `.bloody-managed` when the managed link set changed.
+pub fn activate_etc_incremental(
+    etc_dir: str,
+    system_etc_dir: str,
+) -> ActivateStats needs { std.sys.Fs } fails { EtcError } {
     std.sys.Fs.make_dir_all(etc_dir) catch {
         err => { fail .Io { op: "mkdir etc_dir", err: err } }
     }
@@ -316,6 +467,10 @@ pub fn activate_etc(etc_dir: str, system_etc_dir: str) needs { std.sys.Fs } fail
     let manifest_path = nix_util.fs_nar.join_path(etc_dir, ".bloody-managed")
     let prev_managed = read_optional_manifest(manifest_path)?
 
+    let linked: u64 = 0u64
+    let skipped: u64 = 0u64
+    let removed: u64 = 0u64
+
     let active_set = std.BTreeMap.new<str, bool>()
     for i in 0..rels.len() {
         let rel = rels[i]
@@ -323,6 +478,15 @@ pub fn activate_etc(etc_dir: str, system_etc_dir: str) needs { std.sys.Fs } fail
         let _ = active_set.insert(rel.clone(), true)
         let target = nix_util.fs_nar.join_path(system_etc_dir, rel)
         let link = nix_util.fs_nar.join_path(etc_dir, rel)
+        let cur_target: Option<str> = try {
+            .Some(std.sys.Fs.read_link(link)?)
+        } catch {
+            std.sys.IoError { .. } => .None
+        }
+        if cur_target == .Some(target.clone()) {
+            skipped += 1u64
+            continue
+        }
         if nix_util.file_system.dir_of(link) is .Some(parent) {
             std.sys.Fs.make_dir_all(parent) catch {
                 err => { fail .Io { op: "mkdir etc link parent", err: err } }
@@ -336,6 +500,7 @@ pub fn activate_etc(etc_dir: str, system_etc_dir: str) needs { std.sys.Fs } fail
         std.sys.Fs.rename(tmp, link) catch {
             err => { fail .Io { op: "rename etc symlink", err: err } }
         }
+        linked += 1u64
     }
 
     // Remove previously managed links no longer present in the active generation.
@@ -344,14 +509,25 @@ pub fn activate_etc(etc_dir: str, system_etc_dir: str) needs { std.sys.Fs } fail
         if !active_set.contains(old_rel) {
             let old_link = nix_util.fs_nar.join_path(etc_dir, old_rel)
             remove_if_exists(old_link)?
+            removed += 1u64
         }
     }
 
-    let manifest = std.bytes.Bytes.new()
-    for i in 0..rels.len() {
-        manifest.push_str("${rels[i]}\n")
+    if linked > 0u64 || removed > 0u64 || prev_managed.len() != rels.len() {
+        let manifest = std.bytes.Bytes.new()
+        for i in 0..rels.len() {
+            manifest.push_str("${rels[i]}\n")
+        }
+        std.sys.Fs.write(manifest_path, manifest.into_vec()) catch {
+            err => { fail .Io { op: "write .bloody-managed", err: err } }
+        }
     }
-    std.sys.Fs.write(manifest_path, manifest.into_vec()) catch {
-        err => { fail .Io { op: "write .bloody-managed", err: err } }
-    }
+    ActivateStats { linked: linked, skipped: skipped, removed: removed }
+}
+
+/// Atomically links all files from `system_etc_dir` into `etc_dir` via temp
+/// symlink swap, recording managed paths in `<etc_dir>/.bloody-managed` and
+/// removing stale managed symlinks on switch/rollback.
+pub fn activate_etc(etc_dir: str, system_etc_dir: str) needs { std.sys.Fs } fails { EtcError } {
+    let _ = activate_etc_incremental(etc_dir, system_etc_dir)?
 }

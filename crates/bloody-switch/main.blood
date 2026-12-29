@@ -12,7 +12,7 @@ namespace bloody_switch
 pub const VERSION: str = "bloody-switch 0.1.0 (Blood 0.0.26)"
 
 priv fn usage() -> str {
-    "usage: bloody-switch (init-etc <system-dir> <hostname> | rebuild [--store S] [--dry-run] <config.nix> | switch <path> | boot <path> | rollback | list-generations | gc [--keep N]) [--profile P] [--current C] [--booted B] [--etc E]"
+    "usage: bloody-switch (init-etc <system-dir> <hostname> | rebuild [--store S] [--dry-run] [--native] <config.nix|target> | switch <path> | boot <path> | rollback | list-generations | gc [--keep N]) [--profile P] [--current C] [--booted B] [--etc E]"
 }
 
 fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
@@ -24,6 +24,7 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys
     let paths = bloody_switch.generation.default_paths()
     let store_dir: str = "/nix/store"
     let dry_run = false
+    let use_native = false
     let keep_last: u64 = 3u64
     let positional = Vec.new<str>()
     let i: u64 = 0u64
@@ -64,6 +65,11 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys
         }
         if a == "--dry-run" {
             dry_run = true
+            i += 1u64
+            continue
+        }
+        if a == "--native" {
+            use_native = true
             i += 1u64
             continue
         }
@@ -119,17 +125,32 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys
     }
     if cmd == "rebuild" {
         if positional.len() < 2u64 {
-            std.sys.Stdio.eprintln("error: rebuild requires <config.nix>")
+            std.sys.Stdio.eprintln("error: rebuild requires <config.nix> (or <target> with --native)")
             return 1u8
         }
-        let val = nix_expr.thunk_eval.eval_file_lazy(positional[1]) catch {
-            err => {
-                std.sys.Stdio.eprintln("error: eval failed: ${err.message()}")
-                return 1u8
+        let cfg = if use_native {
+            bloody_switch.native_config.native_target_config(positional[1]) catch {
+                err => {
+                    std.sys.Stdio.eprintln("error: ${err.message()}")
+                    return 1u8
+                }
+            }
+        } else {
+            let val = nix_expr.thunk_eval.eval_file_lazy(positional[1]) catch {
+                err => {
+                    std.sys.Stdio.eprintln("error: eval failed: ${err.message()}")
+                    return 1u8
+                }
+            }
+            let doc = nix_expr.json_value.to_json(val)
+            bloody_switch.etc_builder.config_to_system(doc) catch {
+                err => {
+                    std.sys.Stdio.eprintln("error: ${err.message()}")
+                    return 1u8
+                }
             }
         }
-        let doc = nix_expr.json_value.to_json(val)
-        let cfg = bloody_switch.etc_builder.config_to_system(doc) catch {
+        bloody_switch.native_config.validate_system_config(cfg) catch {
             err => {
                 std.sys.Stdio.eprintln("error: ${err.message()}")
                 return 1u8
@@ -146,19 +167,44 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys
             std.sys.Stdio.write_out("dry-run: ${out_dir} (${files.len()} /etc files)\n")?
             return 0u8
         }
-        bloody_switch.etc_builder.write_system_etc(out_dir, files) catch {
+        let cur_target: Option<str> = try {
+            .Some(std.sys.Fs.read_link(paths.current_system_link)?)
+        } catch {
+            std.sys.IoError { .. } => .None
+        }
+        let out_etc = nix_util.fs_nar.join_path(out_dir, "etc")
+        let out_exists = std.sys.Fs.exists(out_etc) catch {
+            std.sys.IoError { .. } => false
+        }
+        if cur_target == .Some(out_dir.clone()) && out_exists {
+            let gens = bloody_switch.generation.list_system_generations(paths) catch {
+                err => {
+                    std.sys.Stdio.eprintln("error: ${err.message()}")
+                    return 1u8
+                }
+            }
+            let active_gen: u64 = 0u64
+            for g in 0..gens.len() {
+                if gens[g].active {
+                    active_gen = gens[g].number
+                }
+            }
+            std.sys.Stdio.write_out("unchanged (generation ${active_gen}): ${out_dir}\n")?
+            return 0u8
+        }
+        let cache_stats = bloody_switch.etc_builder.write_system_etc_cached(out_dir, store_dir, files) catch {
             err => {
                 std.sys.Stdio.eprintln("error: ${err.message()}")
                 return 1u8
             }
         }
-        let gen = bloody_switch.generation.switch_system(paths, out_dir) catch {
+        let (gen, act_stats) = bloody_switch.generation.switch_system_stats(paths, out_dir) catch {
             err => {
                 std.sys.Stdio.eprintln("error: ${err.message()}")
                 return 1u8
             }
         }
-        std.sys.Stdio.write_out("rebuilt and switched to generation ${gen} (${out_dir})\n")?
+        std.sys.Stdio.write_out("rebuilt and switched to generation ${gen} (${out_dir}) [written=${cache_stats.written}, reused=${cache_stats.reused}, linked=${act_stats.linked}, skipped=${act_stats.skipped}, removed=${act_stats.removed}]\n")?
         return 0u8
     }
     if cmd == "switch" {
