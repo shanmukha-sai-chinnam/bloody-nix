@@ -126,6 +126,8 @@ test "path_exists, replace_symlink, copy_file, rename, recursive_sync, and delet
         create_dirs(deep)?
         write_file_str("${deep}/f", "data", 493u32, true)?
         assert is_executable_file_ambient("${deep}/f")?
+        replace_symlink("${deep}/f", "${dir}/f_link")?
+        assert is_executable_file_ambient("${dir}/f_link")?
         recursive_sync("${dir}/a")?
 
         copy_file("${dir}/a", "${dir}/a_copy", false)?

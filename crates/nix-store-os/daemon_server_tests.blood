@@ -467,3 +467,612 @@ test "daemon_server AddTextToStore, VerifyStore, and OptimiseStore over Unix pai
         assert nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)? == 1u64
     }
 }
+
+priv fn send_find_roots_req(
+    client_fd: std.os.Fd,
+) needs { std.sys.Fs } fails { nix_util_os.stream_descriptor.StreamFdError } {
+    let w = nix_util.serialise.writer_with_capacity(8u64)
+    w.write_u64_le(14u64)
+    let req = w.into_vec()
+    nix_util_os.stream_descriptor.write_all_fd(client_fd, req.view_of())?
+}
+
+priv fn send_collect_garbage_req(
+    client_fd: std.os.Fd,
+    action: u64,
+    paths: [str],
+    ignore_liveness: u64,
+    max_freed: u64,
+) needs { std.sys.Fs } fails { nix_util_os.stream_descriptor.StreamFdError } {
+    let w = nix_util.serialise.writer()
+    w.write_u64_le(20u64)
+    w.write_u64_le(action)
+    w.write_strings(paths)
+    w.write_u64_le(ignore_liveness)
+    w.write_u64_le(max_freed)
+    w.write_u64_le(0u64)
+    w.write_u64_le(0u64)
+    w.write_u64_le(0u64)
+    let req = w.into_vec()
+    nix_util_os.stream_descriptor.write_all_fd(client_fd, req.view_of())?
+}
+
+priv fn read_collect_garbage_reply(
+    client_fd: std.os.Fd,
+    proto_c: u64,
+) -> (Vec<str>, u64) needs { std.os.Libc } fails { nix_store_os.uds_remote_store.DaemonError } {
+    nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+    let paths = nix_store_os.uds_remote_store.read_strings_fd(client_fd, "gc_paths")?
+    let bytes_freed = nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)?
+    let obsolete = nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)?
+    assert obsolete == 0u64
+    (paths, bytes_freed)
+}
+
+priv fn vec_contains_str(xs: [str], needle: str) -> bool {
+    for i in 0..xs.len() {
+        if xs[i] == needle {
+            return true
+        }
+    }
+    false
+}
+
+test "daemon_server FindRoots and CollectGarbage over Unix pair" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Unix.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("bnix-daemon-j2c-")?
+        defer tmp.close_quiet()
+        let store_dir = tmp.join("store")?
+        nix_util.file_system.create_dirs(store_dir)?
+        let gcroots_dir = nix_util.fs_nar.join_path(store_dir, "gcroots")
+        nix_util.file_system.create_dirs(gcroots_dir)?
+        defer {
+            let _ = try {
+                nix_store_os.posix_fs_canonicalise.make_writable_tree(store_dir)?
+                true
+            } catch {
+                nix_store_os.posix_fs_canonicalise.CanonicaliseError.UnsupportedFileType { .. }
+                | nix_store_os.posix_fs_canonicalise.CanonicaliseError.Errno { .. }
+                | nix_store_os.posix_fs_canonicalise.CanonicaliseError.Io { .. } => false
+            }
+        }
+
+        let store_cfg = nix_store.store_dir_config.with_store_dir(store_dir)
+        let srv_cfg = default_config(store_cfg)
+        let db = nix_store_os.sqlite_store.open_memory_rw()?
+        defer nix_store_os.sqlite_store.SqliteStore.close(move db)
+        db.init_schema(true)?
+
+        let (client_fd, server_fd) = std.sys.Unix.pair()?
+        defer std.sys.Fs.close_quiet(move client_fd)
+        defer std.sys.Fs.close_quiet(move server_fd)
+        let proto_c = nix_store.worker_protocol.PROTOCOL_VERSION
+        let temp_roots = std.BTreeMap.new<str, bool>()
+
+        // Handshake
+        let c_greet = nix_store.worker_protocol.encode_client_greeting(proto_c)
+        nix_util_os.stream_descriptor.write_all_fd(client_fd, c_greet.view_of())?
+        let empty = Vec.new<str>()
+        let c_feats = nix_store.worker_protocol.encode_client_features(empty.view_of())
+        nix_util_os.stream_descriptor.write_all_fd(client_fd, c_feats.view_of())?
+        let c_post = nix_store.worker_protocol.encode_post_handshake(proto_c)
+        nix_util_os.stream_descriptor.write_all_fd(client_fd, c_post.view_of())?
+        let negotiated = serve_handshake_fd(server_fd, srv_cfg)?
+        assert negotiated == proto_c
+        let _sg = nix_util_os.stream_descriptor.read_exact_fd(client_fd, 16u64)?
+        let _sf = nix_store_os.uds_remote_store.read_strings_fd(client_fd, "daemon_features")?
+        let _sv = nix_store_os.uds_remote_store.read_string_fd(client_fd, "daemon_nix_version")?
+        let _st = nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)?
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+
+        // Create live chain (root -> dep), gcroots symlink (link_root), and dead chain (dead_top -> dead_dep).
+        send_add_text_req(client_fd, "live-dep.txt", "live-dependency-payload", empty.view_of(), 0u64)?
+        assert serve_one_op_with_roots(server_fd, proto_c, mut db, srv_cfg, mut temp_roots)?
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+        let live_dep = nix_store_os.uds_remote_store.read_string_fd(client_fd, "live_dep")?
+
+        let live_refs: [str; 1] = [live_dep.clone()]
+        send_add_text_req(client_fd, "live-root.txt", "live-root-payload", live_refs, 0u64)?
+        assert serve_one_op_with_roots(server_fd, proto_c, mut db, srv_cfg, mut temp_roots)?
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+        let live_root = nix_store_os.uds_remote_store.read_string_fd(client_fd, "live_root")?
+
+        send_add_text_req(client_fd, "link-root.txt", "gcroot-symlink-payload", empty.view_of(), 0u64)?
+        assert serve_one_op_with_roots(server_fd, proto_c, mut db, srv_cfg, mut temp_roots)?
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+        let link_root = nix_store_os.uds_remote_store.read_string_fd(client_fd, "link_root")?
+        let gcroot_link = nix_util.fs_nar.join_path(gcroots_dir, "pinned")
+        nix_util.file_system.replace_symlink(link_root, gcroot_link)?
+
+        send_add_text_req(client_fd, "dead-dep.txt", "dead-dependency-bytes", empty.view_of(), 0u64)?
+        assert serve_one_op_with_roots(server_fd, proto_c, mut db, srv_cfg, mut temp_roots)?
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+        let dead_dep = nix_store_os.uds_remote_store.read_string_fd(client_fd, "dead_dep")?
+
+        let dead_refs: [str; 1] = [dead_dep.clone()]
+        send_add_text_req(client_fd, "dead-top.txt", "dead-top-bytes", dead_refs, 0u64)?
+        assert serve_one_op_with_roots(server_fd, proto_c, mut db, srv_cfg, mut temp_roots)?
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+        let dead_top = nix_store_os.uds_remote_store.read_string_fd(client_fd, "dead_top")?
+
+        // Register temp root for live_root (transitively keeps live_dep alive).
+        let live_root_sp = store_cfg.parse_store_path(live_root)?
+        let r_temp = nix_store.worker_protocol_connection.encode_add_temp_root_req(store_cfg, live_root_sp)
+        nix_util_os.stream_descriptor.write_all_fd(client_fd, r_temp.view_of())?
+        assert serve_one_op_with_roots(server_fd, proto_c, mut db, srv_cfg, mut temp_roots)?
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+        assert nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)? == 1u64
+
+        // Op.FindRoots (14) returns both the registered temp root and gcroots symlink.
+        send_find_roots_req(client_fd)?
+        assert serve_one_op_with_roots(server_fd, proto_c, mut db, srv_cfg, mut temp_roots)?
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+        let nr_roots = nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)?
+        let saw_temp = false
+        let saw_link = false
+        for _ in 0u64..nr_roots {
+            let link = nix_store_os.uds_remote_store.read_string_fd(client_fd, "root_link")?
+            let target = nix_store_os.uds_remote_store.read_string_fd(client_fd, "root_target")?
+            if link == "{temp:${live_root}}" && target == live_root {
+                saw_temp = true
+            }
+            if link == gcroot_link && target == link_root {
+                saw_link = true
+            }
+        }
+        assert saw_temp
+        assert saw_link
+
+        // Op.CollectGarbage (20): gcReturnLive (0) returns live_root, live_dep, link_root.
+        send_collect_garbage_req(client_fd, 0u64, empty.view_of(), 0u64, 0xffffffffffffffffu64)?
+        assert serve_one_op_with_roots(server_fd, proto_c, mut db, srv_cfg, mut temp_roots)?
+        let (live_out, live_freed) = read_collect_garbage_reply(client_fd, proto_c)?
+        assert live_freed == 0u64
+        assert live_out.len() == 3u64
+        assert vec_contains_str(live_out.view_of(), live_root)
+        assert vec_contains_str(live_out.view_of(), live_dep)
+        assert vec_contains_str(live_out.view_of(), link_root)
+        assert !vec_contains_str(live_out.view_of(), dead_top)
+        assert !vec_contains_str(live_out.view_of(), dead_dep)
+
+        // Op.CollectGarbage (20): gcReturnDead (1) returns dead_top and dead_dep.
+        send_collect_garbage_req(client_fd, 1u64, empty.view_of(), 0u64, 0xffffffffffffffffu64)?
+        assert serve_one_op_with_roots(server_fd, proto_c, mut db, srv_cfg, mut temp_roots)?
+        let (dead_out, dead_preview_freed) = read_collect_garbage_reply(client_fd, proto_c)?
+        assert dead_preview_freed == 0u64
+        assert dead_out.len() == 2u64
+        assert vec_contains_str(dead_out.view_of(), dead_top)
+        assert vec_contains_str(dead_out.view_of(), dead_dep)
+
+        // Op.CollectGarbage (20): gcDeleteDead (2) with maxFreed = 0 deletes nothing.
+        send_collect_garbage_req(client_fd, 2u64, empty.view_of(), 0u64, 0u64)?
+        assert serve_one_op_with_roots(server_fd, proto_c, mut db, srv_cfg, mut temp_roots)?
+        let (none_del, none_freed) = read_collect_garbage_reply(client_fd, proto_c)?
+        assert none_del.len() == 0u64
+        assert none_freed == 0u64
+        assert nix_util.file_system.path_exists(dead_top)?
+
+        // Op.CollectGarbage (20): gcDeleteDead (2) deletes dead_top + dead_dep, protects live closure.
+        send_collect_garbage_req(client_fd, 2u64, empty.view_of(), 0u64, 0xffffffffffffffffu64)?
+        assert serve_one_op_with_roots(server_fd, proto_c, mut db, srv_cfg, mut temp_roots)?
+        let (deleted_out, freed) = read_collect_garbage_reply(client_fd, proto_c)?
+        assert deleted_out.len() == 2u64
+        assert vec_contains_str(deleted_out.view_of(), dead_top)
+        assert vec_contains_str(deleted_out.view_of(), dead_dep)
+        assert freed > 0u64
+        assert !nix_util.file_system.path_exists(dead_top)?
+        assert !nix_util.file_system.path_exists(dead_dep)?
+        assert !db.is_valid(store_cfg, store_cfg.parse_store_path(dead_top)?)?
+        assert !db.is_valid(store_cfg, store_cfg.parse_store_path(dead_dep)?)?
+        assert nix_util.file_system.path_exists(live_root)?
+        assert nix_util.file_system.path_exists(live_dep)?
+        assert nix_util.file_system.path_exists(link_root)?
+        assert db.is_valid(store_cfg, live_root_sp)?
+        assert db.is_valid(store_cfg, store_cfg.parse_store_path(live_dep)?)?
+
+        // Negative tests for gcDeleteSpecific (3) and safety guards.
+        let outside: [str; 1] = ["/etc/passwd"]
+        send_collect_garbage_req(client_fd, 3u64, outside, 0u64, 0xffffffffffffffffu64)?
+        assert serve_one_op_with_roots(server_fd, proto_c, mut db, srv_cfg, mut temp_roots)?
+        expect_daemon_remote_err(client_fd, proto_c, "invalid store path")
+
+        let traversal: [str; 1] = ["${store_dir}/../outside"]
+        send_collect_garbage_req(client_fd, 3u64, traversal, 0u64, 0xffffffffffffffffu64)?
+        assert serve_one_op_with_roots(server_fd, proto_c, mut db, srv_cfg, mut temp_roots)?
+        expect_daemon_remote_err(client_fd, proto_c, "..")
+
+        let empty_path: [str; 1] = [""]
+        send_collect_garbage_req(client_fd, 3u64, empty_path, 0u64, 0xffffffffffffffffu64)?
+        assert serve_one_op_with_roots(server_fd, proto_c, mut db, srv_cfg, mut temp_roots)?
+        expect_daemon_remote_err(client_fd, proto_c, "empty")
+
+        let alive_target: [str; 1] = [live_root.clone()]
+        send_collect_garbage_req(client_fd, 3u64, alive_target, 0u64, 0xffffffffffffffffu64)?
+        assert serve_one_op_with_roots(server_fd, proto_c, mut db, srv_cfg, mut temp_roots)?
+        expect_daemon_remote_err(client_fd, proto_c, "still alive")
+
+        send_collect_garbage_req(client_fd, 2u64, empty.view_of(), 1u64, 0xffffffffffffffffu64)?
+        assert serve_one_op_with_roots(server_fd, proto_c, mut db, srv_cfg, mut temp_roots)?
+        expect_daemon_remote_err(client_fd, proto_c, "ignore liveness")
+
+        // Positive gcDeleteSpecific (3) deletes an unreferenced path from disk and DB.
+        send_add_text_req(client_fd, "specific-dead.txt", "delete-me-specifically", empty.view_of(), 0u64)?
+        assert serve_one_op_with_roots(server_fd, proto_c, mut db, srv_cfg, mut temp_roots)?
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+        let spec_dead = nix_store_os.uds_remote_store.read_string_fd(client_fd, "spec_dead")?
+        let spec_targets: [str; 1] = [spec_dead.clone()]
+        send_collect_garbage_req(client_fd, 3u64, spec_targets, 0u64, 0xffffffffffffffffu64)?
+        assert serve_one_op_with_roots(server_fd, proto_c, mut db, srv_cfg, mut temp_roots)?
+        let (spec_out, spec_freed) = read_collect_garbage_reply(client_fd, proto_c)?
+        assert spec_out.len() == 1u64 && spec_out[0] == spec_dead
+        assert spec_freed > 0u64
+        assert !nix_util.file_system.path_exists(spec_dead)?
+        assert !db.is_valid(store_cfg, store_cfg.parse_store_path(spec_dead)?)?
+    }
+}
+
+priv fn send_add_to_store_nar_req(
+    client_fd: std.os.Fd,
+    path: str,
+    deriver: str,
+    nar_hash: str,
+    refs: [str],
+    reg_time: u64,
+    nar_size: u64,
+    ultimate: u64,
+    sigs: [str],
+    ca: str,
+    repair: u64,
+    dont_check_sigs: u64,
+    nar_bytes: [u8],
+    chunk_size: u64,
+) needs { std.sys.Fs } fails { nix_util_os.stream_descriptor.StreamFdError } {
+    let w = nix_util.serialise.writer()
+    w.write_u64_le(39u64)
+    w.write_str(path)
+    w.write_str(deriver)
+    w.write_str(nar_hash)
+    w.write_strings(refs)
+    w.write_u64_le(reg_time)
+    w.write_u64_le(nar_size)
+    w.write_u64_le(ultimate)
+    w.write_strings(sigs)
+    w.write_str(ca)
+    w.write_u64_le(repair)
+    w.write_u64_le(dont_check_sigs)
+    let hdr = w.into_vec()
+    nix_util_os.stream_descriptor.write_all_fd(client_fd, hdr.view_of())?
+
+    let fw = nix_util.serialise.framed_writer()
+    let step = if chunk_size == 0u64 { 64u64 } else { chunk_size }
+    let pos: u64 = 0u64
+    while pos < nar_bytes.len() {
+        let end = if pos + step < nar_bytes.len() { pos + step } else { nar_bytes.len() }
+        fw.write_chunk(nar_bytes[pos..end])
+        pos = end
+    }
+    let body = fw.finish()
+    nix_util_os.stream_descriptor.write_all_fd(client_fd, body.view_of())?
+}
+
+test "daemon_server AddToStoreNar framed chunks, self-refs, repair, and negative guards" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Unix.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("bnix-daemon-j2a-nar-")?
+        defer tmp.close_quiet()
+        let store_dir = tmp.join("store")?
+        nix_util.file_system.create_dirs(store_dir)?
+        defer {
+            let _ = try {
+                nix_store_os.posix_fs_canonicalise.make_writable_tree(store_dir)?
+                true
+            } catch {
+                nix_store_os.posix_fs_canonicalise.CanonicaliseError.UnsupportedFileType { .. }
+                | nix_store_os.posix_fs_canonicalise.CanonicaliseError.Errno { .. }
+                | nix_store_os.posix_fs_canonicalise.CanonicaliseError.Io { .. } => false
+            }
+        }
+
+        let store_cfg = nix_store.store_dir_config.with_store_dir(store_dir)
+        let srv_cfg = default_config(store_cfg)
+        let untrusted_cfg = DaemonServerConfig {
+            nix_version: srv_cfg.nix_version.clone(),
+            proto_version: srv_cfg.proto_version,
+            trusted: .Some(false),
+            store_cfg: store_cfg.clone(),
+        }
+        let db = nix_store_os.sqlite_store.open_memory_rw()?
+        defer nix_store_os.sqlite_store.SqliteStore.close(move db)
+        db.init_schema(true)?
+
+        let (client_fd, server_fd) = std.sys.Unix.pair()?
+        defer std.sys.Fs.close_quiet(move client_fd)
+        defer std.sys.Fs.close_quiet(move server_fd)
+        let proto_c = nix_store.worker_protocol.PROTOCOL_VERSION
+        let empty = Vec.new<str>()
+
+        // Seed a valid external reference path via AddTextToStore.
+        send_add_text_req(client_fd, "nar-dep.txt", "dep-payload", empty.view_of(), 0u64)?
+        assert serve_one_op(server_fd, proto_c, mut db, srv_cfg)?
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+        let dep_path = nix_store_os.uds_remote_store.read_string_fd(client_fd, "nar_dep")?
+
+        // Build a directory NAR containing a regular file, executable script, and symlink.
+        let file_node = nix_util.nar.NarNode.Regular {
+            executable: false,
+            contents: std.bytes.of_str("hello-nar-world"),
+        }
+        let exec_node = nix_util.nar.NarNode.Regular {
+            executable: true,
+            contents: std.bytes.of_str("#!/bin/sh\necho ok\n"),
+        }
+        let link_node = nix_util.nar.NarNode.Symlink { target: "hello.txt" }
+        let entries: [nix_util.nar.NarEntry; 3] = [
+            nix_util.nar.NarEntry { name: "hello.txt", node: file_node },
+            nix_util.nar.NarEntry { name: "link.txt", node: link_node },
+            nix_util.nar.NarEntry { name: "run.sh", node: exec_node },
+        ]
+        let dir_entries = Vec.with_capacity<nix_util.nar.NarEntry>(3u64)
+        for i in 0..entries.len() {
+            dir_entries.push(entries[i].clone())
+        }
+        let dir_nar = nix_util.nar.dump_node_archive(.Directory { entries: dir_entries })?
+        let dir_nar_hash = nix_util.hash.hash_bytes(.SHA256, dir_nar.view_of())
+        let target_p = "${store_dir}/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nar-pkg"
+        let target_sp = store_cfg.parse_store_path(target_p)?
+        let deriver_p = "${store_dir}/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nar-pkg.drv"
+        let deriver_sp = store_cfg.parse_store_path(deriver_p)?
+        let pkg_refs: [str; 2] = [dep_path.clone(), target_p.clone()]
+
+        // Happy path: multi-chunk framed NAR (17-byte chunks) with external ref + self-ref + deriver.
+        send_add_to_store_nar_req(
+            client_fd,
+            target_p,
+            deriver_p,
+            dir_nar_hash.to_str(.Base16, false),
+            pkg_refs,
+            12345u64,
+            dir_nar.len(),
+            1u64,
+            empty.view_of(),
+            "",
+            0u64,
+            0u64,
+            dir_nar.view_of(),
+            17u64,
+        )?
+        assert serve_one_op(server_fd, proto_c, mut db, srv_cfg)?
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+
+        // Verify disk contents & canonical modes (0555 dir/exec, 0444 regular, symlink intact).
+        assert (std.sys.Fs.lstat(target_p)?.mode & 0o777u16) == 0o555u16
+        let restored_hello = nix_util.fs_nar.join_path(target_p, "hello.txt")
+        let restored_exec = nix_util.fs_nar.join_path(target_p, "run.sh")
+        let restored_link = nix_util.fs_nar.join_path(target_p, "link.txt")
+        assert nix_util.file_system.read_file_str(restored_hello)? == "hello-nar-world"
+        assert (std.sys.Fs.lstat(restored_hello)?.mode & 0o777u16) == 0o444u16
+        assert (std.sys.Fs.lstat(restored_exec)?.mode & 0o777u16) == 0o555u16
+        assert std.sys.Fs.read_link(restored_link)? == "hello.txt"
+
+        // Verify exact DB metadata (nar_hash, nar_size, deriver, registration_time, ultimate, refs).
+        let .Some(pkg_info) = db.query_path_info(store_cfg, target_sp)? else {
+            assert false
+            return
+        }
+        assert pkg_info.nar_hash == dir_nar_hash
+        assert pkg_info.nar_size == dir_nar.len()
+        assert pkg_info.deriver == .Some(deriver_sp)
+        assert pkg_info.registration_time == 12345u64
+        assert pkg_info.ultimate
+        assert pkg_info.references.len() == 2u64
+        assert vec_contains_str(
+            [store_cfg.print_store_path(pkg_info.references[0]), store_cfg.print_store_path(pkg_info.references[1])],
+            dep_path,
+        )
+        assert vec_contains_str(
+            [store_cfg.print_store_path(pkg_info.references[0]), store_cfg.print_store_path(pkg_info.references[1])],
+            target_p,
+        )
+
+        // Idempotent re-add succeeds with STDERR_LAST.
+        send_add_to_store_nar_req(
+            client_fd,
+            target_p,
+            deriver_p,
+            dir_nar_hash.to_str(.SRI, true),
+            pkg_refs,
+            12345u64,
+            dir_nar.len(),
+            1u64,
+            empty.view_of(),
+            "",
+            0u64,
+            0u64,
+            dir_nar.view_of(),
+            32u64,
+        )?
+        assert serve_one_op(server_fd, proto_c, mut db, srv_cfg)?
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+
+        // Negative: hash mismatch rejected without leaving file or DB row.
+        let bad_hash_p = "${store_dir}/cccccccccccccccccccccccccccccccc-bad-hash"
+        let bad_hash_sp = store_cfg.parse_store_path(bad_hash_p)?
+        let reg_nar = nix_util.nar.dump_string("genuine-bytes")
+        let wrong_hash = nix_util.hash.hash_str(.SHA256, "different-bytes")
+        send_add_to_store_nar_req(
+            client_fd,
+            bad_hash_p,
+            "",
+            wrong_hash.to_str(.Base16, false),
+            empty.view_of(),
+            0u64,
+            reg_nar.len(),
+            0u64,
+            empty.view_of(),
+            "",
+            0u64,
+            0u64,
+            reg_nar.view_of(),
+            13u64,
+        )?
+        assert serve_one_op(server_fd, proto_c, mut db, srv_cfg)?
+        expect_daemon_remote_err(client_fd, proto_c, "hash mismatch")
+        assert !nix_util.file_system.path_exists(bad_hash_p)?
+        assert !db.is_valid(store_cfg, bad_hash_sp)?
+
+        // Negative: size mismatch rejected without leaving file or DB row.
+        let reg_hash = nix_util.hash.hash_bytes(.SHA256, reg_nar.view_of())
+        let bad_size_p = "${store_dir}/dddddddddddddddddddddddddddddddd-bad-size"
+        let bad_size_sp = store_cfg.parse_store_path(bad_size_p)?
+        send_add_to_store_nar_req(
+            client_fd,
+            bad_size_p,
+            "",
+            reg_hash.to_str(.Base16, false),
+            empty.view_of(),
+            0u64,
+            reg_nar.len() + 1u64,
+            0u64,
+            empty.view_of(),
+            "",
+            0u64,
+            0u64,
+            reg_nar.view_of(),
+            64u64,
+        )?
+        assert serve_one_op(server_fd, proto_c, mut db, srv_cfg)?
+        expect_daemon_remote_err(client_fd, proto_c, "size mismatch")
+        assert !nix_util.file_system.path_exists(bad_size_p)?
+        assert !db.is_valid(store_cfg, bad_size_sp)?
+
+        // Negative: traversal path rejected AND framed stream cleanly drained.
+        send_add_to_store_nar_req(
+            client_fd,
+            "${store_dir}/../escape",
+            "",
+            reg_hash.to_str(.Base16, false),
+            empty.view_of(),
+            0u64,
+            reg_nar.len(),
+            0u64,
+            empty.view_of(),
+            "",
+            0u64,
+            0u64,
+            reg_nar.view_of(),
+            19u64,
+        )?
+        assert serve_one_op(server_fd, proto_c, mut db, srv_cfg)?
+        expect_daemon_remote_err(client_fd, proto_c, "..")
+
+        // Negative: missing reference rejected without leaving file or DB row.
+        let dangling_p = "${store_dir}/hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh-dangling"
+        let dangling_sp = store_cfg.parse_store_path(dangling_p)?
+        let missing_ref: [str; 1] = ["${store_dir}/11111111111111111111111111111111-missing"]
+        send_add_to_store_nar_req(
+            client_fd,
+            dangling_p,
+            "",
+            reg_hash.to_str(.Base16, false),
+            missing_ref,
+            0u64,
+            reg_nar.len(),
+            0u64,
+            empty.view_of(),
+            "",
+            0u64,
+            0u64,
+            reg_nar.view_of(),
+            64u64,
+        )?
+        assert serve_one_op(server_fd, proto_c, mut db, srv_cfg)?
+        expect_daemon_remote_err(client_fd, proto_c, "is not valid")
+        assert !nix_util.file_system.path_exists(dangling_p)?
+        assert !db.is_valid(store_cfg, dangling_sp)?
+
+        // Negative: untrusted repair rejected cleanly (wire remains synced for next op).
+        send_add_to_store_nar_req(
+            client_fd,
+            target_p,
+            "",
+            dir_nar_hash.to_str(.Base16, false),
+            empty.view_of(),
+            0u64,
+            dir_nar.len(),
+            0u64,
+            empty.view_of(),
+            "",
+            1u64,
+            0u64,
+            dir_nar.view_of(),
+            23u64,
+        )?
+        assert serve_one_op(server_fd, proto_c, mut db, untrusted_cfg)?
+        expect_daemon_remote_err(client_fd, proto_c, "not privileged")
+
+        // Untrusted client cannot forge ultimate = 1 (stored as false in DB).
+        let untrusted_p = "${store_dir}/gggggggggggggggggggggggggggggggg-untrusted"
+        let untrusted_sp = store_cfg.parse_store_path(untrusted_p)?
+        send_add_to_store_nar_req(
+            client_fd,
+            untrusted_p,
+            "",
+            reg_hash.to_str(.Base16, false),
+            empty.view_of(),
+            55u64,
+            reg_nar.len(),
+            1u64,
+            empty.view_of(),
+            "",
+            0u64,
+            1u64,
+            reg_nar.view_of(),
+            11u64,
+        )?
+        assert serve_one_op(server_fd, proto_c, mut db, untrusted_cfg)?
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+        let .Some(ut_info) = db.query_path_info(store_cfg, untrusted_sp)? else {
+            assert false
+            return
+        }
+        assert !ut_info.ultimate
+        assert nix_util.file_system.read_file_str(untrusted_p)? == "genuine-bytes"
+
+        // Trusted repair atomically replaces a tampered file on disk.
+        nix_util.file_system.unlink(untrusted_p)?
+        nix_util.file_system.write_file_str(untrusted_p, "corrupted", 0o444u32, false)?
+        send_add_to_store_nar_req(
+            client_fd,
+            untrusted_p,
+            "",
+            reg_hash.to_str(.Base16, false),
+            empty.view_of(),
+            77u64,
+            reg_nar.len(),
+            1u64,
+            empty.view_of(),
+            "",
+            1u64,
+            0u64,
+            reg_nar.view_of(),
+            15u64,
+        )?
+        assert serve_one_op(server_fd, proto_c, mut db, srv_cfg)?
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+        assert nix_util.file_system.read_file_str(untrusted_p)? == "genuine-bytes"
+        let .Some(repaired_info) = db.query_path_info(store_cfg, untrusted_sp)? else {
+            assert false
+            return
+        }
+        assert repaired_info.ultimate
+        assert repaired_info.registration_time == 77u64
+
+        // Protocol < 1.23 returns structured STDERR_ERROR.
+        let old_w = nix_util.serialise.writer_with_capacity(8u64)
+        old_w.write_u64_le(39u64)
+        let old_req = old_w.into_vec()
+        nix_util_os.stream_descriptor.write_all_fd(client_fd, old_req.view_of())?
+        let proto_122 = nix_store.worker_protocol.protocol_version(1u64, 22u64)
+        assert serve_one_op(server_fd, proto_122, mut db, srv_cfg)?
+        expect_daemon_remote_err(client_fd, proto_122, ">= 1.23")
+    }
+}

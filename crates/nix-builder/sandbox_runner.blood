@@ -1,0 +1,456 @@
+namespace nix_builder.sandbox_runner
+
+// Real kernel sandbox execution wrapper for `nix_builder.sandbox_plan` (Phase J.4).
+//
+// Translates a declarative `SandboxSpec` into an `unshare` invocation with:
+// - private user + mount + UTS + IPC + PID namespaces (`-r -U -m --propagation private -u -i -p -f`),
+// - network namespace isolation (`-n`) for `HermeticOffline` builds (omitted for `FixedOutputNetwork`),
+// - read-only `/nix/store` + declared store input bind mounts,
+// - minimal writable `/build` (and `/outputs` staging directory),
+// - minimal `/proc` and `/dev` nodes from `spec.dev_nodes`,
+// - `pivot_root` + lazy unmount of `.old-root` (falling back to `chroot` when unavailable),
+// - strict fail-closed semantics: returns `SandboxError.Unavailable` rather than
+//   silently falling back to unsandboxed execution when namespaces are unavailable.
+//
+// Reuses `nix_builder.{build_env, sandbox_plan, output_scanner, local_builder}`,
+// `nix_util.{executable_path, file_system, fs_nar, processes, split, error}`,
+// and `nix_util_os.{linux_namespaces, processes_os}`. Zero raw C `extern` symbols.
+
+pub const SETUP_FAIL_PREFIX: str = "__BNIX_SANDBOX_SETUP_FAIL__:"
+pub const SANDBOX_OUTPUT_MOUNT: str = "/outputs"
+pub const SANDBOX_INPUTS_REL: str = "bnix-inputs"
+
+/// Host utility paths used to establish the Linux sandbox namespace.
+@derive(Eq, Show)
+pub struct SandboxTools {
+    pub unshare: str
+    pub mount: str
+    pub umount: str
+    pub chroot: str
+    pub mkdir: str
+    pub pivot_root: Option<str>
+    pub hostname: Option<str>
+}
+
+/// Errors raised during sandboxed derivation execution.
+@derive(Eq, Show)
+pub enum SandboxError {
+    Unavailable { reason: str }
+    UnsupportedPolicy { policy: nix_builder.build_env.SandboxPolicy }
+    Derivation { err: nix_store.derivations.DerivationError }
+    BuilderFailed { drv_name: str, status: std.sys.Exit, log: str }
+    OutputScan { err: nix_builder.output_scanner.OutputScanError }
+    Io { op: str, err: std.sys.IoError }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn SandboxError.message(err: SandboxError) -> str {
+    match err {
+        .Unavailable { reason } => "kernel sandbox unavailable: ${reason}"
+        .UnsupportedPolicy { policy } => "sandbox policy '${policy}' is not supported by sandbox_runner"
+        .Derivation { err: d } => d.message()
+        .BuilderFailed { drv_name, status, log } => "sandboxed builder for '${drv_name}' failed ${nix_util.processes.status_to_string(status)}: ${log}"
+        .OutputScan { err: o } => o.message()
+        .Io { op, err: io } => "${op} (${nix_util.error.io_kind_label(io.kind)}): ${io.path}"
+    }
+}
+
+priv fn is_exec_path(candidate: str) -> bool needs { std.sys.Fs } {
+    try {
+        // Resolve symlinks explicitly before checking regular-file exec bits so
+        // NixOS `/run/current-system/sw/bin/*` symlinks match even if
+        // `std.sys.Fs.stat` queries with `AT_SYMLINK_NOFOLLOW`.
+        let resolved = nix_util.file_system.canon_path(candidate, true)?
+        nix_util.file_system.is_executable_file_ambient(resolved)?
+    } catch {
+        nix_util.file_system.FsError.EmptyPath
+        | nix_util.file_system.FsError.NotAbsolute { .. }
+        | nix_util.file_system.FsError.SymlinkResolutionTooDeep { .. }
+        | nix_util.file_system.FsError.UnsupportedFileType { .. }
+        | nix_util.file_system.FsError.Io { .. }
+        | nix_util.file_system.FsError.InvalidUtf8
+        | nix_util.file_system.FsError.Fd { .. } => false
+    }
+}
+
+priv fn find_host_tool(name: str, ep: nix_util.executable_path.ExecutablePath) -> Option<str> needs { std.sys.Fs } {
+    // Prefer NixOS real util-linux/coreutils binaries over `/run/wrappers/bin`
+    // setuid wrappers (which cannot execute inside `pivot_root`).
+    let nixos_bin = nix_util.fs_nar.join_path("/run/current-system/sw/bin", name)
+    if is_exec_path(nixos_bin) {
+        return .Some(nixos_bin)
+    }
+    let from_path: Option<str> = try {
+        ep.find_name(name, |p| is_exec_path(p))?
+    } catch {
+        nix_util.executable_path.ExecutablePathError.LookupFailed { .. }
+        | nix_util.executable_path.ExecutablePathError.ContainsSlash { .. } => .None
+    }
+    if from_path is .Some(found) {
+        return .Some(found)
+    }
+    let std_dirs: [str; 4] = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+    for i in 0..4u64 {
+        let candidate = nix_util.fs_nar.join_path(std_dirs[i], name)
+        if is_exec_path(candidate) {
+            return .Some(candidate)
+        }
+    }
+    .None
+}
+
+priv fn resolve_umount_for_pivot(umount_bin: str) -> str needs { std.sys.Fs } {
+    let resolved = try {
+        nix_util.file_system.canon_path(umount_bin, true)?
+    } catch {
+        nix_util.file_system.FsError.EmptyPath
+        | nix_util.file_system.FsError.NotAbsolute { .. }
+        | nix_util.file_system.FsError.SymlinkResolutionTooDeep { .. }
+        | nix_util.file_system.FsError.UnsupportedFileType { .. }
+        | nix_util.file_system.FsError.Io { .. }
+        | nix_util.file_system.FsError.InvalidUtf8
+        | nix_util.file_system.FsError.Fd { .. } => { return umount_bin.clone() }
+    }
+    // Avoid dereferencing multi-call binaries (`coreutils`, `busybox`) whose
+    // behaviour depends on argv[0].
+    let base = nix_util.file_system.base_name_of(resolved)
+    if base == "umount" {
+        resolved
+    } else {
+        umount_bin.clone()
+    }
+}
+
+/// Locates required host sandbox utilities (`unshare`, `mount`, `umount`, `chroot`,
+/// `mkdir`, and optional `pivot_root` / `hostname`).
+pub fn resolve_tools() -> SandboxTools needs { std.sys.Fs, std.sys.Env } fails { SandboxError } {
+    let ep = nix_util.executable_path.load()
+    let .Some(unshare) = find_host_tool("unshare", ep) else {
+        fail .Unavailable { reason: "missing 'unshare' binary in PATH" }
+    }
+    let .Some(mount) = find_host_tool("mount", ep) else {
+        fail .Unavailable { reason: "missing 'mount' binary in PATH" }
+    }
+    let .Some(umount_raw) = find_host_tool("umount", ep) else {
+        fail .Unavailable { reason: "missing 'umount' binary in PATH" }
+    }
+    let .Some(chroot) = find_host_tool("chroot", ep) else {
+        fail .Unavailable { reason: "missing 'chroot' binary in PATH" }
+    }
+    let .Some(mkdir) = find_host_tool("mkdir", ep) else {
+        fail .Unavailable { reason: "missing 'mkdir' binary in PATH" }
+    }
+    SandboxTools {
+        unshare: unshare,
+        mount: mount,
+        umount: resolve_umount_for_pivot(umount_raw),
+        chroot: chroot,
+        mkdir: mkdir,
+        pivot_root: find_host_tool("pivot_root", ep),
+        hostname: find_host_tool("hostname", ep),
+    }
+}
+
+/// Checks whether the current host supports unprivileged user + mount namespaces
+/// via `unshare -r -U -m --propagation private`, failing closed with
+/// `SandboxError.Unavailable` when restricted.
+pub fn require_sandbox_available() -> SandboxTools needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { SandboxError } {
+    let tools = resolve_tools()?
+    let probe = nix_util_os.linux_namespaces.probe_host_namespaces()
+    if !probe.has_mnt_ns_file {
+        fail .Unavailable { reason: "kernel does not expose /proc/self/ns/mnt" }
+    }
+    if !probe.has_user_ns_file {
+        fail .Unavailable { reason: "kernel does not expose /proc/self/ns/user" }
+    }
+    if probe.unprivileged_userns_clone == .Some(false) {
+        fail .Unavailable { reason: "unprivileged_userns_clone is disabled (0)" }
+    }
+    let cmd = std.sys.command(tools.unshare)
+    std.sys.arg(mut cmd, "-r")
+    std.sys.arg(mut cmd, "-U")
+    std.sys.arg(mut cmd, "-m")
+    std.sys.arg(mut cmd, "--propagation")
+    std.sys.arg(mut cmd, "private")
+    std.sys.arg(mut cmd, "/bin/sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, "true")
+    let out = std.sys.Process.run_status(cmd) catch {
+        err => { fail .Unavailable { reason: "failed to invoke unshare: ${err.path}" } }
+    }
+    if !nix_util.processes.status_ok(out.status) {
+        let detail = nix_util.util.trim("${out.stderr}${out.stdout}", " \t\r\n")
+        fail .Unavailable { reason: "unshare -r -U -m failed ${nix_util.processes.status_to_string(out.status)}: ${detail}" }
+    }
+    tools
+}
+
+/// Returns `true` when `unshare -r -U -m` works on the running host.
+pub fn sandbox_available() -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    try {
+        let _ = require_sandbox_available()?
+        true
+    } catch {
+        SandboxError.Unavailable { .. }
+        | SandboxError.UnsupportedPolicy { .. }
+        | SandboxError.Derivation { .. }
+        | SandboxError.BuilderFailed { .. }
+        | SandboxError.OutputScan { .. }
+        | SandboxError.Io { .. } => false
+    }
+}
+
+/// Translates `spec.clone_flags` from `sandbox_plan` into `unshare(1)` CLI arguments.
+pub fn build_unshare_args(spec: nix_builder.sandbox_plan.SandboxSpec) -> Vec<str> {
+    let args = Vec.new<str>()
+    let flags = spec.clone_flags
+    if (flags & nix_util_os.linux_namespaces.CLONE_NEWUSER) != 0u64 {
+        args.push("-r")
+        args.push("-U")
+    }
+    if (flags & nix_util_os.linux_namespaces.CLONE_NEWNS) != 0u64 {
+        args.push("-m")
+        args.push("--propagation")
+        args.push("private")
+    }
+    if (flags & nix_util_os.linux_namespaces.CLONE_NEWUTS) != 0u64 {
+        args.push("-u")
+    }
+    if (flags & nix_util_os.linux_namespaces.CLONE_NEWIPC) != 0u64 {
+        args.push("-i")
+    }
+    if (flags & nix_util_os.linux_namespaces.CLONE_NEWPID) != 0u64 {
+        args.push("-p")
+        args.push("-f")
+    }
+    if (flags & nix_util_os.linux_namespaces.CLONE_NEWNET) != 0u64 {
+        args.push("-n")
+    }
+    args
+}
+
+/// Returns the pure POSIX `/bin/sh` bootstrap script executed inside `unshare`.
+/// All host binary paths, mount sources, and device nodes are passed as explicit
+/// positional arguments so setup never depends on `PATH` or shell-interpolated paths.
+pub fn sandbox_bootstrap_script() -> str {
+    "fail_setup() { echo \"${SETUP_FAIL_PREFIX}$$1\" >&2; exit 125; }\nMOUNT=\"$$1\"; UMOUNT=\"$$2\"; CHROOT=\"$$3\"; PIVOT=\"$$4\"; MKDIR=\"$$5\"; HOSTNAME_BIN=\"$$6\"\nHOST_NAME=\"$$7\"; ROOT=\"$$8\"; OLD_REL=\"$$9\"; shift 9\nBUILD_DIR=\"$$1\"; STAGE_DIR=\"$$2\"; N_RO=\"$$3\"; shift 3\nif [ -n \"$$HOSTNAME_BIN\" ] && [ -n \"$$HOST_NAME\" ]; then\n  \"$$HOSTNAME_BIN\" \"$$HOST_NAME\" 2>/dev/null || true\nfi\n\"$$MKDIR\" -p \"$$ROOT\" \"$$ROOT/build\" \"$$ROOT/outputs\" \"$$ROOT/proc\" \"$$ROOT/dev\" \"$$ROOT/$$OLD_REL\" || fail_setup \"mkdir base\"\n\"$$MOUNT\" --bind \"$$ROOT\" \"$$ROOT\" || fail_setup \"bind root\"\n\"$$MOUNT\" --bind \"$$BUILD_DIR\" \"$$ROOT/build\" || fail_setup \"bind build\"\n\"$$MOUNT\" --bind \"$$STAGE_DIR\" \"$$ROOT/outputs\" || fail_setup \"bind outputs\"\nif [ -d /nix/store ]; then\n  \"$$MKDIR\" -p \"$$ROOT/nix/store\" || fail_setup \"mkdir /nix/store\"\n  \"$$MOUNT\" --bind /nix/store \"$$ROOT/nix/store\" || fail_setup \"bind /nix/store\"\n  \"$$MOUNT\" -o remount,ro,bind \"$$ROOT/nix/store\" || fail_setup \"remount ro /nix/store\"\nfi\nfor d in /bin /lib /lib64 /usr; do\n  if [ -d \"$$d\" ]; then\n    \"$$MKDIR\" -p \"$$ROOT$$d\" || fail_setup \"mkdir $$d\"\n    \"$$MOUNT\" --rbind \"$$d\" \"$$ROOT$$d\" || fail_setup \"bind $$d\"\n    \"$$MOUNT\" -o remount,ro,bind \"$$ROOT$$d\" 2>/dev/null || true\n  fi\ndone\ni=0\nwhile [ \"$$i\" -lt \"$$N_RO\" ]; do\n  src=\"$$1\"; rel=\"$$2\"; shift 2\n  tgt=\"$$ROOT/$$rel\"\n  if [ -d \"$$src\" ]; then\n    \"$$MKDIR\" -p \"$$tgt\" || fail_setup \"mkdir ro dir $$rel\"\n  else\n    case \"$$tgt\" in */*) \"$$MKDIR\" -p \"$${tgt%/*}\" || fail_setup \"mkdir ro parent $$rel\" ;; esac\n    : > \"$$tgt\" || fail_setup \"create ro file $$rel\"\n  fi\n  \"$$MOUNT\" --bind \"$$src\" \"$$tgt\" || fail_setup \"bind ro $$rel\"\n  \"$$MOUNT\" -o remount,ro,bind \"$$tgt\" || fail_setup \"remount ro $$rel\"\n  i=$$((i + 1))\ndone\nN_DEV=\"$$1\"; shift 1\nj=0\nwhile [ \"$$j\" -lt \"$$N_DEV\" ]; do\n  dev=\"$$1\"; shift 1\n  if [ -e \"$$dev\" ]; then\n    tgt=\"$$ROOT$$dev\"\n    case \"$$tgt\" in */*) \"$$MKDIR\" -p \"$${tgt%/*}\" || fail_setup \"mkdir dev parent\" ;; esac\n    : > \"$$tgt\" || fail_setup \"create dev node $$dev\"\n    \"$$MOUNT\" --bind \"$$dev\" \"$$tgt\" || fail_setup \"bind dev $$dev\"\n  fi\n  j=$$((j + 1))\ndone\n\"$$MOUNT\" -t proc proc \"$$ROOT/proc\" || fail_setup \"mount proc\"\n\"$$MOUNT\" -o remount,ro,bind \"$$ROOT\" 2>/dev/null || true\nBUILDER=\"$$1\"; shift 1\nif [ -n \"$$PIVOT\" ] && [ -x \"$$UMOUNT\" ]; then\n  cd \"$$ROOT\" || fail_setup \"cd root\"\n  \"$$PIVOT\" . \"$$OLD_REL\" || fail_setup \"pivot_root\"\n  \"$$UMOUNT\" -l \"/$$OLD_REL\" || fail_setup \"umount old root\"\n  cd /build || fail_setup \"cd /build\"\n  exec \"$$BUILDER\" \"$$@\"\nelse\n  exec \"$$CHROOT\" \"$$ROOT\" \"$$BUILDER\" \"$$@\"\nfi\n"
+}
+
+priv fn extract_host_build_dir(spec: nix_builder.sandbox_plan.SandboxSpec) -> str {
+    let build_target = nix_util.fs_nar.join_path(spec.chroot_root, "build")
+    for i in 0..spec.mounts.len() {
+        if spec.mounts[i].target == build_target {
+            return spec.mounts[i].source.clone()
+        }
+    }
+    nix_util.fs_nar.join_path(spec.chroot_root, "build")
+}
+
+priv fn extract_old_root_rel(spec: nix_builder.sandbox_plan.SandboxSpec) -> str {
+    let prefix = "${spec.chroot_root}/"
+    match nix_util.split.split_prefix(spec.pivot_old_root, prefix) {
+        .Some(rel) => {
+            if rel.is_empty() {
+                ".old-root"
+            } else {
+                rel
+            }
+        }
+        .None => ".old-root"
+    }
+}
+
+/// Constructs the `std.sys.Command` executing `builder` with `args` and `env_map`
+/// inside the Linux namespace defined by `spec`.
+pub fn build_sandbox_command(
+    tools: SandboxTools,
+    spec: nix_builder.sandbox_plan.SandboxSpec,
+    host_stage_dir: str,
+    ro_inputs: [(str, str)],
+    env_map: std.BTreeMap<str, str>,
+    builder: str,
+    args: [str],
+    use_pivot_root: bool,
+) -> std.sys.Command {
+    let cmd = std.sys.command(tools.unshare)
+    let unshare_args = build_unshare_args(spec)
+    for i in 0..unshare_args.len() {
+        std.sys.arg(mut cmd, unshare_args[i])
+    }
+    std.sys.arg(mut cmd, "/bin/sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, sandbox_bootstrap_script())
+    std.sys.arg(mut cmd, "--")
+
+    std.sys.arg(mut cmd, tools.mount)
+    std.sys.arg(mut cmd, tools.umount)
+    std.sys.arg(mut cmd, tools.chroot)
+    let pivot_arg = if use_pivot_root { tools.pivot_root ?? "" } else { "" }
+    std.sys.arg(mut cmd, pivot_arg)
+    std.sys.arg(mut cmd, tools.mkdir)
+    std.sys.arg(mut cmd, tools.hostname ?? "")
+    std.sys.arg(mut cmd, spec.hostname)
+    std.sys.arg(mut cmd, spec.chroot_root)
+    std.sys.arg(mut cmd, extract_old_root_rel(spec))
+    std.sys.arg(mut cmd, extract_host_build_dir(spec))
+    std.sys.arg(mut cmd, host_stage_dir)
+
+    std.sys.arg(mut cmd, "${ro_inputs.len()}")
+    for i in 0..ro_inputs.len() {
+        std.sys.arg(mut cmd, ro_inputs[i].0)
+        std.sys.arg(mut cmd, ro_inputs[i].1)
+    }
+
+    std.sys.arg(mut cmd, "${spec.dev_nodes.len()}")
+    for i in 0..spec.dev_nodes.len() {
+        std.sys.arg(mut cmd, spec.dev_nodes[i])
+    }
+
+    std.sys.arg(mut cmd, builder)
+    for i in 0..args.len() {
+        std.sys.arg(mut cmd, args[i])
+    }
+
+    cmd.env = .Some(nix_util_os.processes_os.prepare_environment_strings(env_map))
+    cmd
+}
+
+/// Builds `drv` inside a real Linux kernel sandbox derived from `sandbox_plan`,
+/// failing closed with `SandboxError.Unavailable` if namespaces are unavailable.
+/// Verified outputs are scanned, canonicalised, and promoted into `store_root`.
+pub fn build_derivation_sandboxed(
+    drv: nix_store.derivations.Derivation,
+    store: nix_store.store_dir_config.StoreDirConfig,
+    store_root: str,
+    work_dir: str,
+    available_inputs: Vec<nix_store.store_path.StorePath>,
+) -> nix_builder.local_builder.BuildOutcome needs { std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Process } fails { SandboxError } {
+    let policy = nix_builder.build_env.classify_derivation(drv)
+    if policy == .Builtin {
+        fail .UnsupportedPolicy { policy: policy }
+    }
+
+    let tools = require_sandbox_available()?
+
+    let build_dir = nix_util.fs_nar.join_path(work_dir, "build")
+    let stage_dir = nix_util.fs_nar.join_path(work_dir, "outputs")
+    let chroot_root = nix_util.fs_nar.join_path(work_dir, "root")
+    std.sys.Fs.make_dir_all(build_dir) catch {
+        err => { fail .Io { op: "mkdir build_dir", err: err } }
+    }
+    std.sys.Fs.make_dir_all(stage_dir) catch {
+        err => { fail .Io { op: "mkdir stage_dir", err: err } }
+    }
+    std.sys.Fs.make_dir_all(chroot_root) catch {
+        err => { fail .Io { op: "mkdir chroot_root", err: err } }
+    }
+    std.sys.Fs.make_dir_all(store_root) catch {
+        err => { fail .Io { op: "mkdir store_root", err: err } }
+    }
+
+    let benv = nix_builder.build_env.prepare_build_env(drv, store, "/build", 1u64) catch {
+        err => { fail .Derivation { err: err } }
+    }
+    if benv.structured_attrs_json is .Some(json_text) {
+        let json_path = nix_util.fs_nar.join_path(build_dir, ".attrs.json")
+        std.sys.Fs.write(json_path, std.bytes.of_str(json_text)) catch {
+            err => { fail .Io { op: "write .attrs.json", err: err } }
+        }
+    }
+
+    let spec = nix_builder.sandbox_plan.build_sandbox_spec(
+        policy,
+        store,
+        available_inputs.view_of(),
+        build_dir,
+        chroot_root,
+        true,
+        nix_builder.sandbox_plan.SANDBOX_BUILD_UID,
+        nix_builder.sandbox_plan.SANDBOX_BUILD_GID,
+    )
+
+    // Stage output metadata and candidate reference list.
+    let host_staged_paths = Vec.with_capacity<str>(drv.outputs.len())
+    let out_sps = Vec.with_capacity<nix_store.store_path.StorePath>(drv.outputs.len())
+    let out_cas = Vec.with_capacity<Option<nix_store.content_address.ContentAddress>>(drv.outputs.len())
+    let candidate_refs = available_inputs.clone()
+    let env_map = benv.env.clone()
+
+    for i in 0..drv.outputs.len() {
+        let named = drv.outputs[i]
+        let .Some(sp) = named.output.store_path(store, drv.name, named.name) catch {
+            err => { fail .Derivation { err: err } }
+        } else {
+            fail .Derivation { err: .Format { message: "floating/deferred output '${named.name}' unsupported in sandbox runner" } }
+        }
+        host_staged_paths.push(nix_util.fs_nar.join_path(stage_dir, named.name))
+        let _ = env_map.insert(named.name.clone(), nix_util.fs_nar.join_path(SANDBOX_OUTPUT_MOUNT, named.name))
+        out_sps.push(sp.clone())
+        candidate_refs.push(sp.clone())
+        let ca_opt: Option<nix_store.content_address.ContentAddress> = match named.output {
+            .CAFixed { ca } => .Some(ca.clone())
+            _ => .None
+        }
+        out_cas.push(ca_opt)
+    }
+
+    // Mount every declared local store input read-only inside `/bnix-inputs/<base>`.
+    let ro_inputs = Vec.with_capacity<(str, str)>(available_inputs.len())
+    for k in 0..available_inputs.len() {
+        let isp = available_inputs[k]
+        let host_input = nix_util.fs_nar.join_path(store_root, isp.base_name)
+        let rel_target = nix_util.fs_nar.join_path(SANDBOX_INPUTS_REL, isp.base_name)
+        ro_inputs.push((host_input, rel_target.clone()))
+        let _ = env_map.insert("NIX_INPUT_${k}", "/${rel_target}")
+    }
+
+    let use_pivot = tools.pivot_root is .Some(_)
+    let cmd = build_sandbox_command(
+        tools,
+        spec,
+        stage_dir,
+        ro_inputs.view_of(),
+        env_map,
+        drv.builder,
+        drv.args.view_of(),
+        use_pivot,
+    )
+
+    let output = std.sys.Process.run_status(cmd) catch {
+        err => { fail .Io { op: "spawn sandbox '${drv.builder}'", err: err } }
+    }
+    let log = "${output.stdout}${output.stderr}"
+    if !nix_util.processes.status_ok(output.status) {
+        if output.stderr.contains(SETUP_FAIL_PREFIX) {
+            fail .Unavailable { reason: nix_util.util.trim(log, " \t\r\n") }
+        }
+        fail .BuilderFailed { drv_name: drv.name.clone(), status: output.status, log: log }
+    }
+
+    let results = Vec.with_capacity<nix_builder.output_scanner.ScannedOutput>(drv.outputs.len())
+    for i in 0..drv.outputs.len() {
+        let named = drv.outputs[i]
+        let scanned = nix_builder.output_scanner.scan_and_verify_output(
+            named.name,
+            out_sps[i],
+            host_staged_paths[i],
+            candidate_refs,
+            out_cas[i],
+        ) catch {
+            err => { fail .OutputScan { err: err } }
+        }
+        let final_path = nix_util.fs_nar.join_path(store_root, out_sps[i].base_name)
+        nix_builder.output_scanner.canonicalise_and_promote(host_staged_paths[i], final_path) catch {
+            err => { fail .OutputScan { err: err } }
+        }
+        results.push(scanned)
+    }
+
+    nix_builder.local_builder.BuildOutcome {
+        drv_name: drv.name.clone(),
+        policy: policy,
+        status: output.status,
+        build_log: log,
+        outputs: results,
+    }
+}

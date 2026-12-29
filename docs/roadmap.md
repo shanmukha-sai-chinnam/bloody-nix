@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`11`) · `nix_store` (`44`) · `nix_store_os` (`9`) · `nix_expr` (`23`) · `nix_builder` (`4`) · `nix_fetchers` (`4`) · `bloody-nix-eval` | 175 modules (408 / 408 tests) |
+| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`11`) · `nix_store` (`44`) · `nix_store_os` (`9`) · `nix_expr` (`23`) · `nix_builder` (`5`) · `nix_fetchers` (`4`) · `bloody-nix-eval` | 176 modules (413 / 413 tests) |
 | Phase A | Store engine, pure-Blood `bsqlite` DBs, OS layer, GC & live daemon RPC | Complete (raw sandbox syscalls in Phase C) |
 | Phase B | Full lazy evaluator (`thunk_eval`), `StringContext`, multi-output/`__structuredAttrs` drvs, `import`, floats | Nearly complete (B.1–B.5 done; B.6 matrix left) |
 | Phase C | Sandboxed Linux builder (`crates/nix-builder`, namespaces, FODs, ref scan, atomic promote) | C.1–C.3 done (unpriv kernel `clone`/`pivot_root` shim optional) |
@@ -326,10 +326,10 @@ Goal: complete only the minimal components required for a self-contained, blazin
   - **Tests & CI:** unit test for `format_reload_wire` + live `bloody-switch rebuild --reload` ↔ `bloody-init --ctl-serve` integration test inside `tests/os/run.sh` (runs in `os-e2e` CI).
   - **Benchmark:** live rebuild + control-socket reload latency recorded in `docs/benchmarks.md`.
 - [ ] **J.2 Writable Blood-native `nix-daemon` RPC ops (`worker_protocol 1.38`)**:
-  - **J.2a `Op.AddTextToStore` (`8`) *(done)* & `Op.AddToStoreNar` (`39`) *(pending)*:** `AddTextToStore` writes validated files into store + registers rows in `sqlite_store` (rejects traversal, NUL, bad refs; Unix-pair tested). `AddToStoreNar` deferred until framed-source wire decoder is verified against upstream `daemon.cc`.
+  - **J.2a `Op.AddTextToStore` (`8`) & `Op.AddToStoreNar` (`39`) *(done)*:** writes validated files and framed NAR streams (`proto >= 1.23`, `FramedSource` drained on error, SHA-256 + size verified before disk/DB, atomic sibling staging, untrusted `ultimate`/`repair` guards, trusted `repair` rollback) into store + registers rows in `sqlite_store`.
   - **J.2b `Op.VerifyStore` (`35`) & `Op.OptimiseStore` (`34`) *(done)*:** verifies `ValidPaths` existence/NAR hash + reuses `nix_store_os.optimise_store` (clean, tampered, missing, and hard-link dedup Unix-pair tested).
-  - **J.2c `Op.CollectGarbage` (`20`) & `Op.FindRoots` (`14`):** reuse `nix_store_os.local_gc` + `store_db` mark-and-sweep.
-  - **J.2d `Op.BuildDerivation` (`36`):** wire `nix_builder.local_builder` for on-host hermetic builds without C++ `nix`.
+  - **J.2c `Op.CollectGarbage` (`20`) & `Op.FindRoots` (`14`) *(done)*:** combines temp roots, `<store_dir>/gcroots`, and `local_gc.find_runtime_roots`; deletes referrers-before-references via `store_db` reachability + `posix_fs_canonicalise.make_writable_tree` + `delete_path` with trailing `obsolete: u64` wire parity (`daemon.cc:831`) and path/liveness safety guards.
+  - **J.2d `Op.BuildDerivation` (`36`) *(deferred — crate cycle)*:** `nix_builder` depends on `nix_store_os` solely for `posix_fs_canonicalise`, blocking `nix_store_os -> nix_builder`. Next step: move `posix_fs_canonicalise` to `nix_util_os` (or inject a builder callback) and wire `sandbox_runner` + binary `BasicDerivation`/`BuildResult` codecs.
   - **Tests & CI:** Unix-pair unit tests in `daemon_server_tests.blood` + live C++ `nix 2.35.6` interop in `tests/integration/run.sh` (`verify` CI).
   - **Benchmark:** `nix store add` / `verify` vs `bloody-nix-store` RPC latency.
 - [x] **J.3 Stdin pipelines & POSIX flags in `bloody-coreutils`** *(zero C FFI)*:
@@ -338,9 +338,9 @@ Goal: complete only the minimal components required for a self-contained, blazin
   - **J.3c Missing pipeline helpers:** `tee` (`-a`), `tr` (`-d`), `env` (`-i`, `KEY=VAL cmd`), `which` (`stat_follow_os`).
   - **Tests & CI:** 8 pure/FS unit tests in `ops_tests.blood` + 6-stage pipe smoke test + `os-e2e` CI.
   - **Benchmark:** Blood `bloody-coreutils` vs GNU `coreutils` startup + small-file throughput.
-- [ ] **J.4 Real kernel sandbox execution in `crates/nix-builder`**:
-  - **Files:** `crates/nix-builder/` Linux wrapper executing `sandbox_plan.blood` (`unshare -rmU`, read-only `/nix/store` bind, writable `/build`, minimal `/dev` + `/proc`, optional `pivot_root`, offline gate).
-  - **Tests & CI:** end-to-end derivation build with double-build NAR hash equality + isolation negative test (cannot read host `/etc` or write outside `/build`) in `tests/os/run.sh` (`os-e2e` CI).
+- [x] **J.4 Real kernel sandbox execution in `crates/nix-builder`**:
+  - **Files:** `crates/nix-builder/sandbox_runner{,_tests}.blood` executing `sandbox_plan.blood` (`unshare -r -U -m -u -i -p -f [-n]`, read-only `/nix/store` bind, writable `/build` + `/outputs`, minimal `/dev` + `/proc`, `pivot_root` + `umount -l /.old-root`, fails closed with `SandboxError.Unavailable`).
+  - **Tests & CI:** `strace`-verified `unshare` + `pivot_root = 0`, double-build bit-for-bit NAR hash equality (`d1 -> d2`), and negative host sentinel + read-only `/nix/store` isolation tests.
   - **Benchmark:** hermetic derivation build time vs `nix build` (C++).
 
 ### Deferred

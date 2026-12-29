@@ -106,6 +106,7 @@ bloody-nix/
     │   ├── local_builder.blood
     │   ├── output_scanner.blood
     │   ├── sandbox_plan.blood
+    │   ├── sandbox_runner.blood
     │   └── *_tests.blood
     ├── nix-fetchers/
     │   ├── package.blood
@@ -394,7 +395,8 @@ bloody-nix/
 | `memory_source_accessor_json` | `nlohmann::adl_serializer` specializations | Explicit `nar_node_*`, `nar_listing_*`, `shallow_nar_listing_*` JSON codecs reusing `json_utils` + `filename.parse`; collapses `narOffset: 0` to `None` |
 | `nix_util_os.file_system_at` | `openat2`, `fchmodat2`, `memfd_create` | Isolated in `nix_util_os` (`ffi: Ffi { symbols: [] }`) using linear `std.os.DirFd`; iterative `open_dir_at_nofollow` walk + `AT_SYMLINK_NOFOLLOW` `fstatat` check |
 | `nix_util_os.stream_descriptor` | Boost.Asio `awaitable<void>` / cancellation | Isolated in `nix_util_os` using linear `AutoCloseStreamFd` wrapping `std.os.Fd`; synchronous `4096`-byte `drain_fd`, `read_exact_fd`, `write_all_fd`, `EINTR` retry, `max_bytes` guard |
-| `nix_util_os.linux_namespaces` | `unshare(CLONE_NEWNS)`, `mount(2)`, `setns(2)`, live `CLONE_NEWUSER` fork probe | Linux namespace/mount constants (verified vs glibc), `statvfs -> mount(2)` flag translation, private-mount-ns remount guard, live `/proc` namespace probe (syscalls deferred to Phase C `nix_builder`) |
+| `nix_util_os.linux_namespaces` | `unshare(CLONE_NEWNS)`, `mount(2)`, `setns(2)`, live `CLONE_NEWUSER` fork probe | Linux namespace/mount constants (verified vs glibc), `statvfs -> mount(2)` flag translation, private-mount-ns remount guard, live `/proc` namespace probe (executed via `nix_builder.sandbox_runner`) |
+| `nix_builder.sandbox_runner` | In-process `clone(2)` + `pivot_root(2)` syscalls | Executes `sandbox_plan.SandboxSpec` via `unshare` (`-r -U -m --propagation private -u -i -p -f`, `-n` for `HermeticOffline`), read-only `/nix/store` + declared inputs, writable `/build` + `/outputs`, minimal `/proc` & `/dev`, `pivot_root` + lazy unmount (or `chroot` fallback); fails closed with `SandboxError.Unavailable` |
 | `nix_store_os.uds_remote_store` | `STDERR_READ` / `STDERR_WRITE` build-hook callbacks, `AddIndirectRoot` | Isolated in `nix_store_os` using `std.sys.Unix.connect` + linear `DaemonConn`; live `worker_protocol` v1.38 handshake, `STDERR_*` loop, `IsValidPath`, `QueryPathInfo`, `QueryValidPaths`, `AddTempRoot`, streaming `NarFromPath` verified vs `nix-daemon 2.35.6` |
 | `nix_store_os.sqlite_helpers` | Repeated `sqlite3_column_*` calls | Shared typed `bsqlite.RowSet` cell decoders (`cell_str`, `cell_opt_str`, `cell_i64`, `cell_opt_i64`) reused by all 3 SQLite store modules |
 | `nix_store_os.nar_info_disk_cache_sqlite` | `sqlite3` C FFI + `Sync<State>` | On-disk `binary-cache-v8.sqlite` (`BinaryCaches`, `NARs`, `BuildTrace`, `LastPurge`) powered by pure-Blood `bsqlite` (zero C FFI); reuses `nix_store.nar_info_disk_cache` TTLs and purge floors |

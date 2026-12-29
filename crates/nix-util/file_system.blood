@@ -325,7 +325,7 @@ pub fn lstat(path: str) -> std.sys.Stat needs { std.sys.Fs } fails { FsError } {
 
 /// Returns metadata of `path`, following symlinks (ports `nix::stat`).
 pub fn stat(path: str) -> std.sys.Stat needs { std.sys.Fs } fails { FsError } {
-    std.sys.Fs.stat(path) catch {
+    std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
         err => { fail .Io { op: "getting status of", err: err } }
     }
 }
@@ -348,7 +348,7 @@ pub fn maybe_lstat(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } fails
 /// Returns `stat(path)` or `.None` on `NotFound`/`NotDir` (ports `nix::maybeStat`).
 pub fn maybe_stat(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { FsError } {
     try {
-        .Some(std.sys.Fs.stat(path)?)
+        .Some(std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?)
     } catch {
         std.sys.IoError { kind, path: ep } => {
             if kind == .NotFound || kind == .NotDir {
