@@ -76,6 +76,7 @@ bloody-nix/
     │   ├── package.blood
     │   ├── etc_builder.blood
     │   ├── generation.blood
+    │   ├── native_config.blood
     │   ├── main.blood
     │   └── *_tests.blood
     ├── bloody-nix-hash/
