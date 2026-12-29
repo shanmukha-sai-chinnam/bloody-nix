@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`12`) · `nix_store` (`44`) · `nix_store_os` (`9`) · `nix_expr` (`23`) · `nix_builder` (`5`) · `nix_fetchers` (`4`) · `bloody-nix-eval` | 177 modules (415 / 415 tests) |
+| Phase 6 | 6.1–6.6 `nix_util` (`81`) · `nix_util_os` (`12`) · `nix_store` (`44`) · `nix_store_os` (`9`) · `nix_expr` (`23`) · `nix_builder` (`5`) · `nix_fetchers` (`4`) · `bloody-nix-eval` | 178 modules (419 / 419 tests) |
 | Phase A | Store engine, pure-Blood `bsqlite` DBs, OS layer, GC & live daemon RPC | Complete (raw sandbox syscalls in Phase C) |
 | Phase B | Full lazy evaluator (`thunk_eval`), `StringContext`, multi-output/`__structuredAttrs` drvs, `import`, floats | Nearly complete (B.1–B.5 done; B.6 matrix left) |
 | Phase C | Sandboxed Linux builder (`crates/nix-builder`, namespaces, FODs, ref scan, atomic promote) | C.1–C.3 done (unpriv kernel `clone`/`pivot_root` shim optional) |
@@ -21,6 +21,9 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase G | Double-bootstrap self-hosting & chaos/sandbox test matrix (`tests/os/run.sh`) | Complete (WSL2, QEMU & 6/6 bit-for-bit self-hosting) |
 | Phase H | Working BloodyOS userland, `fetch-cache`, 13-op `daemon_server` & 29-cmd `bloody-coreutils` | Complete |
 | Phase I | Native Blood config (`--native`), JSON config (`--json`), `.bloody-units/` cache, `diff`/reload & benchmarks | Complete |
+| Phase J | Vanilla base OS (`--reload` IPC, 20-op writable `daemon_server` incl. `BuildDerivation`, stdin/POSIX `bloody-coreutils`, `unshare`+`pivot_root` sandbox) | Complete |
+| Wave K | Pure-Blood `pkg/regex` (`nix_util.regex_util`), `builtins.match`/`split`, `grep -E`/`-i`/`-v`/`-n`, `std.MmapTable` store index benchmark | Complete |
+| Wave L–O | Parallel Nix-in-Blood + BloodyOS expansion (`pkg/git`/`tar`/`zip`, remaining builtins + self-building OS recipes, `pkg/toml`/`csv`/`time`/`log`, `pkg/binfmt` + `pkg/verify`) | Planned |
 
 ## Easy — Pure Logic (18 / 18 files · 3,136 C++ lines)
 
@@ -230,7 +233,7 @@ Remaining in 6.2 (deferred POSIX/`nix-util-os`):
 
 ### 6.6 — `libcmd` / `nix` CLI *(3 CLIs live)*
 - `bloody-nix-hash` (`file`, `path`, `convert`; zero C FFI, `13/13` vs `nix 2.35.6`)
-- `bloody-nix-eval` (`--expr`, `--file`, `--json`, `--version`; zero C FFI, lazy `thunk_eval` VM, `78` builtins, verified vs `nix eval` & `250/250` diff fuzz)
+- `bloody-nix-eval` (`--expr`, `--file`, `--json`, `--version`; zero C FFI, lazy `thunk_eval` VM, `80` builtins, verified vs `nix eval` & `250/250` diff fuzz)
 - `bloody-nix-store` (`ping`, `is-valid`, `path-info [--json]`, `query-valid-paths [--substitute]`, `nar-hash [--type]`, `fetch-cache`, `daemon`; live `nix-daemon` RPC v1.38 + Blood-native server + signed cache pull)
 
 ---
@@ -256,7 +259,7 @@ Goal: **vanilla BloodyOS** — rewrite only the Nix, minimal `nixpkgs`, and NixO
 - **B.2 Syntax & interpolation:** **complete** (`${...}` interpolation, `\${`/`''$`/`'''` escapes, indented-string dedent, path literals `./`, `../`, `/abs`, `inherit`/`inherit (s)`, `with` scoping stack; verified byte-for-byte vs `nix 2.35.6`).
 - **B.3 Functions & closures:** **complete** (`x: body`, `{ a, b ? default, ... } @ args: body`, `args @ { ... }: body`, curried application, lexical capture, recursive `let`/`rec` functions; verified vs `nix 2.35.6` & `builtins.toXML`).
 - **B.4 Laziness, VM split & contexts *(done & live in `bloody-nix-eval`)*:** `string_context.blood` (`Opaque`/`DrvDeep`/`Built` + sorted `StringContext`), `ast.blood` (arena `ExprId` + spans), `parser.blood` (single-pass parser w/ `${...}` ASTs + exact `line:col` spans + shared `dedent_indented`), and `thunk_eval.blood` (memoized `ThunkId` heap, `BlackHole` `InfiniteRecursion`, shared `EnvId` chain, full `StringContext` propagation, multi-output `derivation` + `builtins.derivationStrict` + `__structuredAttrs`, transitive `inputMaskDerivation` / `unparse_masked` verified bit-for-bit on `toFile -> d1 -> d2` vs `nix 2.35.6`, multi-file ASTs + `import` incl. `default.nix` + caching, `readFile`, `pathExists`, `readDir`, real lazy `builtins.tryEval`, mutual recursion).
-- **B.5 Builtins & CLI *(done)*:** **78 builtins** (full list in [spec/syntax.md](../spec/syntax.md); auto-checked by `scripts/sync_stats.py`) + IEEE 754 `f64` arithmetic/comparisons/`floor`/`ceil` (`250/250` diff fuzz vs `nix 2.35.6`).
+- **B.5 Builtins & CLI *(done)*:** **80 builtins** (full list in [spec/syntax.md](../spec/syntax.md); auto-checked by `scripts/sync_stats.py`) + IEEE 754 `f64` arithmetic/comparisons/`floor`/`ceil` (`250/250` diff fuzz vs `nix 2.35.6`).
 - **B.6 Cross-Project Characterization & Hardening *(in progress)*:**
   - [x] Dedicated `*_tests.blood` for every module (`0` missing) and `len() -` underflow audit (`lru_cache`, `base_nix32`, `os_canon_path`).
   - [x] GitHub Actions pinned to full commit SHAs (Node 24 majors `v7`/`v6`/`v5`, 0 CI warnings).
@@ -342,6 +345,18 @@ Goal: complete only the minimal components required for a self-contained, blazin
   - **Files:** `crates/nix-builder/sandbox_runner{,_tests}.blood` executing `sandbox_plan.blood` (`unshare -r -U -m -u -i -p -f [-n]`, read-only `/nix/store` bind, writable `/build` + `/outputs`, minimal `/dev` + `/proc`, `pivot_root` + `umount -l /.old-root`, fails closed with `SandboxError.Unavailable`).
   - **Tests & CI:** `strace`-verified `unshare` + `pivot_root = 0`, double-build bit-for-bit NAR hash equality (`d1 -> d2`), and negative host sentinel + read-only `/nix/store` isolation tests.
   - **Benchmark:** hermetic derivation build time vs `nix build` (C++).
+
+### Parallel Waves K–O (Nix-in-Blood + BloodyOS)
+
+Incremental Nix language/store porting proceeds in lockstep with BloodyOS capabilities, adopting pure-Blood `std`/`pkg/` modules where measured faster or simpler while keeping crypto/TLS frozen:
+
+| Wave | Nix-in-Blood Track | BloodyOS Track | Status |
+|---|---|---|---|
+| **Wave K** | Shared `nix_util.regex_util` (`pkg/regex`), `builtins.match` & `builtins.split` (`80` builtins) | `bloody-coreutils` `grep -E`/`-i`/`-v`/`-n`, `std.MmapTable` (`nix_store_os.mmap_index`) `1,024`-key benchmark | Complete |
+| **Wave L** | `pkg/git` + `pkg/tar` + `pkg/zip` fetchers in `nix_fetchers` | Pure-Blood `os/pkgs/` source unpacking without external `tar`/`git` | Planned |
+| **Wave M** | Remaining `libexpr` builtins + `std.tasks` parallel eval/hash | Self-building OS recipes via `Op.BuildDerivation` (`36`) | Planned |
+| **Wave N** | `pkg/toml` / `pkg/csv` config parsers + `pkg/time` + `pkg/log` | Structured BloodyOS config/service telemetry & timestamped logs | Planned |
+| **Wave O** | `pkg/binfmt` ELF dependency audit + `pkg/verify` property tests | Automated rootfs closure & ABI verification gate | Planned |
 
 ### Deferred
 - Non-Linux platform backends (`darwin/` `140`, `freebsd/` `125`, `windows/` `1,805`).

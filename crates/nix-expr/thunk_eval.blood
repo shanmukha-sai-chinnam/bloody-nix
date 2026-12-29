@@ -42,6 +42,7 @@ pub enum LazyEvalError {
     IndexOutOfBounds { index: i64, len: u64 }
     EmptyList
     DepthExceeded
+    InvalidRegex { err: nix_util.regex_util.RegexError }
 }
 
 /// Formats a human-readable diagnostic message for `err`.
@@ -62,6 +63,7 @@ pub fn LazyEvalError.message(err: LazyEvalError) -> str {
         .IndexOutOfBounds { index, len } => "list index ${index} out of bounds for length ${len}"
         .EmptyList => "list is empty"
         .DepthExceeded => "maximum evaluation depth exceeded"
+        .InvalidRegex { err: r } => r.message()
     }
 }
 
@@ -462,6 +464,39 @@ priv fn eval_bindings_map(
         }
     }
     entries
+}
+
+priv fn require_regex_args(
+    mut vm: Vm,
+    args: [ThunkId],
+    span: nix_expr.lexer.Span,
+) -> (str, str, Vec<u8>, nix_expr.string_context.StringContext) needs { std.sys.Fs } fails { LazyEvalError } {
+    let rv = force_whnf(mut vm, args[0])?
+    let sv = force_whnf(mut vm, args[1])?
+    let .Str { bytes: rb, context: rctx } = rv else {
+        fail .TypeError { expected: "string", got: rv.type_name(), line: span.line, col: span.col }
+    }
+    let pat = require_utf8(rb.view_of(), "regex")?
+    if !rctx.is_empty() {
+        fail .Thrown { message: "the string '${pat}' is not allowed to refer to a store path" }
+    }
+    let .Str { bytes: sb, context: sctx } = sv else {
+        fail .TypeError { expected: "string", got: sv.type_name(), line: span.line, col: span.col }
+    }
+    let hay = require_utf8(sb.view_of(), "string")?
+    (pat, hay, sb.clone(), sctx.clone())
+}
+
+priv fn alloc_regex_groups(mut vm: Vm, groups: [Option<str>]) -> Vec<ThunkId> {
+    let out = Vec.with_capacity<ThunkId>(groups.len())
+    for i in 0..groups.len() {
+        let gval: LazyVal = match groups[i] {
+            .None => .Null
+            .Some(g) => mk_str_plain(g)
+        }
+        out.push(alloc_val(mut vm, gval))
+    }
+    out
 }
 
 priv fn apply_primop(
@@ -1164,6 +1199,37 @@ priv fn apply_primop(
         let out = Vec.with_capacity<ThunkId>(parts.len())
         for i in 0..parts.len() {
             out.push(alloc_val(mut vm, mk_str_plain(parts[i])))
+        }
+        return .List { items: out }
+    }
+    if name == "match" {
+        let (pat, hay, _, _) = require_regex_args(mut vm, args, span)?
+        let res = nix_util.regex_util.match_full_ere(pat, hay) catch {
+            err => { fail .InvalidRegex { err: err } }
+        }
+        match res {
+            .None => { return .Null }
+            .Some(groups) => { return .List { items: alloc_regex_groups(mut vm, groups.view_of()) } }
+        }
+    }
+    if name == "split" {
+        let (pat, hay, sb, sctx) = require_regex_args(mut vm, args, span)?
+        let parts = nix_util.regex_util.split_ere(pat, hay) catch {
+            err => { fail .InvalidRegex { err: err } }
+        }
+        if parts.len() == 1u64 {
+            let out = Vec.with_capacity<ThunkId>(1u64)
+            out.push(alloc_val(mut vm, .Str { bytes: sb, context: sctx }))
+            return .List { items: out }
+        }
+        let out = Vec.with_capacity<ThunkId>(parts.len())
+        for i in 0..parts.len() {
+            match parts[i] {
+                .Text { value } => { out.push(alloc_val(mut vm, mk_str_plain(value))) }
+                .Match { groups } => {
+                    out.push(alloc_val(mut vm, .List { items: alloc_regex_groups(mut vm, groups.view_of()) }))
+                }
+            }
         }
         return .List { items: out }
     }
@@ -2389,6 +2455,8 @@ pub fn new_vm_with_dir(move ast: nix_expr.ast.Ast, base_dir: str, fs_enabled: bo
     register_primop(mut vm, mut builtins, "sort", 2u64)
     register_primop(mut vm, mut builtins, "concatStringsSep", 2u64)
     register_primop(mut vm, mut builtins, "replaceStrings", 3u64)
+    register_primop(mut vm, mut builtins, "match", 2u64)
+    register_primop(mut vm, mut builtins, "split", 2u64)
     register_primop(mut vm, mut builtins, "baseNameOf", 1u64)
     register_primop(mut vm, mut builtins, "dirOf", 1u64)
     register_primop(mut vm, mut builtins, "compareVersions", 2u64)

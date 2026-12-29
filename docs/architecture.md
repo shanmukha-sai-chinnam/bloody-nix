@@ -280,6 +280,7 @@ bloody-nix/
     ├── position.blood
     ├── posix_source_accessor.blood
     ├── processes.blood
+    ├── regex_util.blood
     ├── repair_flag.blood
     ├── serialise.blood
     ├── signals.blood

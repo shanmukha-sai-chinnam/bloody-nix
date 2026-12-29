@@ -1,0 +1,116 @@
+namespace nix_util.regex_util
+
+// Shared pure-Blood POSIX ERE helper backed by `pkg/regex` (zero C FFI).
+// Reused by `nix_expr` (`builtins.match` / `builtins.split`) and
+// `bloody-coreutils` (`grep -E` / `-i`).
+
+/// Errors raised when compiling a POSIX ERE pattern.
+@derive(Eq, Show)
+pub enum RegexError {
+    InvalidPattern { pattern: str, reason: str }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn RegexError.message(err: RegexError) -> str {
+    match err {
+        .InvalidPattern { pattern, reason } => "invalid regular expression '${pattern}': ${reason}"
+    }
+}
+
+/// A single non-overlapping split segment returned by `split_ere`.
+@derive(Eq, Show)
+pub enum SplitPart {
+    Text { value: str }
+    Match { groups: Vec<Option<str>> }
+}
+
+/// Compiles a POSIX Extended Regular Expression with leftmost-longest semantics.
+/// When `icase` is true, uses `Dialect.Default` with inline `(?i)` since POSIX ERE rejects inline flags.
+pub fn compile_ere(pattern: str, icase: bool) -> regex.Matcher fails { RegexError } {
+    let effective = if icase { "(?i)${pattern}" } else { pattern.clone() }
+    let dialect: regex.Dialect = if icase { .Default } else { .PosixEre }
+    let opts = regex.CompileOptions {
+        unicode: true,
+        ucp: false,
+        word: false,
+        budget: .ConstBounded,
+        longest: true,
+        dialect: dialect,
+    }
+    regex.Matcher.compile(effective, opts) catch {
+        err => { fail .InvalidPattern { pattern: pattern.clone(), reason: "${err}" } }
+    }
+}
+
+/// Returns `true` if `pattern` matches anywhere inside `haystack`.
+pub fn is_match_ere(pattern: str, haystack: str, icase: bool) -> bool fails { RegexError } {
+    let m = compile_ere(pattern, icase)?
+    regex.is_match(m, haystack)
+}
+
+/// Matches `pattern` against the ENTIRE `haystack` (matching Nix `builtins.match`).
+/// Returns `.None` if no full match, or `.Some(capture_groups)` (excluding group 0).
+pub fn match_full_ere(pattern: str, haystack: str) -> Option<Vec<Option<str>>> fails { RegexError } {
+    let m = compile_ere(pattern, false)?
+    let .Some(caps) = regex.Matcher.captures(m, haystack) else {
+        return .None
+    }
+    let .Some(whole) = regex.Captures.get(caps, 0u64) else {
+        return .None
+    }
+    if whole.lo != 0u64 || whole.hi != haystack.len() {
+        // Retry with explicit full-string anchors so `foo|foobar` matches `"foobar"`.
+        let anchored = compile_ere("^(${pattern})$", false)?
+        let .Some(acaps) = regex.Matcher.captures(anchored, haystack) else {
+            return .None
+        }
+        let .Some(awhole) = regex.Captures.get(acaps, 0u64) else {
+            return .None
+        }
+        if awhole.lo != 0u64 || awhole.hi != haystack.len() {
+            return .None
+        }
+        let n = regex.Captures.len(acaps)
+        let out = Vec.with_capacity<Option<str>>(if n > 2u64 { n - 2u64 } else { 0u64 })
+        for i in 2u64..n {
+            out.push(regex.Captures.text(acaps, haystack, i))
+        }
+        return .Some(out)
+    }
+    let n = regex.Captures.len(caps)
+    let out = Vec.with_capacity<Option<str>>(if n > 1u64 { n - 1u64 } else { 0u64 })
+    for i in 1u64..n {
+        out.push(regex.Captures.text(caps, haystack, i))
+    }
+    .Some(out)
+}
+
+/// Splits `haystack` on all non-overlapping matches of `pattern`
+/// (matching Nix `builtins.split` alternating `Text`, `Match`, `Text`, ...).
+pub fn split_ere(pattern: str, haystack: str) -> Vec<SplitPart> fails { RegexError } {
+    let m = compile_ere(pattern, false)?
+    let matches = regex.Matcher.captures_all(m, haystack)
+    let out = Vec.new<SplitPart>()
+    let cursor: u64 = 0u64
+    let hay_len = haystack.len()
+
+    for i in 0..matches.len() {
+        let caps = matches[i]
+        let .Some(whole) = regex.Captures.get(caps, 0u64) else {
+            continue
+        }
+        if whole.lo < cursor {
+            continue
+        }
+        out.push(.Text { value: haystack[cursor..whole.lo].clone() })
+        let n = regex.Captures.len(caps)
+        let groups = Vec.with_capacity<Option<str>>(if n > 1u64 { n - 1u64 } else { 0u64 })
+        for g in 1u64..n {
+            groups.push(regex.Captures.text(caps, haystack, g))
+        }
+        out.push(.Match { groups: groups })
+        cursor = whole.hi
+    }
+    out.push(.Text { value: haystack[cursor..hay_len].clone() })
+    out
+}

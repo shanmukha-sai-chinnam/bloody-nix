@@ -27,7 +27,7 @@ blood build bloody_nix_hash.main --release -o dist/bloody-nix-hash
 
 | Package | Role | Verification |
 |---|---|---|
-| `nix_util` | 80 modules — zero-FFI `libutil` (full inventory in [roadmap](roadmap.md)) | 219 / 219 passing |
+| `nix_util` | 81 modules — zero-FFI `libutil` (full inventory in [roadmap](roadmap.md)) | 222 / 222 passing |
 | `nix_util_os` | Tier C OS-isolated `libutil` (`11` modules) | included in suite |
 | `nix_store` | Zero-FFI `libstore` crate (`44` modules): paths, NAR/CA, ATerm, protocols, caches | included in suite |
 | `nix_store_os` | Tier C store OS layer: live `uds_remote_store`, `flock`, pure-Blood `bsqlite` DBs | included in suite |

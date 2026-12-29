@@ -343,26 +343,42 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio 
         return 0u8
     }
     if cmd == "grep" {
-        if args.len() < 2u64 { std.sys.Stdio.eprintln("error: grep requires <pattern> [file...]"); return 2u8 }
-        let pattern = args[1]
-        if args.len() == 2u64 {
+        let (opts, idx) = bloody_coreutils.ops.parse_grep_flags(args.view_of()) catch {
+            err => { std.sys.Stdio.eprintln("grep: ${err.message()}"); return 2u8 }
+        }
+        if idx >= args.len() {
+            std.sys.Stdio.eprintln("error: grep requires [-Eivn] <pattern> [file...]")
+            return 2u8
+        }
+        let pattern = args[idx]
+        if opts.extended {
+            bloody_coreutils.ops.validate_grep_regex(pattern, opts.ignore_case) catch {
+                err => { std.sys.Stdio.eprintln("grep: ${err.message()}"); return 2u8 }
+            }
+        }
+        let first_file = idx + 1u64
+        if first_file >= args.len() {
             let text = bloody_coreutils.ops.read_stdin_text() catch {
                 err => { std.sys.Stdio.eprintln("grep: ${err.message()}"); return 2u8 }
             }
-            let hits = bloody_coreutils.ops.grep_literal(text, pattern)
+            let hits = bloody_coreutils.ops.grep_lines(text, pattern, opts) catch {
+                err => { std.sys.Stdio.eprintln("grep: ${err.message()}"); return 2u8 }
+            }
             for i in 0u64..hits.len() {
                 std.sys.Stdio.write_out("${hits[i]}\n")?
             }
             return if hits.len() > 0u64 { 0u8 } else { 1u8 }
         }
-        let multi = args.len() > 3u64
+        let multi = args.len() - first_file > 1u64
         let any_hit = false
-        for fi in 2u64..args.len() {
+        for fi in first_file..args.len() {
             let p = args[fi]
             let text = bloody_coreutils.ops.read_input_text(p) catch {
                 err => { std.sys.Stdio.eprintln("grep: ${err.message()}"); return 2u8 }
             }
-            let hits = bloody_coreutils.ops.grep_literal(text, pattern)
+            let hits = bloody_coreutils.ops.grep_lines(text, pattern, opts) catch {
+                err => { std.sys.Stdio.eprintln("grep: ${err.message()}"); return 2u8 }
+            }
             if hits.len() > 0u64 { any_hit = true }
             for i in 0u64..hits.len() {
                 if multi {
