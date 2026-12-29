@@ -153,12 +153,47 @@ for spec in \
     echo "DIFF: ${spec##*:}  stage1=$h1  stage2=$h2" >&2
     echo "  sizes: stage1=$(stat -c '%s' "$s1") stage2=$(stat -c '%s' "$s2")" >&2
     if command -v readelf >/dev/null 2>&1; then
-      diff -u <(readelf -SW "$s1" 2>/dev/null) <(readelf -SW "$s2" 2>/dev/null) | head -n 40 >&2 || true
-      diff -u <(readelf -n "$s1" 2>/dev/null) <(readelf -n "$s2" 2>/dev/null) | head -n 20 >&2 || true
+      python3 -B - "$s1" "$s2" >&2 <<'PY'
+import re, subprocess, sys
+def sections(p):
+    out = subprocess.check_output(["readelf", "-SW", p], text=True, errors="replace")
+    res = {}
+    for line in out.splitlines():
+        m = re.match(r"\s*\[\s*\d+\]\s+(\S+)\s+\S+\s+[0-9a-f]+\s+[0-9a-f]+\s+([0-9a-f]+)", line)
+        if m:
+            res[m.group(1)] = int(m.group(2), 16)
+    return res
+a, b = sections(sys.argv[1]), sections(sys.argv[2])
+for k in sorted(set(a) | set(b)):
+    va, vb = a.get(k, -1), b.get(k, -1)
+    if va != vb:
+        print(f"  sec {k}: stage1={va:#x} stage2={vb:#x} delta={vb-va:+d}")
+for label, args in [("interp", ["-p", ".interp"]), ("comment", ["-p", ".comment"]), ("needed", ["-d"])]:
+    oa = subprocess.check_output(["readelf", *args, sys.argv[1]], text=True, errors="replace")
+    ob = subprocess.check_output(["readelf", *args, sys.argv[2]], text=True, errors="replace")
+    if oa != ob:
+        print(f"  diff {label}:")
+        sa, sb = set(oa.splitlines()), set(ob.splitlines())
+        for l in sorted(sa - sb)[:10]:
+            print(f"    - {l.strip()}")
+        for l in sorted(sb - sa)[:10]:
+            print(f"    + {l.strip()}")
+PY
     fi
-    if command -v cmp >/dev/null 2>&1; then
-      echo "  first diffs (cmp -l):" >&2
-      cmp -l "$s1" "$s2" 2>/dev/null | head -n 16 >&2 || true
+    if command -v strings >/dev/null 2>&1; then
+      python3 -B - "$s1" "$s2" >&2 <<'PY'
+import subprocess, sys
+def strs(p):
+    return set(subprocess.check_output(["strings", "-n", "6", p], text=True, errors="replace").splitlines())
+a, b = strs(sys.argv[1]), strs(sys.argv[2])
+only_a = sorted(a - b)
+only_b = sorted(b - a)
+print(f"  strings: only_stage1={len(only_a)} only_stage2={len(only_b)}")
+for l in only_a[:12]:
+    print(f"    - {l}")
+for l in only_b[:12]:
+    print(f"    + {l}")
+PY
     fi
     MISMATCH=1
   fi
