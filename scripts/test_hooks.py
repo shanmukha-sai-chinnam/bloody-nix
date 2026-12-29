@@ -78,7 +78,17 @@ def main() -> None:
         assert subprocess.run([sys.executable, "-B", vs, "write", td], stdout=subprocess.DEVNULL).returncode == 0
         assert run_hook("stop_gate.py", {"continuationActive": False, "fullyIdle": True, "terminationReason": "NO_TOOL_CALL", "workspacePaths": [td]}) == {}
 
-    # 6. pre_invocation_drift.py returns {} when clean or invocationNum != 0.
+    # 6. Subagent worktrees skip sync_stats/verify_stamp on commit/stop (still enforced on push/parent).
+    with tempfile.TemporaryDirectory(prefix="subagent-test-") as swt:
+        subprocess.check_call(["git", "init", "-b", "feat/sub"], cwd=swt, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        (pathlib.Path(swt) / "scripts").mkdir()
+        (pathlib.Path(swt) / "scripts" / "sync_stats.py").write_text("import sys; sys.exit(1)\n", encoding="utf-8")
+        (pathlib.Path(swt) / "foo.blood").write_text("pub fn f() -> u64 { 1 }\n", encoding="utf-8")
+        assert run_hook("safety_gate.py", cmd_payload("git commit -m x", ws=swt)).get("decision") == "allow"
+        assert run_hook("safety_gate.py", cmd_payload("git push origin feat/sub", ws=swt)).get("decision") == "deny"
+        assert run_hook("stop_gate.py", {"continuationActive": False, "fullyIdle": True, "terminationReason": "NO_TOOL_CALL", "workspacePaths": [swt]}) == {}
+
+    # 7. pre_invocation_drift.py returns {} when clean or invocationNum != 0.
     assert run_hook("pre_invocation_drift.py", {"invocationNum": 0}) == {}
     assert run_hook("pre_invocation_drift.py", {"invocationNum": 1}) == {}
 

@@ -69,6 +69,19 @@ jobs:
   sanitizers:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: guard
+            cmd: blood test --engine native --release --guard
+          - lane: ubsan
+            cmd: blood test --engine native --release --ubsan
+          - lane: asan
+            cmd: blood test --engine native --release --asan
+          - lane: fuzz
+            cmd: blood test --engine vm -k "fuzz:"
+    name: sanitizers (${{ matrix.lane }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -87,17 +100,8 @@ jobs:
           blood-archive: ${{ env.BLOOD_ARCHIVE }}
           blood-sha256: ${{ env.BLOOD_SHA256 }}
 
-      - name: Run memory-guard lane
-        run: blood test --engine native --release --guard
-
-      - name: Run UBSan lane
-        run: blood test --engine native --release --ubsan
-
-      - name: Run ASan lane
-        run: blood test --engine native --release --asan
-
-      - name: Run VM deterministic fuzz lane
-        run: blood test --engine vm -k "fuzz:"
+      - name: Run ${{ matrix.lane }} lane
+        run: ${{ matrix.cmd }}
 
   os-e2e:
     runs-on: ubuntu-latest
@@ -143,7 +147,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang cpio qemu-system-x86
 
+      - name: Cache Linux bzImage
+        id: cache-kernel
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: /tmp/bloody-kernel/bzImage
+          key: bloody-bzimage-${{ runner.os }}-x86_64-${{ hashFiles('flake.nix') }}
+
       - name: Install Nix (to fetch cached Linux bzImage)
+        if: steps.cache-kernel.outputs.cache-hit != 'true'
         uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
         with:
           extra_nix_config: |
@@ -159,8 +171,12 @@ jobs:
       - name: Build BloodyOS QEMU initramfs
         run: ./scripts/build_rootfs.sh --target qemu-x86_64 --out dist/os
 
-      - name: Fetch Linux bzImage and run QEMU serial boot smoke test
+      - name: Fetch Linux bzImage (on miss) and run QEMU serial boot smoke test
         run: |
           set -euo pipefail
-          KERNEL="$(nix build --no-link --print-out-paths nixpkgs#linuxPackages.kernel)/bzImage"
-          BLOODY_KERNEL="$KERNEL" ./scripts/test_qemu.sh
+          mkdir -p /tmp/bloody-kernel
+          if [ ! -f /tmp/bloody-kernel/bzImage ]; then
+            KERNEL="$(nix build --no-link --print-out-paths nixpkgs#linuxPackages.kernel)/bzImage"
+            cp "$KERNEL" /tmp/bloody-kernel/bzImage
+          fi
+          BLOODY_KERNEL=/tmp/bloody-kernel/bzImage ./scripts/test_qemu.sh
