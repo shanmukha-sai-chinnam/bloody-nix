@@ -2,28 +2,27 @@
 
 ## Blood `0.0.26` (`--release --lto thin`) vs `nix 2.35.6`
 
-Measured on NixOS-WSL · `blood 0.0.26 (#9278c48e, store vintage #33f2e756)` · `nix 2.35.6` · `clang 21.1.8` (single warm-up run followed by `n = 30` sequential invocations for CLIs, `n = 10` for the Nix rebuild baseline; measures process startup + execution).
+Measured on NixOS-WSL · `blood 0.0.26 (#9278c48e, store vintage #33f2e756)` · `nix 2.35.6` · `clang 21.1.8` (single warm-up run followed by `n = 30` sequential invocations for CLIs/coreutils, `n = 10` for the Nix rebuild baseline; measures process startup + execution).
 
-| Workload | `nix 2.35.6` | `bloody-nix` (`--lto thin`) | Ratio |
+| Workload | Baseline (C++ / GNU) | `bloody-nix` (`--lto thin`) | Ratio |
 |---|---:|---:|---:|
-| `eval --json --expr ...` (`30×`) | 16.93 ms *(med)* | **0.57 ms** *(med)* | **29.8× faster** |
-| `eval --json --file os/targets/wsl-x86_64/config.nix` (`30×`) | 16.46 ms *(med)* | **0.81 ms** *(med)* | **20.2× faster** |
-| `hash path --type sha256 --sri os/modules` (`30×`) | 16.05 ms *(med)* | **0.52 ms** *(med)* | **30.8× faster** |
-| `hash path --type blake3 --sri os/modules` (`30×`) | *(flag disabled by default)* | **0.54 ms** *(med)* | — |
+| `eval --json --expr ...` (`30×`) | 19.23 ms *(`nix 2.35.6`)* | **0.50 ms** *(med)* | **38.7× faster** |
+| `eval --json --file os/targets/wsl-x86_64/config.nix` (`30×`) | 18.98 ms *(`nix 2.35.6`)* | **0.76 ms** *(med)* | **24.9× faster** |
+| `hash path --type sha256 --sri os/modules` (`30×`) | 18.66 ms *(`nix 2.35.6`)* | **0.53 ms** *(med)* | **35.5× faster** |
+| `wc -l` (`600`-line pipe, `30×`) | 1.33 ms *(GNU `coreutils`)* | **0.46 ms** *(`bloody-coreutils`)* | **2.9× faster** |
+| `sort -u` (`600`-line pipe, `30×`) | 1.44 ms *(GNU `coreutils`)* | **0.58 ms** *(`bloody-coreutils`)* | **2.5× faster** |
 
 ### Rebuild Benchmarks: `bloody-switch rebuild` vs `nix eval` + `/etc` + `nix hash path`
 
-Compares end-to-end `bloody-switch rebuild` (evaluating config, rendering & content-addressing 11 `/etc` files into `<store>/.bloody-units/`, hard-linking generation tree, switching profile + `/etc` symlinks) against an equivalent Python loop calling `nix eval --json --file`, writing the 11 `/etc` files, and running `nix hash path --type sha256`:
+Compares end-to-end `bloody-switch rebuild` (evaluating config, rendering & content-addressing 12 `/etc` files into `<store>/.bloody-units/`, hard-linking generation tree, switching profile + `/etc` symlinks) against an equivalent Python loop calling `nix eval --json --file`, writing 11 `/etc` files, and running `nix hash path --type sha256`:
 
-| Mode | Median / Run | vs Nix Baseline (`34.45 ms`) | Unit Cache / Notes |
+| Mode | Median / Run | vs Nix Baseline (`37.06 ms`) | Unit Cache / Notes |
 |---|---:|---:|---|
-| `nix eval` + write 11 `/etc` + `nix hash path` (`10×`) | 34.45 ms | 1.0× | baseline (no profile/symlink swap) |
-| `bloody-switch rebuild` cold (`.nix`) | **9.23 ms** | **3.7× faster** | `written=11, reused=0, linked=11` |
-| `bloody-switch rebuild` 1-field edit (`.nix`, hostname) | **5.96 ms** | **5.8× faster** | `written=3, reused=8` (hard-linked) |
-| `bloody-switch rebuild` no-op (`.nix`, `30×`) | **0.88 ms** | **39.2× faster** | `unchanged (generation 1)` — skips writes & links |
-| `bloody-switch rebuild` no-op (`--native`, `30×`) | **0.56 ms** | **61.6× faster** | zero `.nix` evaluation |
-| `bloody-switch rebuild --dry-run` (`.nix`, `30×`) | **0.80 ms** | — | 11 `/etc` files hashed |
-| `bloody-switch rebuild --dry-run --native` (`30×`) | **0.47 ms** | — | 11 `/etc` files hashed |
+| `nix eval` + write 11 `/etc` + `nix hash path` (`10×`) | 37.06 ms | 1.0× | baseline (no profile/symlink swap) |
+| `bloody-switch rebuild` cold (`.nix`) | **7.78 ms** | **4.8× faster** | full gen 1 build + link |
+| `bloody-switch rebuild` 1-field edit (`.nix`, hostname) | **6.24 ms** | **5.9× faster** | incremental hard-link reuse |
+| `bloody-switch rebuild` no-op (`.nix`, `30×`) | **0.84 ms** | **44.0× faster** | skips writes & links |
+| `bloody-switch rebuild` no-op (`--native`, `30×`) | **0.51 ms** | **72.3× faster** | zero `.nix` evaluation |
 
 ### Blood `0.0.26` `std` Module Micro-Benchmarks (`--release`, `std.perf.now_ns`)
 

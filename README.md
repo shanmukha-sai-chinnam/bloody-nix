@@ -23,9 +23,22 @@
 
 ## Highlights
 
-- **175 modules · 407 / 407 library tests** (`422 / 422` total workspace tests) across 7 library crates (`nix_util`, `nix_util_os`, `nix_store`, `nix_store_os`, `nix_expr`, `nix_builder`, `nix_fetchers`), `78` builtins, and zero C FFI in the pure crates.
-- **Verified parity** vs `nix 2.35.6` — live 13-op `nix-daemon` RPC (`worker_protocol 1.38`), pure-Blood `bsqlite` DBs, exact NAR/SRI hashes, and `250/250` differential eval fuzz.
-- **Vanilla BloodyOS** — only the Nix, minimal `nixpkgs`, and NixOS layers needed to boot a blazing-fast, declarative, reproducible base OS in Blood (`20M` WSL2 tarball, QEMU Linux `6.18.68` in `~3s`, 29-cmd zero-FFI `bloody-coreutils`, `bloody-init` live control socket, `0.56–9.23 ms` `bloody-switch rebuild`/`diff`, **6/6 bit-for-bit** double-bootstrap on Blood `0.0.26`).
+- **176 modules · 412 / 412 library tests** (`432 / 432` total workspace tests) across 7 library crates (`nix_util`, `nix_util_os`, `nix_store`, `nix_store_os`, `nix_expr`, `nix_builder`, `nix_fetchers`), `78` builtins, and zero C FFI in the pure crates.
+- **Verified parity** vs `nix 2.35.6` — Blood-native `nix-daemon` RPC (`worker_protocol 1.38`), pure-Blood `bsqlite` DBs, `gzip`/`zstd`/`brotli`/`xz` compression, exact NAR/SRI hashes, and `diff_fuzz.py` parity.
+- **Vanilla BloodyOS** — only the Nix, minimal `nixpkgs`, and NixOS layers needed to boot a declarative, reproducible base OS in Blood (`20M` WSL2 tarball, QEMU Linux `6.18.68` in `~3s`, stdin-pipelined zero-FFI `bloody-coreutils`, kernel `unshare`+`pivot_root` sandbox builder, `bloody-init` live control socket, **6/6 bit-for-bit** double-bootstrap on Blood `0.0.26`).
+
+## Benchmarks (Blood `0.0.26` vs C++ / GNU)
+
+Median of `30` runs (`10` for Nix rebuild baseline) on NixOS-WSL (`--release --lto thin`, process startup + execution; full methodology in [docs/benchmarks.md](docs/benchmarks.md)):
+
+| Workload | Baseline (C++ / GNU) | Blood `0.0.26` | Speedup |
+|---|---:|---:|---:|
+| `eval --json --expr` | `19.23 ms` (`nix 2.35.6`) | **`0.50 ms`** | **`38.7×` faster** |
+| `eval --json --file wsl-x86_64/config.nix` | `18.98 ms` (`nix 2.35.6`) | **`0.76 ms`** | **`24.9×` faster** |
+| `hash path --type sha256 --sri os/modules` | `18.66 ms` (`nix 2.35.6`) | **`0.53 ms`** | **`35.5×` faster** |
+| `wc -l` / `sort -u` (`600`-line pipe) | `1.33` / `1.44 ms` (GNU `coreutils`) | **`0.46` / `0.58 ms`** | **`2.9×` / `2.5×` faster** |
+| `bloody-switch rebuild` cold / 1-field edit | `37.06 ms` (`nix` baseline) | **`7.78` / `6.24 ms`** | **`4.8×` / `5.9×` faster** |
+| `bloody-switch rebuild` no-op (`.nix` / `--native`) | `37.06 ms` (`nix` baseline) | **`0.84` / `0.51 ms`** | **`44.0×` / `72.3×` faster** |
 
 ## Status
 
