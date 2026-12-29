@@ -61,7 +61,7 @@ Goal: finish the **Nix language port** and a **working Blood-only base OS** — 
 | Milestone | Scope | Status |
 |---|---|---|
 | **M1 — Nix Language Core** | `NIX_PATH`, `getContext`/`appendContext`/`readFileType`/`findFile`/`genericClosure`/`hashFile`/`fromTOML`/`unsafeGetAttrPos`/`convertHash` (`100/116` builtins) | Complete (offline core) |
-| **M2 — Eval → Build OS Loop** | `bloody-nix-store build <file.nix\|file.drv>` (recursive `input_drvs` DAG), `os/targets/*/config.blood`, `os/bloody.lock`, `bloody-switch init-config`, `pkg_manifest` | Complete (`build` DAG + `config.blood` done; drop `os/*.nix` in M3) |
+| **M2 — Eval → Build OS Loop** | `bloody-nix-store build <file.nix\|file.drv>` (recursive `input_drvs` DAG), `os/targets/*/config.blood`, `os/bloody.lock`, `bloody-switch init-config`, `0` runtime `*.nix` in shipped BloodyOS | **Complete** |
 | **M3 — Pure-Blood Rootfs Shrink** | `bloody-coreutils` (`tar`, `gzip`/`gunzip`/`zcat`, `diff`, `find`, `sed`) + Blood `bloody-stage1` (drops GNU `coreutils` & external archive tools) | `tar`/`gzip`/`gunzip`/`zcat` done; rootfs switch next |
 
 **Kept as system boundary:** Linux kernel, `glibc`, `clang`/`lld`, TLS/crypto (`curl`/`openssl`/`ssh` — frozen), `busybox ash`, `ip`/`dhcpcd`.
