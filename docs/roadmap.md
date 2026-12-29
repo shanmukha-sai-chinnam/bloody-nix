@@ -24,7 +24,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase J | Vanilla base OS (`--reload` IPC, 20-op writable `daemon_server` incl. `BuildDerivation`, stdin/POSIX `bloody-coreutils`, `unshare`+`pivot_root` sandbox) | Complete |
 | Wave K | Pure-Blood `pkg/regex` (`nix_util.regex_util`), `builtins.match`/`split`, `grep -E`/`-i`/`-v`/`-n`, `std.MmapTable` store index benchmark | Complete |
 | Wave L | Pure-Blood `pkg/tar` writer, `pkg/zip`, `pkg/git` (`git_fetcher`), unified `archive_fetcher`, `bloody-nix-store fetch-archive` / `fetch-git` | Complete |
-| Wave M–O | Parallel Nix-in-Blood + BloodyOS expansion (remaining builtins + self-building OS recipes, `pkg/toml`/`csv`/`time`/`log`, `pkg/binfmt` + `pkg/verify`) | Planned |
+| M1–M3 | Focused finish: Nix lang core (`NIX_PATH`, primops, `functional/lang/`), eval→build OS loop, pure-Blood rootfs shrink (no `nixpkgs`) | Next |
 
 ## Easy — Pure Logic (18 / 18 files · 3,136 C++ lines)
 
@@ -355,9 +355,24 @@ Incremental Nix language/store porting proceeds in lockstep with BloodyOS capabi
 |---|---|---|---|
 | **Wave K** | Shared `nix_util.regex_util` (`pkg/regex`), `builtins.match` & `builtins.split` (`80` builtins) | `bloody-coreutils` `grep -E`/`-i`/`-v`/`-n`, `std.MmapTable` (`nix_store_os.mmap_index`) `1,024`-key benchmark | Complete |
 | **Wave L** | `pkg/tar` writer (`nix_util.tar_writer`), `pkg/zip` (`nix_util.zipfile`), `pkg/git` (`nix_fetchers.git_fetcher`) | Unified `archive_fetcher` (`.tar*`/`.zip`, `strip_root`, pre-write `narHash`) + `bloody-nix-store fetch-archive` / `fetch-git` | Complete |
-| **Wave M** | Remaining `libexpr` builtins + `std.tasks` parallel eval/hash | Self-building OS recipes via `Op.BuildDerivation` (`36`) | Planned |
-| **Wave N** | `pkg/toml` / `pkg/csv` config parsers + `pkg/time` + `pkg/log` | Structured BloodyOS config/service telemetry & timestamped logs | Planned |
-| **Wave O** | `pkg/binfmt` ELF dependency audit + `pkg/verify` property tests | Automated rootfs closure & ABI verification gate | Planned |
+
+### Focused Finish Plan (M1–M3 · No `nixpkgs`)
+
+Explicitly scoped to **complete Nix language parity** + **working Blood-only base OS** (no `nixpkgs` migration).
+
+- **M1 — Nix Language Core:**
+  - Wire existing `nix_expr.search_path` for `<name>` (`NIX_PATH`) resolution in `thunk_eval`.
+  - Add missing standard primops: `fromTOML` (`pkg/toml`), `readFileType`, `findFile`, `path`, `filterSource`, `hashFile`, `parseDrvName`/`compareVersions` (reuse `nix_store.names`), `splitVersion`, `seq`, `deepSeq`, `genericClosure`, `groupBy`, `partition`, `zipAttrsWith`, `functionArgs`, `intersectAttrs`, `removeAttrs`.
+  - Add context/pos builtins: `hasContext`, `getContext`, `appendContext`, `unsafeDiscardStringContext`, `unsafeGetAttrPos`.
+  - Exit gate: run `upstream/nix/tests/functional/lang/` (excluding flake/network/daemon tests) against `bloody-nix-eval`.
+- **M2 — Eval → Build OS Loop:**
+  - Wire `nix_fetchers.{archive_fetcher,git_fetcher}` into local `builtins.fetchTarball` / `builtins.fetchGit`.
+  - Add `bloody-nix-store build <file.nix>`: eval `.nix` → emit `.drv` → `Op.BuildDerivation` (`36`) in `unshare`+`pivot_root` sandbox → register in `sqlite_store` → activate via `bloody-switch`.
+- **M3 — Pure-Blood Rootfs Shrink:**
+  - Add `tar` (reuse `nix_util.{tarfile,tar_writer}`), `gzip`/`zstd`/`xz` (reuse `nix_util.compression`), `diff` (`pkg/diff`), `find`, and `sed` to `bloody-coreutils`.
+  - Replace the QEMU `bloody-stage1` initramfs mount/`switch_root` shim with a Blood binary reusing `nix_util_os.linux_namespaces`.
+  - Drop GNU `coreutils` and external archive tools from `scripts/build_rootfs.sh`.
+- **Explicit System Boundary (out of scope):** Linux kernel, `glibc`, `clang`/`lld`, TLS/crypto (`curl`/`openssl`/`ssh`, frozen by crypto/TLS policy), `busybox ash`, `ip`/`dhcpcd`, and `nixpkgs`.
 
 ### Deferred
 - Non-Linux platform backends (`darwin/` `140`, `freebsd/` `125`, `windows/` `1,805`).

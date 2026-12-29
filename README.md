@@ -54,6 +54,18 @@ Median of `30` runs (`10` for Nix rebuild baseline) on NixOS-WSL (`--release --l
 | Wave K | Pure-Blood `pkg/regex` (`nix_util.regex_util`), `builtins.match`/`split`, `grep -E`/`-i`/`-v`/`-n`, `std.MmapTable` benchmark | Complete |
 | Wave L | Pure-Blood `pkg/tar` writer, `pkg/zip`, `pkg/git` (`git_fetcher`), unified `archive_fetcher`, `bloody-nix-store fetch-archive` / `fetch-git` | Complete |
 
+### Focused Scope (No `nixpkgs` Migration)
+
+Goal: finish the **Nix language port** and a **working Blood-only base OS** — explicitly excluding `nixpkgs`.
+
+| Milestone | Scope | Status |
+|---|---|---|
+| **M1 — Nix Language Core** | `NIX_PATH` `<name>` lookup, missing core/context/`fromTOML` primops, `upstream/nix/tests/functional/lang/` matrix | Next |
+| **M2 — Eval → Build OS Loop** | `bloody-nix-store build <file.nix>` (eval → `.drv` → sandboxed `BuildDerivation` → `sqlite_store` → `bloody-switch`), `builtins.fetchTarball`/`fetchGit` | Planned |
+| **M3 — Pure-Blood Rootfs Shrink** | `bloody-coreutils` (`tar`, `gzip`/`zstd`/`xz`, `diff`, `find`, `sed`) + Blood `bloody-stage1` (drops GNU `coreutils` & external archive tools) | Planned |
+
+**Kept as system boundary:** Linux kernel, `glibc`, `clang`/`lld`, TLS/crypto (`curl`/`openssl`/`ssh` — frozen), `busybox ash`, `ip`/`dhcpcd`.
+
 ## Quick Start
 
 ```sh
