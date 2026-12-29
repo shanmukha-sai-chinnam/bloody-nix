@@ -1,11 +1,11 @@
 namespace nix_util.compression
 
-// Tests for pure-Blood `none`, `gzip`, `zstd`, and `br` (brotli) compression/decompression
-// round-trips plus NAR + Zstd/Brotli end-to-end compression (matching Nix binary caches!).
+// Tests for pure-Blood `none`, `gzip`, `zstd`, `br` (brotli), and `xz` compression/decompression
+// round-trips plus NAR + Zstd/Brotli/Xz end-to-end compression (matching Nix binary caches!).
 
-test "none, gzip, zstd, and brotli round-trip with empty and repetitive payloads" {
-    let algos: [nix_util.compression_algo.CompressionAlgo] = [.None, .Gzip, .Zstd, .Brotli]
-    let payload: [u8] = "bloody-nix bloody-nix bloody-nix bloody-nix bloody-nix 0123456789!"
+test "none, gzip, zstd, brotli, and xz round-trip with empty and repetitive payloads" {
+    let algos: [nix_util.compression_algo.CompressionAlgo] = [.None, .Gzip, .Zstd, .Brotli, .Xz]
+    let payload: [u8] = "bloody-nix bloody-nix bloody-nix bloody-nix bloody-nix bloody-nix bloody-nix bloody-nix bloody-nix bloody-nix bloody-nix bloody-nix 0123456789!"
     let empty: [u8] = []
 
     for i in 0..algos.len() {
@@ -18,7 +18,7 @@ test "none, gzip, zstd, and brotli round-trip with empty and repetitive payloads
         let c = compress(algo, payload)?
         let d = decompress(algo, c.view_of())?
         assert d.len() == payload.len()
-        assert std.text.from_utf8_slice(d.view_of())? == "bloody-nix bloody-nix bloody-nix bloody-nix bloody-nix 0123456789!"
+        assert std.text.from_utf8_slice(d.view_of())? == "bloody-nix bloody-nix bloody-nix bloody-nix bloody-nix bloody-nix bloody-nix bloody-nix bloody-nix bloody-nix bloody-nix bloody-nix 0123456789!"
         if algo != .None {
             assert c.len() < payload.len()
         }
@@ -36,6 +36,7 @@ test "decompress enforces max_out and rejects unsupported algorithms" {
         CompressionError.UnsupportedAlgo { .. } => false
         CompressionError.Gzip { .. } => false
         CompressionError.Brotli { .. } => false
+        CompressionError.Xz { .. } => false
         CompressionError.OutputTooLarge => true
     }
     assert too_big
@@ -49,24 +50,40 @@ test "decompress enforces max_out and rejects unsupported algorithms" {
         CompressionError.UnsupportedAlgo { .. } => false
         CompressionError.Gzip { .. } => false
         CompressionError.Zstd { .. } => false
+        CompressionError.Xz { .. } => false
         CompressionError.OutputTooLarge => true
     }
     assert br_too_big
 
-    let unsup = try {
-        let _ = compress(.Xz, big)?
+    let xz_compressed = compress(.Xz, big)?
+    let xz_too_big = try {
+        let _ = decompress_with_limit(.Xz, xz_compressed.view_of(), 8)?
         false
     } catch {
-        CompressionError.UnsupportedAlgo { algo } => algo == .Xz
+        CompressionError.Xz { err } => err == .OutputTooLarge
+        CompressionError.UnsupportedAlgo { .. } => false
         CompressionError.Gzip { .. } => false
         CompressionError.Zstd { .. } => false
         CompressionError.Brotli { .. } => false
+        CompressionError.OutputTooLarge => true
+    }
+    assert xz_too_big
+
+    let unsup = try {
+        let _ = compress(.Bzip2, big)?
+        false
+    } catch {
+        CompressionError.UnsupportedAlgo { algo } => algo == .Bzip2
+        CompressionError.Gzip { .. } => false
+        CompressionError.Zstd { .. } => false
+        CompressionError.Brotli { .. } => false
+        CompressionError.Xz { .. } => false
         CompressionError.OutputTooLarge => false
     }
     assert unsup
 }
 
-test "nar compressed with zstd and brotli round-trips exact sha256 digest" {
+test "nar compressed with zstd, brotli, and xz round-trips exact sha256 digest" {
     let nar = nix_util.nar.dump_string("hello nix binary cache!")
     let orig_hash = nix_util.hash.hash_bytes(.SHA256, nar.view_of())
     let zst = compress(.Zstd, nar.view_of())?
@@ -75,4 +92,7 @@ test "nar compressed with zstd and brotli round-trips exact sha256 digest" {
     let br = compress(.Brotli, nar.view_of())?
     let br_restored = decompress(.Brotli, br.view_of())?
     assert nix_util.hash.hash_bytes(.SHA256, br_restored.view_of()) == orig_hash
+    let xz_bytes = compress(.Xz, nar.view_of())?
+    let xz_restored = decompress(.Xz, xz_bytes.view_of())?
+    assert nix_util.hash.hash_bytes(.SHA256, xz_restored.view_of()) == orig_hash
 }
