@@ -133,11 +133,30 @@ if command -v unshare >/dev/null 2>&1 && command -v chroot >/dev/null 2>&1 && un
   if [[ -x "$EX/bin/ls" ]]; then
     run_chroot_probe "ls /bin" unshare -rU chroot "$EX" /bin/ls /bin
   fi
-  for tool in grep sed find xargs tar gzip curl xz zstd diff cmp patch jq less nano; do
+  for tool in grep sed find xargs curl xz zstd diff cmp patch jq less nano; do
     if [[ -x "$EX/bin/$tool" ]]; then
       run_chroot_probe "$tool --version" unshare -rU chroot "$EX" "/bin/$tool" --version
     fi
   done
+  for applet in tar gzip gunzip zcat; do
+    test -L "$EX/bin/$applet" || { echo "FAIL: /bin/$applet is not a symlink" >&2; exit 1; }
+    test "$(readlink "$EX/bin/$applet")" = "bloody-coreutils" || { echo "FAIL: /bin/$applet does not point to bloody-coreutils" >&2; exit 1; }
+  done
+  unshare -rU chroot "$EX" /bin/sh -eu -c '
+    mkdir -p /tmp/cu-arch-src/sub /tmp/cu-arch-dst
+    printf "bloody-tar-payload\n" > /tmp/cu-arch-src/hello.txt
+    printf "nested-entry\n" > /tmp/cu-arch-src/sub/nested.txt
+    /bin/tar -czf /tmp/cu-arch.tar.gz -C /tmp/cu-arch-src .
+    /bin/tar -tzf /tmp/cu-arch.tar.gz | grep -q "^hello\.txt$"
+    /bin/tar -tzf /tmp/cu-arch.tar.gz | grep -q "^sub/nested\.txt$"
+    /bin/tar -xzf /tmp/cu-arch.tar.gz -C /tmp/cu-arch-dst
+    test "$(cat /tmp/cu-arch-dst/hello.txt)" = "bloody-tar-payload"
+    test "$(cat /tmp/cu-arch-dst/sub/nested.txt)" = "nested-entry"
+    /bin/gzip -c /tmp/cu-arch-src/hello.txt > /tmp/cu-hello.txt.gz
+    test "$(/bin/gunzip -c /tmp/cu-hello.txt.gz)" = "bloody-tar-payload"
+    test "$(/bin/zcat /tmp/cu-hello.txt.gz)" = "bloody-tar-payload"
+    rm -rf /tmp/cu-arch-src /tmp/cu-arch-dst /tmp/cu-arch.tar.gz /tmp/cu-hello.txt.gz
+  '
   if [[ -x "$EX/bin/awk" ]]; then
     run_chroot_probe "awk" unshare -rU chroot "$EX" /bin/awk 'BEGIN { exit 0 }'
   fi
