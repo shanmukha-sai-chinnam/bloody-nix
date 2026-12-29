@@ -36,7 +36,7 @@ blood build bloody_nix_hash.main --release -o dist/bloody-nix-hash
 | `nix_fetchers` | Zero-FFI fetchers (`lockfile`, `cache_fetcher`, `nar_bridge`, `castore`) | included in suite |
 | `bloody_nix_hash` | Standalone CLI (`file`, `path`, `convert`; zero C FFI) | 13 / 13 vs `nix 2.35.6` |
 | `bloody_nix_eval` | Standalone CLI (`--expr`, `--file`, `--json`; zero C FFI) | `250/250` diff fuzz vs `nix eval` |
-| `bloody_nix_store` | Standalone CLI (`ping`, `is-valid`, `path-info`, `query-valid-paths`, `nar-hash`) | Exact match vs `nix 2.35.6` |
+| `bloody_nix_store` | Standalone CLI (`ping`, `is-valid`, `path-info`, `query-valid-paths`, `nar-hash`, `fetch-cache`) | Exact match vs `nix 2.35.6` + signed cache pull |
 | `bloody_switch` | Declarative OS manager (`init-etc`, `rebuild`, `switch`, `boot`, `rollback`, `list-generations`, `gc`) | Live WSL2 eval → switch → rollback |
 | `bloody_init` | Minimal PID 1 supervisor (`--boot`, `--plan`, `--check`, `--run`) | Verified in WSL2 & QEMU Linux `6.18.68` |
 
@@ -52,7 +52,7 @@ Download `bloodyos-wsl-x86_64.tar.gz` from [Releases](https://github.com/shanmuk
 ./scripts/bootstrap_check.sh                    # Stage 1 -> Stage 2 double-bootstrap (5/5 bit-for-bit SHA-256)
 ```
 
-The tarball (`16M`, bit-for-bit reproducible) self-builds generation 1 via `bloody-switch rebuild` and bundles all 5 control-plane binaries, declarative `/etc` (incl. `fstab`, `nsswitch.conf`, `profile` with `SSL_CERT_FILE`, `generateResolvConf = true`, CA bundle), `/share/bloody/os/`, static `busybox` `/bin/sh`, `mount`, GNU `coreutils`, `grep`/`sed`/`awk`/`find`/`xargs`/`tar`/`gzip`, `curl`, `ip`, glibc NSS DNS libs, and runtime ELF libs.
+The tarball (`18M`, bit-for-bit reproducible) self-builds generation 1 via `bloody-switch rebuild` and bundles all 5 control-plane binaries, declarative `/etc` (incl. `fstab`, `nsswitch.conf`, `profile` with `SSL_CERT_FILE`, `generateResolvConf = true`, CA bundle), `/share/bloody/os/`, static `busybox` `/bin/sh`, `mount`, GNU `coreutils`, `grep`/`sed`/`awk`/`find`/`xargs`/`tar`/`gzip`, `xz`/`zstd`/`bzip2`, `diff`/`cmp`/`patch`/`less`/`which`/`ps`/`free`/`jq`/`nano`, `curl`, `ip`, `ssh`, `openssl`, glibc NSS DNS libs, and runtime ELF libs.
 
 ### Import & Verify (Windows PowerShell)
 

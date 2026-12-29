@@ -229,7 +229,7 @@ Remaining in 6.2 (deferred POSIX/`nix-util-os`):
 ### 6.6 — `libcmd` / `nix` CLI *(3 CLIs live)*
 - `bloody-nix-hash` (`file`, `path`, `convert`; zero C FFI, `13/13` vs `nix 2.35.6`)
 - `bloody-nix-eval` (`--expr`, `--file`, `--json`, `--version`; zero C FFI, lazy `thunk_eval` VM, `78` builtins, verified vs `nix eval` & `250/250` diff fuzz)
-- `bloody-nix-store` (`ping`, `is-valid`, `path-info [--json]`, `query-valid-paths [--substitute]`, `nar-hash [--type]`; live `nix-daemon` RPC v1.38 verified vs `nix 2.35.6`)
+- `bloody-nix-store` (`ping`, `is-valid`, `path-info [--json]`, `query-valid-paths [--substitute]`, `nar-hash [--type]`, `fetch-cache`; live `nix-daemon` RPC v1.38 verified vs `nix 2.35.6` + signed cache pull)
 
 ---
 
@@ -300,6 +300,11 @@ Goal: a NixOS-feature-complete OS whose control plane runs **100% in Blood** ins
 - [x] External Linux `6.18.68` `bzImage` QEMU boot smoke test verified (`-cpu max`, `rdinit=/sbin/bloody-stage1`, `control-plane: with exit code 0 -> ServiceState.Stopped`, `BloodyOS init ready (PID 1)`, live `# ` serial shell in `2.97s`).
 - [x] Blood `0.0.23` CLI & build/RSS benchmarks updated vs `nix 2.35.6` in [docs/benchmarks.md](benchmarks.md) (`eval` `0.69` vs `17.90 ms`, `hash path` `0.63` vs `17.04 ms`, `store ping` `3.76` vs `22.37 ms`).
 - [x] Double-bootstrap self-hosting verified via `scripts/bootstrap_check.sh` (all 5 binaries rebuilt inside isolated BloodyOS chroot on Blood `0.0.26` with **5/5 bit-for-bit identical SHA-256s** vs Stage 1).
+
+### Phase H — Working BloodyOS Userland & Control Plane *(in progress)*
+- [x] **H.1 Essential userland packages:** bundled `xz`, `zstd`, `bzip2`, `diff`, `cmp`, `patch`, `less`, `which`, `ps`, `free`, `jq`, `nano`, `ssh`, and `openssl` into `scripts/build_rootfs.sh` (`18M` reproducible tarball; verified in isolated `unshare -rU chroot` + QEMU Linux `6.18.68`).
+- [x] **H.2 Signed binary-cache CLI:** wired `bloody-nix-store fetch-cache` reusing zero-FFI `nix_fetchers.cache_fetcher` + `nix_store.named_key`.
+- [ ] **H.3 Blood-native `nix-daemon` server loop:** serve `worker_protocol 1.38` over a Unix socket backed by `nix_store_os.store_db` + `nix_builder.local_builder`.
 
 ### Deferred
 - Non-Linux platform backends (`darwin/` `140`, `freebsd/` `125`, `windows/` `1,805`).

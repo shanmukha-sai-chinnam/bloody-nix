@@ -2,6 +2,13 @@
 
 Notable changes to `bloody-nix` and **BloodyOS**.
 
+## [v0.3.0] - 2026-12-29
+
+- **Upgraded toolchain to Blood `0.0.26`:** updated `bsqlite` lockfile, fixed 3 `v0.0.26` borrow/exhaustiveness checks (`http_binary_cache_store.blood`, `error.blood`, `pool.blood`), and verified `410/410` across VM, native, `--guard`, `--ubsan`, and `--asan` plus `7/7` VM fuzz.
+- **Double-bootstrap self-hosting (Phase G complete):** `scripts/bootstrap_check.sh` rebuilds all 5 BloodyOS binaries inside an isolated Stage 1 BloodyOS chroot and matches **5/5 SHA-256s bit-for-bit**.
+- **Working BloodyOS userland (Phase H.1, `18M` reproducible tarball):** bundled `xz`, `zstd`, `bzip2`, `diff`, `cmp`, `patch`, `less`, `which`, `ps`, `free`, `jq`, `nano`, `ssh`, and `openssl` (all verified inside `unshare -rU chroot` + QEMU Linux `6.18.68`).
+- **Signed binary-cache pull CLI (Phase H.2):** added `bloody-nix-store fetch-cache` reusing zero-FFI `nix_fetchers.cache_fetcher` + `nix_store.named_key`.
+
 ## [v0.2.0] - 2026-12-26
 
 - **QEMU Linux `6.18.68` boot verified:** added `/sbin/bloody-stage1` (mounts `devtmpfs`/`proc`/`sysfs`/`tmpfs`), `--boot`/0-arg PID 1 path in `bloody-init`, `-cpu max` in `qemu.args` (`blood` `--release` emits AVX), and `scripts/test_qemu.sh` (`2.97s` to `# ` shell).

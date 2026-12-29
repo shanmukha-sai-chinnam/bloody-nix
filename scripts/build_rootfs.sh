@@ -169,8 +169,13 @@ if [[ -n "$COREUTILS_BIN" ]]; then
   done
 fi
 
-# Bundle essential interactive POSIX tools plus curl (HTTPS) and ip (networking).
-for tool in grep sed awk find xargs tar gzip curl ip; do
+# Bundle essential interactive POSIX tools, compression, inspection, editor,
+# networking/TLS, and crypto tools (minimal working OS set, not full nixpkgs).
+for tool in \
+  grep sed awk find xargs tar gzip \
+  xz zstd bzip2 \
+  diff cmp patch less which ps free jq nano \
+  curl ip ssh openssl; do
   if [[ -e "$BIN_DIR/$tool" || -L "$BIN_DIR/$tool" ]]; then
     continue
   fi

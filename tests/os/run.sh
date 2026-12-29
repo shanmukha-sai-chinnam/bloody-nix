@@ -113,9 +113,20 @@ if command -v unshare >/dev/null 2>&1 && command -v chroot >/dev/null 2>&1 && un
   if [[ -x "$EX/bin/ls" ]]; then
     unshare -rU chroot "$EX" /bin/ls /bin >/dev/null
   fi
-  for tool in grep sed awk find xargs tar gzip curl; do
+  for tool in grep sed awk find xargs tar gzip curl xz zstd diff cmp patch jq less nano; do
     if [[ -x "$EX/bin/$tool" ]]; then
       unshare -rU chroot "$EX" "/bin/$tool" --version >/dev/null
+    fi
+  done
+  if [[ -x "$EX/bin/openssl" ]]; then
+    unshare -rU chroot "$EX" /bin/openssl version >/dev/null
+  fi
+  if [[ -x "$EX/bin/bzip2" ]]; then
+    unshare -rU chroot "$EX" /bin/bzip2 --help >/dev/null 2>&1
+  fi
+  for tool in which free; do
+    if [[ -x "$EX/bin/$tool" ]]; then
+      unshare -rU chroot "$EX" "/bin/$tool" --version >/dev/null 2>&1
     fi
   done
   if [[ -x "$EX/bin/ip" ]]; then
@@ -130,6 +141,12 @@ if command -v unshare >/dev/null 2>&1 && command -v chroot >/dev/null 2>&1 && un
   unshare -rU chroot "$EX" /bin/bloody-switch list-generations --profile /nix/var/nix/profiles/system | grep -q '^1 (current) -> '
   unshare -rU chroot "$EX" /sbin/bloody-init --check /etc/bloody/services.tsv >/dev/null
   touch "$EX/dev/null"
+  if [[ -x "$EX/bin/ssh" ]]; then
+    unshare -rmU bash -c "mount --bind /dev/null '$EX/dev/null' && chroot '$EX' /bin/ssh -V" >/dev/null 2>&1
+  fi
+  if [[ -x "$EX/bin/ps" ]]; then
+    unshare -rmU bash -c "mount --rbind /proc '$EX/proc' && chroot '$EX' /bin/ps --version" >/dev/null
+  fi
   unshare -rmU bash -c "mount --bind /dev/null '$EX/dev/null' && chroot '$EX' /sbin/bloody-init --run /etc/bloody/services.tsv" | grep -q 'ServiceState.Stopped'
   rm -f "$EX/dev/null"
   unshare -rU chroot "$EX" /bin/bloody-switch rebuild --dry-run /share/bloody/os/targets/wsl-x86_64/config.nix | grep -q '^dry-run: /nix/store/.*-bloodyos-system-0.1 '

@@ -9,12 +9,13 @@ namespace bloody_nix_store
 //   bloody-nix-store path-info [--json] <store-path>
 //   bloody-nix-store query-valid-paths [--substitute] <store-path>...
 //   bloody-nix-store nar-hash [--type md5|sha1|sha256|sha512|blake3] <store-path>
+//   bloody-nix-store fetch-cache [--store DIR] [--trusted-key NAME:BASE64]... [--no-check-sigs] <cache-dir> <hash-part>
 //   bloody-nix-store --version | --help
 
 pub const VERSION: str = "bloody-nix-store 0.1.0 (Blood 0.0.26, worker_protocol 1.38)"
 
 priv fn usage() -> str {
-    "usage:\n  bloody-nix-store ping\n  bloody-nix-store is-valid <store-path>\n  bloody-nix-store path-info [--json] <store-path>\n  bloody-nix-store query-valid-paths [--substitute] <store-path>...\n  bloody-nix-store nar-hash [--type md5|sha1|sha256|sha512|blake3] <store-path>\n  bloody-nix-store --version | --help"
+    "usage:\n  bloody-nix-store ping\n  bloody-nix-store is-valid <store-path>\n  bloody-nix-store path-info [--json] <store-path>\n  bloody-nix-store query-valid-paths [--substitute] <store-path>...\n  bloody-nix-store nar-hash [--type md5|sha1|sha256|sha512|blake3] <store-path>\n  bloody-nix-store fetch-cache [--store DIR] [--trusted-key NAME:BASE64]... [--no-check-sigs] <cache-dir> <hash-part>\n  bloody-nix-store --version | --help"
 }
 
 priv fn json_escape(s: str) -> str fails { std.Malformed } {
@@ -324,6 +325,65 @@ fn main() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio, std
         }
         let h = nix_util.hash.hash_bytes(algo, nar_bytes.view_of())
         std.sys.Stdio.write_out("${h.to_str(.SRI, true)}\n")?
+        return 0u8
+    }
+
+    if cmd == "fetch-cache" {
+        let store_root: str = cfg.store_dir.clone()
+        let require_sigs = true
+        let trusted = std.BTreeMap.new<str, nix_store.named_key.NamedPublicKey>()
+        let pos = Vec.new<str>()
+        let fi: u64 = 1u64
+        while fi < args.len() {
+            let a = args[fi]
+            if a == "--store" {
+                fi += 1u64
+                if fi >= args.len() {
+                    std.sys.Stdio.eprintln("error: --store requires a directory")
+                    return 1u8
+                }
+                store_root = args[fi].clone()
+            } else if a == "--trusted-key" {
+                fi += 1u64
+                if fi >= args.len() {
+                    std.sys.Stdio.eprintln("error: --trusted-key requires NAME:BASE64")
+                    return 1u8
+                }
+                let pk = nix_store.named_key.parse_public_key(args[fi]) catch {
+                    err => {
+                        std.sys.Stdio.eprintln("error: invalid trusted key '${args[fi]}': ${err}")
+                        return 1u8
+                    }
+                }
+                let _ = trusted.insert(pk.name.clone(), pk)
+            } else if a == "--no-check-sigs" {
+                require_sigs = false
+            } else {
+                pos.push(a.clone())
+            }
+            fi += 1u64
+        }
+        if pos.len() != 2u64 {
+            std.sys.Stdio.eprintln("error: fetch-cache requires <cache-dir> <hash-part>")
+            return 1u8
+        }
+        let cache = nix_store.local_binary_cache_store.new_cache(pos[0], cfg)
+        let res = nix_fetchers.cache_fetcher.fetch_and_unpack(
+            cache,
+            pos[1],
+            store_root,
+            trusted,
+            require_sigs,
+            nix_fetchers.cache_fetcher.DEFAULT_MAX_NAR_BYTES,
+        ) catch {
+            err => {
+                std.sys.Stdio.eprintln("error: ${err.message()}")
+                return 1u8
+            }
+        }
+        let sp_str = cfg.print_store_path(res.store_path)
+        let sri = res.nar_hash.to_str(.SRI, true)
+        std.sys.Stdio.write_out("fetched ${sp_str} -> ${res.unpacked_path} (narSize=${res.nar_size}, narHash=${sri})\n")?
         return 0u8
     }
 
