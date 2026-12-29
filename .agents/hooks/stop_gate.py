@@ -19,6 +19,9 @@ def main():
     if payload.get("continuationActive"):
         sys.stdout.write("{}")
         return
+    if payload.get("fullyIdle") is False:
+        sys.stdout.write("{}")
+        return
     if payload.get("terminationReason") != "NO_TOOL_CALL":
         sys.stdout.write("{}")
         return
@@ -42,11 +45,14 @@ def main():
         sys.stdout.write("{}")
         return
 
-    checks = [
-        (["python3", "-B", os.path.join(root, "scripts", "sync_stats.py"), "--check"], "sync_stats drift"),
-        (["bash", os.path.join(root, "scripts", "coverage_audit.sh")], "coverage/duplication audit"),
-    ]
-    verify_script = os.path.join(root, "scripts", "verify_stamp.py")
+    checks = []
+    sync_script = os.path.join(root, "scripts", "sync_stats.py")
+    if os.path.isfile(sync_script):
+        checks.append((["python3", "-B", sync_script, "--check"], "sync_stats drift"))
+    audit_script = os.path.join(root, "scripts", "coverage_audit.sh")
+    if os.path.isfile(audit_script):
+        checks.append((["bash", audit_script], "coverage/duplication audit"))
+    verify_script = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "scripts", "verify_stamp.py"))
     if os.path.isfile(verify_script):
         checks.append((
             ["python3", "-B", verify_script, "check", root],

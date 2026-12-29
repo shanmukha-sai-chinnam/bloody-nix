@@ -71,11 +71,16 @@ def main() -> None:
         (pathlib.Path(td) / "foo.blood").write_text("pub fn f() -> u64 { 2 }\n", encoding="utf-8")
         assert subprocess.run([sys.executable, "-B", vs, "check", td], stderr=subprocess.DEVNULL).returncode == 1
 
-    # 5. pre_invocation_drift.py and stop_gate.py return {} when clean.
+        # 5. stop_gate.py skips when fullyIdle=False, blocks dirty unverified .blood, and allows clean repos.
+        assert run_hook("stop_gate.py", {"continuationActive": False, "fullyIdle": True, "terminationReason": "NO_TOOL_CALL", "workspacePaths": [td]}).get("decision") == "continue"
+        assert run_hook("stop_gate.py", {"continuationActive": False, "fullyIdle": False, "terminationReason": "NO_TOOL_CALL", "workspacePaths": [td]}) == {}
+        assert run_hook("stop_gate.py", {"continuationActive": True, "fullyIdle": True, "terminationReason": "NO_TOOL_CALL", "workspacePaths": [td]}) == {}
+        assert subprocess.run([sys.executable, "-B", vs, "write", td], stdout=subprocess.DEVNULL).returncode == 0
+        assert run_hook("stop_gate.py", {"continuationActive": False, "fullyIdle": True, "terminationReason": "NO_TOOL_CALL", "workspacePaths": [td]}) == {}
+
+    # 6. pre_invocation_drift.py returns {} when clean or invocationNum != 0.
     assert run_hook("pre_invocation_drift.py", {"invocationNum": 0}) == {}
     assert run_hook("pre_invocation_drift.py", {"invocationNum": 1}) == {}
-    assert run_hook("stop_gate.py", {"continuationActive": False, "terminationReason": "NO_TOOL_CALL"}) == {}
-    assert run_hook("stop_gate.py", {"continuationActive": True, "terminationReason": "NO_TOOL_CALL"}) == {}
 
     print("ok: hook contract tests passed (safety_gate, pre_invocation_drift, stop_gate, verify_stamp)")
 
