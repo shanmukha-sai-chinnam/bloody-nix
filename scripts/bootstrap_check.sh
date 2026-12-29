@@ -104,6 +104,7 @@ else
   for d in /usr /lib /lib64; do
     [[ -d "$d" ]] && echo "mkdir -p '$STAGE1$d' && mount --bind '$d' '$STAGE1$d' && (mount -o remount,ro,bind '$STAGE1$d' 2>/dev/null || true)" >> "$MOUNT_SCRIPT"
   done
+  STAGE1_BLOOD_PATH="/opt/blood/bin:/usr/bin:/usr/sbin:/bin:/sbin${CLANG_DIR:+:$CLANG_DIR}"
 fi
 
 cat >> "$MOUNT_SCRIPT" <<EOF
@@ -114,6 +115,8 @@ chroot "$STAGE1" /bin/sh -eu -c '
   export XDG_CACHE_HOME=/tmp/bhome/.cache
   cd /src
   blood --version
+  command -v clang && clang --version | head -n1
+  command -v ld.lld && ld.lld --version | head -n1
   blood build bloody_nix_hash.main --release --lto off -o /tmp/stage2/bloody-nix-hash
   blood build bloody_nix_eval.main --release --lto off -o /tmp/stage2/bloody-nix-eval
   blood build bloody_nix_store.main --release --lto off -o /tmp/stage2/bloody-nix-store
@@ -153,47 +156,12 @@ for spec in \
     echo "DIFF: ${spec##*:}  stage1=$h1  stage2=$h2" >&2
     echo "  sizes: stage1=$(stat -c '%s' "$s1") stage2=$(stat -c '%s' "$s2")" >&2
     if command -v readelf >/dev/null 2>&1; then
-      python3 -B - "$s1" "$s2" >&2 <<'PY'
-import re, subprocess, sys
-def sections(p):
-    out = subprocess.check_output(["readelf", "-SW", p], text=True, errors="replace")
-    res = {}
-    for line in out.splitlines():
-        m = re.match(r"\s*\[\s*\d+\]\s+(\S+)\s+\S+\s+[0-9a-f]+\s+[0-9a-f]+\s+([0-9a-f]+)", line)
-        if m:
-            res[m.group(1)] = int(m.group(2), 16)
-    return res
-a, b = sections(sys.argv[1]), sections(sys.argv[2])
-for k in sorted(set(a) | set(b)):
-    va, vb = a.get(k, -1), b.get(k, -1)
-    if va != vb:
-        print(f"  sec {k}: stage1={va:#x} stage2={vb:#x} delta={vb-va:+d}")
-for label, args in [("interp", ["-p", ".interp"]), ("comment", ["-p", ".comment"]), ("needed", ["-d"])]:
-    oa = subprocess.check_output(["readelf", *args, sys.argv[1]], text=True, errors="replace")
-    ob = subprocess.check_output(["readelf", *args, sys.argv[2]], text=True, errors="replace")
-    if oa != ob:
-        print(f"  diff {label}:")
-        sa, sb = set(oa.splitlines()), set(ob.splitlines())
-        for l in sorted(sa - sb)[:10]:
-            print(f"    - {l.strip()}")
-        for l in sorted(sb - sa)[:10]:
-            print(f"    + {l.strip()}")
-PY
+      echo "  dyn-syms diff:" >&2
+      diff -u <(readelf --dyn-syms "$s1" 2>/dev/null | awk 'NR>3 {print $8}' | sort) \
+              <(readelf --dyn-syms "$s2" 2>/dev/null | awk 'NR>3 {print $8}' | sort) >&2 || true
     fi
     if command -v strings >/dev/null 2>&1; then
-      python3 -B - "$s1" "$s2" >&2 <<'PY'
-import subprocess, sys
-def strs(p):
-    return set(subprocess.check_output(["strings", "-n", "6", p], text=True, errors="replace").splitlines())
-a, b = strs(sys.argv[1]), strs(sys.argv[2])
-only_a = sorted(a - b)
-only_b = sorted(b - a)
-print(f"  strings: only_stage1={len(only_a)} only_stage2={len(only_b)}")
-for l in only_a[:12]:
-    print(f"    - {l}")
-for l in only_b[:12]:
-    print(f"    + {l}")
-PY
+      echo "  BLOOD_PROFILE stage1=$(strings "$s1" | grep -c '^BLOOD_PROFILE_' || true) stage2=$(strings "$s2" | grep -c '^BLOOD_PROFILE_' || true)" >&2
     fi
     MISMATCH=1
   fi
