@@ -197,6 +197,32 @@ PY
     echo "$nix_info" | grep -q "Version: bloody-nix-0.4.0" || fail "nix store info vs bloody daemon failed: $nix_info"
     ok
   fi
+
+  # Permanent E2E checks: fetch-archive + build (M1/M2/Wave L)
+  arch_src="$TMP_DIR/arch-src"
+  arch_dst="$TMP_DIR/arch-dst"
+  arch_tgz="$TMP_DIR/sample.tar.gz"
+  mkdir -p "$arch_src/pkg"
+  printf 'hello-arch\n' > "$arch_src/pkg/hi.txt"
+  tar -czf "$arch_tgz" -C "$arch_src" pkg
+  "$BLOODY_NIX_STORE" fetch-archive --strip-root "$arch_tgz" "$arch_dst" >/dev/null
+  [[ "$(cat "$arch_dst/hi.txt")" == "hello-arch" ]] || fail "fetch-archive content mismatch"
+  ok
+
+  bld_store="$TMP_DIR/bld-store"
+  bld_db="$TMP_DIR/bld.sqlite"
+  bld_nix="$TMP_DIR/hello.nix"
+  cat > "$bld_nix" <<'EOF'
+derivation {
+  name = "hello-e2e";
+  system = "x86_64-linux";
+  builder = "/bin/sh";
+  args = [ "-c" "echo bloody-e2e > $out" ];
+}
+EOF
+  bld_out="$("$BLOODY_NIX_STORE" build --store "$bld_store" --db "$bld_db" --no-sandbox "$bld_nix")"
+  [[ "$(cat "$bld_out")" == "bloody-e2e" ]] || fail "bloody-nix-store build mismatch: $bld_out"
+  ok
 fi
 
 echo "ok: integration suite passed ($checks checks, differential nix=$HAS_NIX)"
