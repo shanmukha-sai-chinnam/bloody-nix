@@ -1,6 +1,27 @@
 # Benchmarks
 
-## Blood `0.0.26` (`--release --lto thin`) vs `nix 2.35.6`
+## Fresh Snapshot (`2026-12-30` · `blood 0.0.26` vs `nix 2.36.1+1` · `clang 23.1.7` · `--release --lto thin`)
+
+Measured on NixOS-WSL (`30×` median for CLIs/coreutils/no-ops, `10×` for `build` and Nix rebuild baseline; startup + execution):
+
+| Workload | Baseline (`nix` / GNU) | Blood `0.0.26` | Ratio |
+|---|---:|---:|---:|
+| `eval --json --expr` (let/map/fold) | 37.78 ms | **1.59 ms** | **23.8× faster** |
+| `eval --json --expr` (`match` + `fromTOML`) | 37.44 ms | **1.47 ms** | **25.5× faster** |
+| `eval --json --file wsl-x86_64/config.nix` | 39.65 ms | **1.92 ms** | **20.7× faster** |
+| `hash path --type sha256 --sri os/modules` | 29.55 ms | **0.86 ms** | **34.3× faster** |
+| `wc -l` (600-line pipe) | 2.16 ms | **0.87 ms** | **2.5× faster** |
+| `sort -u` (600-line pipe) | 2.18 ms | **1.07 ms** | **2.0× faster** |
+| `grep -E 'alpha.*[0246]$'` (600-line, compile-once) | 2.22 ms | **1.20 ms** *(was 6.95 ms)* | **1.8× faster** *(5.8× fix)* |
+| `tar -tzf` (20 files) | 2.95 ms | **1.00 ms** | **3.0× faster** |
+| `gunzip -c` (~144 KiB stdin) | 0.93 ms | **0.94 ms** | **1.0× parity** |
+| `gzip -c` (~144 KiB stdin) | **1.66 ms** | 1.93 ms | 0.9× |
+| `bloody-switch rebuild` cold (`.nix`) | 56.92 ms | **11.22 ms** | **5.1× faster** |
+| `bloody-switch rebuild` no-op (`.nix` / `--json` / `--native`) | 56.92 ms | **1.63 / 1.05 / 1.17 ms** | **34.9× / 54.1× / 48.7×** |
+| `bloody-nix-store build` cold / warm skip | — | **91.52 / 1.80 ms** | unsandboxed |
+| `bloody-nix-store build` sandboxed cold / hit | — | **160.94 / 1.78 ms** | `unshare` + `pivot_root` |
+
+## Earlier Blood `0.0.26` (`--release --lto thin`) vs `nix 2.35.6`
 
 Measured on NixOS-WSL · `blood 0.0.26 (#9278c48e, store vintage #33f2e756)` · `nix 2.35.6` · `clang 21.1.8` (single warm-up run followed by `n = 30` sequential invocations for CLIs/coreutils, `n = 10` for the Nix rebuild baseline; measures process startup + execution).
 

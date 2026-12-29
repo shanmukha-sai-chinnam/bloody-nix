@@ -140,8 +140,12 @@ pub fn grep_lines(text: str, pattern: str, opts: GrepOptions) -> Vec<str> fails 
     if !opts.extended && !opts.ignore_case && !opts.invert && !opts.line_numbers {
         return grep_literal(text, pattern)
     }
-    if opts.extended {
-        validate_grep_regex(pattern, opts.ignore_case)?
+    let compiled_re: Option<nix_util.regex_util.CompiledEre> = if opts.extended {
+        .Some(nix_util.regex_util.compile_ere_cached(pattern, opts.ignore_case) catch {
+            err => { fail .InvalidArg { msg: err.message() } }
+        })
+    } else {
+        .None
     }
     let needle = if !opts.extended && opts.ignore_case {
         nix_util.util.to_lower(pattern)
@@ -152,14 +156,13 @@ pub fn grep_lines(text: str, pattern: str, opts: GrepOptions) -> Vec<str> fails 
     let lines = split_lines(text)
     for i in 0u64..lines.len() {
         let line = lines[i]
-        let matched = if opts.extended {
-            nix_util.regex_util.is_match_ere(pattern, line, opts.ignore_case) catch {
-                err => { fail .InvalidArg { msg: err.message() } }
+        let matched = match compiled_re {
+            .Some(re) => re.is_match(line)
+            .None => if opts.ignore_case {
+                nix_util.util.to_lower(line).contains(needle)
+            } else {
+                line.contains(needle)
             }
-        } else if opts.ignore_case {
-            nix_util.util.to_lower(line).contains(needle)
-        } else {
-            line.contains(needle)
         }
         let keep = if opts.invert { !matched } else { matched }
         if keep {

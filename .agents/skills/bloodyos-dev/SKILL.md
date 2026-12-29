@@ -5,7 +5,9 @@ description: Develops, benchmarks, audits, and verifies vanilla BloodyOS (bloody
 
 # Vanilla BloodyOS Development Workflow
 
-Goal: keep **BloodyOS** minimal, declarative, reproducible, zero-FFI in pure crates, and blazing fast — port only what is needed to boot and operate a base OS.
+Goal: keep **BloodyOS** minimal, declarative, reproducible, zero-FFI in pure crates, and blazing fast — Linux x86_64 only, `0` runtime `*.nix` end goal (`config.blood` + `bloody.lock`), port only what is needed to boot and operate a base OS.
+
+Key CLIs: `bloody-nix-hash`, `bloody-nix-eval` (`100` builtins), `bloody-nix-store` (`fetch-cache`, `fetch-archive`, `fetch-git`, `build`, `daemon`), `bloody-switch` (`rebuild --native|--json`, `init-config`), `bloody-init`, `bloody-coreutils` (incl. `tar`, `gzip`, `gunzip`, `zcat`, `grep -E`).
 
 ## Golden Rules
 1. **Measure before optimizing:**
