@@ -25,6 +25,96 @@ test "head_lines, tail_lines, wc_counts, and grep_literal handle normal and empt
     assert grep_literal(sample, "zzz").len() == 0u64
 }
 
+test "parse_grep_flags handles single, combined, --, and invalid options" {
+    let (o0, i0) = parse_grep_flags(["grep", "pat", "file"])?
+    assert o0 == GrepOptions { extended: false, ignore_case: false, invert: false, line_numbers: false }
+    assert i0 == 1u64
+
+    let (o1, i1) = parse_grep_flags(["grep", "-Ei", "foo|bar"])?
+    assert o1 == GrepOptions { extended: true, ignore_case: true, invert: false, line_numbers: false }
+    assert i1 == 2u64
+
+    let (o2, i2) = parse_grep_flags(["grep", "-nv", "-E", "--", "-leading"])?
+    assert o2 == GrepOptions { extended: true, ignore_case: false, invert: true, line_numbers: true }
+    assert i2 == 4u64
+
+    let (o3, i3) = parse_grep_flags(["grep", "-Eivn", "x"])?
+    assert o3 == GrepOptions { extended: true, ignore_case: true, invert: true, line_numbers: true }
+    assert i3 == 2u64
+
+    let (o4, i4) = parse_grep_flags(["grep", "-", "file"])?
+    assert o4 == GrepOptions { extended: false, ignore_case: false, invert: false, line_numbers: false }
+    assert i4 == 1u64
+
+    let bad_flag = try {
+        let _ = parse_grep_flags(["grep", "-Ez", "pat"])?
+        false
+    } catch {
+        CoreError.InvalidArg { .. } => true
+        CoreError.Io { .. } => false
+        CoreError.Utf8 { .. } => false
+    }
+    assert bad_flag
+}
+
+test "grep_lines supports literal, -E, -i, -v, -n, combined flags, and rejects invalid regex" {
+    let text = "Alpha 1\nbeta 22\nGAMMA\nfoo42 bar\n"
+
+    // Default literal mode does not interpret ERE metacharacters.
+    let lit = grep_lines("a+b\naab\n", "a+b", GrepOptions { extended: false, ignore_case: false, invert: false, line_numbers: false })?
+    assert lit == ["a+b"]
+
+    // Literal -i, -v, -n
+    let lit_in = grep_lines(text, "ALPHA", GrepOptions { extended: false, ignore_case: true, invert: false, line_numbers: true })?
+    assert lit_in == ["1:Alpha 1"]
+
+    let lit_vn = grep_lines(text, "a", GrepOptions { extended: false, ignore_case: false, invert: true, line_numbers: true })?
+    assert lit_vn == ["3:GAMMA"]
+
+    // ERE matching (-E)
+    let ere_num = grep_lines(text, "[0-9]+$", GrepOptions { extended: true, ignore_case: false, invert: false, line_numbers: false })?
+    assert ere_num == ["Alpha 1", "beta 22"]
+
+    let ere_alt = grep_lines(text, "^(Alpha|foo[0-9]+)", GrepOptions { extended: true, ignore_case: false, invert: false, line_numbers: true })?
+    assert ere_alt == ["1:Alpha 1", "4:foo42 bar"]
+
+    // ERE case-insensitive (-Ei), including alternation
+    let ere_i = grep_lines(text, "alpha|gamma", GrepOptions { extended: true, ignore_case: true, invert: false, line_numbers: false })?
+    assert ere_i == ["Alpha 1", "GAMMA"]
+
+    // ERE combined -Eivn
+    let ere_ivn = grep_lines(text, "alpha|gamma", GrepOptions { extended: true, ignore_case: true, invert: true, line_numbers: true })?
+    assert ere_ivn == ["2:beta 22", "4:foo42 bar"]
+
+    // Empty input with -v produces no matches
+    assert grep_lines("", "anything", GrepOptions { extended: false, ignore_case: false, invert: true, line_numbers: true })?.len() == 0u64
+
+    // Empty pattern matches every line (literal and ERE)
+    assert grep_lines("a\nb\n", "", GrepOptions { extended: false, ignore_case: false, invert: false, line_numbers: false })?.len() == 2u64
+    assert grep_lines("a\nb\n", "", GrepOptions { extended: true, ignore_case: false, invert: false, line_numbers: false })?.len() == 2u64
+
+    // Invalid regex fails even on empty input
+    let bad_empty = try {
+        let _ = grep_lines("", "[unclosed", GrepOptions { extended: true, ignore_case: false, invert: false, line_numbers: false })?
+        false
+    } catch {
+        CoreError.InvalidArg { .. } => true
+        CoreError.Io { .. } => false
+        CoreError.Utf8 { .. } => false
+    }
+    assert bad_empty
+
+    let bad_validate = try {
+        validate_grep_regex("(abc", true)?
+        false
+    } catch {
+        CoreError.InvalidArg { .. } => true
+        CoreError.Io { .. } => false
+        CoreError.Utf8 { .. } => false
+    }
+    assert bad_validate
+}
+
 test "sha256_hex, base_name, and dir_name match POSIX and RFC vectors" {
     assert sha256_hex(std.bytes.of_str("").view_of()) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     assert sha256_hex(std.bytes.of_str("abc").view_of()) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"

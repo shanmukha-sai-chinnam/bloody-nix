@@ -83,6 +83,96 @@ pub fn grep_literal(text: str, pattern: str) -> Vec<str> {
     out
 }
 
+/// Options controlling `grep_lines`.
+@derive(Copy, Eq, Show)
+pub struct GrepOptions {
+    pub extended: bool
+    pub ignore_case: bool
+    pub invert: bool
+    pub line_numbers: bool
+}
+
+/// Parses leading `grep` short flags (`-E`, `-i`, `-v`, `-n`, combined forms, and `--`).
+/// Returns `(options, next_arg_index)` pointing at the pattern argument.
+pub fn parse_grep_flags(args: [str]) -> (GrepOptions, u64) fails { CoreError } {
+    let opts = GrepOptions {
+        extended: false,
+        ignore_case: false,
+        invert: false,
+        line_numbers: false,
+    }
+    let idx: u64 = 1u64
+    while idx < args.len() {
+        let a = args[idx]
+        if a == "--" {
+            idx += 1u64
+            break
+        }
+        if a.starts_with("-") && a.len() > 1u64 {
+            let bv = std.bytes.of_str(a).view_of()
+            for k in 1u64..bv.len() {
+                let ch = bv[k]
+                if ch == 'E' { opts.extended = true }
+                else if ch == 'i' { opts.ignore_case = true }
+                else if ch == 'v' { opts.invert = true }
+                else if ch == 'n' { opts.line_numbers = true }
+                else { fail .InvalidArg { msg: "invalid option '${a}'" } }
+            }
+            idx += 1u64
+        } else {
+            break
+        }
+    }
+    (opts, idx)
+}
+
+/// Validates a POSIX ERE pattern via `nix_util.regex_util`, raising `CoreError.InvalidArg` on syntax error.
+pub fn validate_grep_regex(pattern: str, ignore_case: bool) fails { CoreError } {
+    let _ = nix_util.regex_util.is_match_ere(pattern, "", ignore_case) catch {
+        err => { fail .InvalidArg { msg: err.message() } }
+    }
+}
+
+/// Filters lines in `text` against `pattern` using `opts`.
+/// When `opts.extended` is true, matches POSIX ERE via `nix_util.regex_util.is_match_ere`.
+/// When `opts.line_numbers` is true, prefixes each matched line with 1-indexed `N:`.
+pub fn grep_lines(text: str, pattern: str, opts: GrepOptions) -> Vec<str> fails { CoreError } {
+    if !opts.extended && !opts.ignore_case && !opts.invert && !opts.line_numbers {
+        return grep_literal(text, pattern)
+    }
+    if opts.extended {
+        validate_grep_regex(pattern, opts.ignore_case)?
+    }
+    let needle = if !opts.extended && opts.ignore_case {
+        nix_util.util.to_lower(pattern)
+    } else {
+        pattern.clone()
+    }
+    let out = Vec.new<str>()
+    let lines = split_lines(text)
+    for i in 0u64..lines.len() {
+        let line = lines[i]
+        let matched = if opts.extended {
+            nix_util.regex_util.is_match_ere(pattern, line, opts.ignore_case) catch {
+                err => { fail .InvalidArg { msg: err.message() } }
+            }
+        } else if opts.ignore_case {
+            nix_util.util.to_lower(line).contains(needle)
+        } else {
+            line.contains(needle)
+        }
+        let keep = if opts.invert { !matched } else { matched }
+        if keep {
+            if opts.line_numbers {
+                out.push("${i + 1u64}:${line}")
+            } else {
+                out.push(line.clone())
+            }
+        }
+    }
+    out
+}
+
 /// Computes lowercase hex SHA-256 of `data` reusing `nix_util.hash.hash_bytes`.
 pub fn sha256_hex(data: [u8]) -> str {
     let h = nix_util.hash.hash_bytes(.SHA256, data)
