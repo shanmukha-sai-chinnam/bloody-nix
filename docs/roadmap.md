@@ -307,6 +307,14 @@ Goal: a NixOS-feature-complete OS whose control plane runs **100% in Blood** ins
 - [x] **H.3 Blood-native `nix-daemon` server loop:** `crates/nix-store-os/daemon_server.blood` + `bloody-nix-store daemon` serve `worker_protocol 1.38` (`SetOptions`, `IsValidPath`, `QueryAllValidPaths`, `QueryPathInfo`, `QueryValidPaths`, `AddTempRoot`, `NarFromPath`, `QueryMissing`) over Unix sockets backed by `sqlite_store` + `nix_util.fs_nar`. Verified live against **both** `bloody-nix-store ping` and **upstream C++ `nix 2.35.6 store info --store unix://...`** (`Version: bloody-nix-0.3.0`, `Trusted: 1`).
 - [x] **H.4 Adversarial hardening & Blood-native `bloody-coreutils`:** fixed unbounded collection-count OOM DoS (`MAX_DAEMON_COLLECTION_LEN = 65536`), `bloody-init` `max_restarts > u32::MAX` & NUL validation, and added zero-C-FFI `crates/bloody-coreutils` (21 everyday commands verified in unit tests + chroot + **6/6 bit-for-bit double-bootstrap**). Remaining non-Blood components inside BloodyOS are explicitly scoped to the Linux kernel, `glibc`, `busybox` `ash`, `mount`, `bloody-stage1`, and external C networking/compression/editor tools (`curl`, `openssl`, `ssh`, `ip`, `nano`, etc.).
 
+### Phase I — Native Blood Config & Fast Incremental Switching *(planned)*
+Make BloodyOS rebuilds and switches near-instant by leaning into Blood's fast incremental compiler and sub-millisecond runtime instead of re-evaluating and rewriting everything from scratch:
+- [ ] **I.1 Native Blood config schema (`os/config.blood`):** define typed, compile-checked BloodyOS config structs in Blood (hostname, timezone, users, networking/firewall, WSL2, services, packages) as a fast optional alternative to evaluating `os/targets/*/config.nix` — keeping `.nix` parity via conversion/tests.
+- [ ] **I.2 Content-addressed per-unit caching:** hash each rendered config unit (`/etc/hostname`, `/etc/passwd`, `/etc/wsl.conf`, `services.tsv`, etc.) independently so unchanged files are hardlinked/reused without rewriting untouched store entries.
+- [ ] **I.3 Incremental `bloody-switch rebuild`:** diff current vs target generation manifest and only relink changed `/etc` entries and reload affected `bloody-init` services (skip full tree rewrite and no-op switches).
+- [ ] **I.4 Build & switch benchmarks:** add end-to-end `bloody-switch rebuild` (cold vs 1-field edit vs no-op) timings to [docs/benchmarks.md](benchmarks.md) targeting sub-10ms warm switches.
+- [ ] **I.5 Parallel / cached CI & rootfs builds:** cache unchanged toolchain/rootfs layers and keep CI fast across `verify`, `sanitizers`, `os-e2e`, and `qemu-boot`.
+
 ### Deferred
 - Non-Linux platform backends (`darwin/` `140`, `freebsd/` `125`, `windows/` `1,805`).
 - Full `nixpkgs` (`100k+` packages) and non-core `libexpr/primops.cc` (`5,412` lines) tail.
