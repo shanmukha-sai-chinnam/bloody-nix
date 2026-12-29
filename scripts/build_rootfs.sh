@@ -85,15 +85,14 @@ fi
 # Copy declarative OS modules & target manifest evaluated by bloody-nix-eval.
 cp -r "$ROOT_DIR/os/modules" "$ROOT_DIR/os/pkgs" "$ROOT_DIR/os/targets" "$ROOTFS/share/bloody/os/"
 
-# Render initial system generation declaratively via bloody-switch rebuild itself,
-# and validate the service table via bloody-init.
-TARGET_CFG="$ROOTFS/share/bloody/os/targets/$TARGET/config.nix"
+# Render initial system generation natively via bloody-switch rebuild --native
+# (zero runtime .nix evaluation), and validate the service table via bloody-init.
 REBUILD_OUT="$("$BIN_DIR/bloody-switch" rebuild \
   --store "$ROOTFS/nix/store" \
   --profile "$ROOTFS/nix/var/nix/profiles/system" \
   --current "$ROOTFS/run/current-system" \
   --etc "$ROOTFS/etc" \
-  "$TARGET_CFG")"
+  --native "$TARGET")"
 echo "$REBUILD_OUT"
 SYS_GEN1="$(printf '%s\n' "$REBUILD_OUT" | sed -n 's/.*(\([^)]*\)).*/\1/p')"
 test -n "$SYS_GEN1" && test -d "$SYS_GEN1" || { echo "error: could not determine gen1 path from: $REBUILD_OUT" >&2; exit 1; }
@@ -175,6 +174,14 @@ if CHOSEN_MOUNT="$(pick_mount)"; then
   chmod 0755 "$BIN_DIR/mount"
 fi
 
+# Symlink Blood-native argv[0]-dispatched applets to bloody-coreutils.
+# Currently only tar, gzip, gunzip, and zcat implement argv[0] dispatch in
+# crates/bloody-coreutils/main.blood; the remaining 34 commands stay on GNU
+# coreutils (or standalone tools like which) until argv[0] dispatch lands.
+for applet in tar gzip gunzip zcat; do
+  ln -sfn bloody-coreutils "$BIN_DIR/$applet"
+done
+
 # Bundle multi-call GNU coreutils (ls, cat, id, uname, env, mkdir, ...) when present.
 COREUTILS_BIN=""
 for cand in $(compgen -G '/nix/store/*-coreutils-[0-9]*/bin/coreutils' | LC_ALL=C sort || true); do
@@ -198,7 +205,7 @@ fi
 # networking/TLS, and crypto tools (minimal working OS set, not full nixpkgs).
 for tool in \
   cp cat rm \
-  grep sed awk find xargs tar gzip \
+  grep sed awk find xargs \
   xz zstd bzip2 \
   diff cmp patch less which ps free jq nano \
   curl ip ssh openssl; do
