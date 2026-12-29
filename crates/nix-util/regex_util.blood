@@ -42,6 +42,21 @@ pub fn compile_ere(pattern: str, icase: bool) -> regex.Matcher fails { RegexErro
     }
 }
 
+/// Opaque pre-compiled POSIX ERE matcher for hot loops (e.g., `grep -E`).
+pub struct CompiledEre {
+    priv matcher: regex.Matcher
+}
+
+/// Compiles `pattern` once into a reusable `CompiledEre` handle.
+pub fn compile_ere_cached(pattern: str, icase: bool) -> CompiledEre fails { RegexError } {
+    CompiledEre { matcher: compile_ere(pattern, icase)? }
+}
+
+/// Returns `true` if the pre-compiled pattern matches anywhere inside `haystack`.
+pub fn CompiledEre.is_match(re: CompiledEre, haystack: str) -> bool {
+    regex.is_match(re.matcher, haystack)
+}
+
 /// Returns `true` if `pattern` matches anywhere inside `haystack`.
 pub fn is_match_ere(pattern: str, haystack: str, icase: bool) -> bool fails { RegexError } {
     let m = compile_ere(pattern, icase)?

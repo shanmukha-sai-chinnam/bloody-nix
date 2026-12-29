@@ -12,7 +12,7 @@ nix develop                       # or: nix-shell
 ./scripts/test_qemu.sh            # QEMU Linux bzImage boot smoke test (needs qemu + bzImage)
 ```
 
-> On NixOS-WSL (`ld.bfd` binutils `2.46` + `clang 21`), bare `blood test` (`--engine native --dev`) hits a TLS link mismatch. Always use `./scripts/check.sh` or `--release`.
+> On NixOS-WSL (`ld.bfd` binutils `2.46` + `clang 23.1.7`), bare `blood test` (`--engine native --dev`) hits a TLS link mismatch. Always use `./scripts/check.sh` or `--release`.
 
 ## Rules
 

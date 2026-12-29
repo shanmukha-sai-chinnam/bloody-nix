@@ -14,7 +14,7 @@ nix develop                       # reproducible flake shell (or: nix-shell)
 ./scripts/bench.sh                # build time, CLI throughput, and peak RSS
 ```
 
-> On NixOS-WSL (`ld.bfd` binutils `2.46` + `clang 21`), bare `blood test` (`--engine native --dev`) hits a TLS link mismatch in `libblood_std`. Use `./scripts/check.sh` or `--release`.
+> On NixOS-WSL (`ld.bfd` binutils `2.46` + `clang 23.1.7`), bare `blood test` (`--engine native --dev`) hits a TLS link mismatch in `libblood_std`. Use `./scripts/check.sh` or `--release`.
 
 ### Standalone CLI Example
 
