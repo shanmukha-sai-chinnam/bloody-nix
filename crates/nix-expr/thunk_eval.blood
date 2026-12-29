@@ -679,6 +679,121 @@ priv fn apply_primop(
             other => { fail .TypeError { expected: "string", got: other.type_name(), line: span.line, col: span.col } }
         }
     }
+    if name == "getContext" {
+        match force_whnf(mut vm, args[0])? {
+            .Str { bytes: _, context } => {
+                let store = nix_store.store_dir_config.default_config()
+                let keys = context.keys_sorted()
+                let path_flags = std.BTreeMap.new<str, bool>()
+                let all_flags = std.BTreeMap.new<str, bool>()
+                let outs_by_path = std.BTreeMap.new<str, Vec<str>>()
+                let all_keys = std.BTreeMap.new<str, bool>()
+                for i in 0..keys.len() {
+                    let elem = nix_expr.string_context.parse_elem(keys[i], true) catch {
+                        err => { fail .Thrown { message: err.message() } }
+                    }
+                    match elem {
+                        .Opaque { path } => {
+                            let ps = store.print_store_path(path)
+                            let _ = all_keys.insert(ps.clone(), true)
+                            let _ = path_flags.insert(ps, true)
+                        }
+                        .DrvDeep { drv_path } => {
+                            let ps = store.print_store_path(drv_path)
+                            let _ = all_keys.insert(ps.clone(), true)
+                            let _ = all_flags.insert(ps, true)
+                        }
+                        .Built { drv } => {
+                            let ps = store.print_store_path(drv.base)
+                            let _ = all_keys.insert(ps.clone(), true)
+                            let out_name = if drv.chain.len() > 0u64 { drv.chain[drv.chain.len() - 1u64].clone() } else { "out" }
+                            let cur = outs_by_path.get_cloned(ps) ?? Vec.new<str>()
+                            cur.push(out_name)
+                            let _ = outs_by_path.insert(ps, cur)
+                        }
+                    }
+                }
+                let out = std.BTreeMap.new<str, ThunkId>()
+                let sorted_paths = all_keys.entries_cloned()
+                for pi in 0..sorted_paths.len() {
+                    let ps = sorted_paths[pi].0
+                    let entry = std.BTreeMap.new<str, ThunkId>()
+                    if path_flags.get_cloned(ps) ?? false {
+                        let _ = entry.insert("path", alloc_val(mut vm, .Bool { value: true }))
+                    }
+                    if all_flags.get_cloned(ps) ?? false {
+                        let _ = entry.insert("allOutputs", alloc_val(mut vm, .Bool { value: true }))
+                    }
+                    if outs_by_path.get_cloned(ps) is .Some(outs) {
+                        outs.sort_by { (a: str, b: str) -> std.Ordering => a.cmp(b) }
+                        let tids = Vec.with_capacity<ThunkId>(outs.len())
+                        for oi in 0..outs.len() {
+                            tids.push(alloc_val(mut vm, mk_str_plain(outs[oi])))
+                        }
+                        let _ = entry.insert("outputs", alloc_val(mut vm, .List { items: tids }))
+                    }
+                    let _ = out.insert(ps.clone(), alloc_val(mut vm, .Attrs { entries: entry }))
+                }
+                return .Attrs { entries: out }
+            }
+            other => { fail .TypeError { expected: "string", got: other.type_name(), line: span.line, col: span.col } }
+        }
+    }
+    if name == "appendContext" {
+        let sv = force_whnf(mut vm, args[0])?
+        let (bytes, cur_ctx) = coerce_bytes_with_ctx(sv, span)?
+        let cv = force_whnf(mut vm, args[1])?
+        let .Attrs { entries } = cv else {
+            fail .TypeError { expected: "set", got: cv.type_name(), line: span.line, col: span.col }
+        }
+        let store = nix_store.store_dir_config.default_config()
+        let merged = cur_ctx.clone()
+        let pairs = entries.entries_cloned()
+        for i in 0..pairs.len() {
+            let k = pairs[i].0
+            let sp = store.parse_store_path(k) catch {
+                err => { fail .Thrown { message: "appendContext: invalid store path '${k}': ${err.message()}" } }
+            }
+            let av = force_whnf(mut vm, pairs[i].1)?
+            let .Attrs { entries: spec } = av else {
+                fail .TypeError { expected: "set", got: av.type_name(), line: span.line, col: span.col }
+            }
+            if spec.get_cloned("path") is .Some(pt) {
+                let pv = force_whnf(mut vm, pt)?
+                let .Bool { value: pb } = pv else { fail .TypeError { expected: "bool", got: pv.type_name(), line: span.line, col: span.col } }
+                if pb {
+                    merged.insert(.Opaque { path: sp.clone() })
+                }
+            }
+            if spec.get_cloned("allOutputs") is .Some(at) {
+                let av2 = force_whnf(mut vm, at)?
+                let .Bool { value: ab } = av2 else { fail .TypeError { expected: "bool", got: av2.type_name(), line: span.line, col: span.col } }
+                if ab {
+                    merged.insert(.DrvDeep { drv_path: sp.clone() })
+                }
+            }
+            if spec.get_cloned("outputs") is .Some(ot) {
+                let ov = force_whnf(mut vm, ot)?
+                let .List { items } = ov else { fail .TypeError { expected: "list", got: ov.type_name(), line: span.line, col: span.col } }
+                for oi in 0..items.len() {
+                    let elem_v = force_whnf(mut vm, items[oi])?
+                    let .Str { bytes: ob, context: _ } = elem_v else {
+                        fail .TypeError { expected: "string", got: elem_v.type_name(), line: span.line, col: span.col }
+                    }
+                    let oname = std.text.from_utf8_slice(ob.view_of()) catch {
+                        _ => { fail .Thrown { message: "appendContext: output name is not valid UTF-8" } }
+                    }
+                    merged.insert(.Built {
+                        drv: nix_store.derived_path.SingleDerivedPath {
+                            base: sp.clone(),
+                            chain: [oname],
+                        },
+                    })
+                }
+            }
+        }
+        return .Str { bytes: bytes, context: merged }
+    }
     if name == "unsafeDiscardStringContext" {
         match force_whnf(mut vm, args[0])? {
             .Str { bytes, context: _ } => {
@@ -1586,6 +1701,23 @@ priv fn apply_primop(
         }
         return .Str { bytes: raw, context: nix_expr.string_context.empty() }
     }
+    if name == "readFileType" {
+        if !vm.fs_enabled {
+            fail .Thrown { message: "filesystem access disabled in pure eval_str_lazy" }
+        }
+        let pv = force_whnf(mut vm, args[0])?
+        let (p, _) = coerce_str_with_ctx(pv, span)?
+        let st = std.sys.Fs.stat(p) catch {
+            err => { fail .Thrown { message: "readFileType '${p}': ${err}" } }
+        }
+        let kind_s = match st.kind {
+            .File => "regular"
+            .Dir => "directory"
+            .Symlink => "symlink"
+            .Other => "unknown"
+        }
+        return mk_str_plain(kind_s)
+    }
     if name == "readDir" {
         if !vm.fs_enabled {
             fail .Thrown { message: "filesystem access disabled in pure eval_str_lazy" }
@@ -2418,6 +2550,8 @@ pub fn new_vm_with_dir(move ast: nix_expr.ast.Ast, base_dir: str, fs_enabled: bo
     register_primop(mut vm, mut builtins, "hasAttr", 2u64)
     register_primop(mut vm, mut builtins, "getAttr", 2u64)
     register_primop(mut vm, mut builtins, "hasContext", 1u64)
+    register_primop(mut vm, mut builtins, "getContext", 1u64)
+    register_primop(mut vm, mut builtins, "appendContext", 2u64)
     register_primop(mut vm, mut builtins, "unsafeDiscardStringContext", 1u64)
     register_primop(mut vm, mut builtins, "stringLength", 1u64)
     register_primop(mut vm, mut builtins, "substring", 3u64)
@@ -2473,6 +2607,7 @@ pub fn new_vm_with_dir(move ast: nix_expr.ast.Ast, base_dir: str, fs_enabled: bo
     register_primop(mut vm, mut builtins, "derivationStrict", 1u64)
     register_primop(mut vm, mut builtins, "pathExists", 1u64)
     register_primop(mut vm, mut builtins, "readFile", 1u64)
+    register_primop(mut vm, mut builtins, "readFileType", 1u64)
     register_primop(mut vm, mut builtins, "readDir", 1u64)
     register_primop(mut vm, mut builtins, "import", 1u64)
     let _ = builtins.insert("storeDir", alloc_val(mut vm, mk_str_plain("/nix/store")))

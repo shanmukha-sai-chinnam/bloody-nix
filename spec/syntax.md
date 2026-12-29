@@ -44,13 +44,13 @@ Single-pass recursive-descent parser producing an arena-indexed `Ast` (`ExprId =
 - **Evaluation (`thunk_eval.blood`):** Memoized `ThunkId` heap (`Unevaluated -> BlackHole -> Evaluated`), `InfiniteRecursion` blackhole detection, shared `EnvId` parent-chain arena, multi-file `asts`/`ast_dirs` (`ast_id` carried on thunks/closures), IEEE 754 `f64` arithmetic/comparisons (`-0.0` normalization, `floor`/`ceil`), byte-oriented `LazyVal.Str` (`Vec<u8>`, arbitrary non-NUL bytes, byte-indexed `stringLength`/`substring`/`replaceStrings`/`hashString`, binary `readFile`, strict `toJSON` UTF-8 check), and real lazy `builtins.tryEval` (catches `Thrown` and `AssertionFailed` only). (`eval_core.blood` remains as a strict reference oracle.)
 - **String contexts (`string_context.blood`):** `Opaque` (`<path>`), `DrvDeep` (`=<drvPath>`), and `Built` (`!<out>!<drvPath>`) propagated through `+`, `${...}`, `toString`, `concatStringsSep`, `replaceStrings`, `baseNameOf`, `dirOf`, `toFile`, `derivation`, and `derivationStrict`.
 - **Serialization:** canonical `nix eval` printing (`value.blood`, escapes `${` as `\${`), JSON (`json_value.blood`), and XML (`value_to_xml.blood`, verified byte-for-byte vs `builtins.toXML`).
-- **Builtins (`80` total + global aliases):**
+- **Builtins (`83` total + global aliases):**
   - Types & predicates: `typeOf`, `isNull`, `isBool`, `isInt`, `isFloat`, `isString`, `isPath`, `isList`, `isAttrs`, `isFunction`, `functionArgs`.
   - Arithmetic & bitwise: `add`, `sub`, `mul`, `div`, `floor`, `ceil`, `lessThan`, `bitAnd`, `bitOr`, `bitXor`.
   - Lists & attrsets: `length`, `head`, `tail`, `elem`, `elemAt`, `concatLists`, `concatMap`, `genList`, `foldl'`, `map`, `filter`, `all`, `any`, `sort`, `partition`, `groupBy`, `attrNames`, `attrValues`, `hasAttr`, `getAttr`, `listToAttrs`, `removeAttrs`, `intersectAttrs`, `catAttrs`, `mapAttrs`, `zipAttrsWith`.
-  - Strings, paths & contexts: `toString`, `stringLength`, `substring`, `concatStringsSep`, `replaceStrings`, `match`, `split`, `baseNameOf`, `dirOf`, `compareVersions`, `parseDrvName`, `splitVersion`, `hashString`, `placeholder`, `hasContext`, `unsafeDiscardStringContext`, `storeDir`.
+  - Strings, paths & contexts: `toString`, `stringLength`, `substring`, `concatStringsSep`, `replaceStrings`, `match`, `split`, `baseNameOf`, `dirOf`, `compareVersions`, `parseDrvName`, `splitVersion`, `hashString`, `placeholder`, `hasContext`, `getContext`, `appendContext`, `unsafeDiscardStringContext`, `storeDir`.
   - Serialization, evaluation & derivations: `toJSON`, `fromJSON`, `toXML`, `toFile`, `derivation` (multi-output + transitive `inputMaskDerivation` + `__structuredAttrs`), `derivationStrict`, `seq`, `deepSeq`, `tryEval`, `addErrorContext`, `throw`, `abort`.
-  - Filesystem (enabled via `eval_str_lazy_fs` / `eval_file_lazy`, disabled in pure `eval_str_lazy`): `import` (incl. `default.nix` + caching), `readFile`, `pathExists`, `readDir`.
+  - Filesystem (enabled via `eval_str_lazy_fs` / `eval_file_lazy`, disabled in pure `eval_str_lazy`): `import` (incl. `default.nix` + caching), `readFile`, `readFileType`, `pathExists`, `readDir`.
 - **`lib/*.nix`:** `lib/trivial.nix`, `lib/lists.nix`, and `lib/attrsets.nix` all evaluate natively via `bloody-nix-eval --file`.
 
 ## 4. Remaining / Deferred
