@@ -283,7 +283,6 @@ priv fn parse_attr_path(mut s: State) -> Vec<nix_expr.ast.AttrName> fails { Pars
 }
 
 priv fn parse_inherit(mut s: State, mut out: Vec<nix_expr.ast.AttrBinding>) fails { ParseError } {
-    let sp = s.peek_span()
     s.expect(.Inherit, "'inherit'")?
     let from_expr: Option<nix_expr.ast.ExprId> = if s.peek() == .LParen {
         let _ = s.bump()
@@ -315,7 +314,7 @@ priv fn parse_inherit(mut s: State, mut out: Vec<nix_expr.ast.AttrBinding>) fail
             path: [.Static { name: name }],
             value: val_id,
             is_inherit: true,
-            span: sp,
+            span: nsp,
         })
     }
     s.expect(.Semicolon, "';'")?

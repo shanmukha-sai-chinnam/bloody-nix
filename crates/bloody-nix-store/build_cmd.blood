@@ -1,0 +1,447 @@
+namespace bloody_nix_store.build_cmd
+
+// End-to-end `bloody-nix-store build` subcommand (M2.1):
+//   eval (.nix) -> Derivation ATerm (.drv) -> sandboxed/local build -> SQLite store register
+//
+// Usage:
+//   bloody-nix-store build [--store DIR] [--db PATH] [--no-sandbox] <file.nix>
+
+/// Parsed CLI options for `bloody-nix-store build`.
+@derive(Eq, Show)
+pub struct BuildArgs {
+    pub store_dir: str
+    pub db_path: Option<str>
+    pub no_sandbox: bool
+    pub file_path: str
+}
+
+/// Extracted derivation and computed store paths for `store_cfg`.
+@derive(Eq, Show)
+pub struct ExtractedDrv {
+    pub drv: nix_store.derivations.Derivation
+    pub drv_sp: nix_store.store_path.StorePath
+    pub drv_aterm: str
+    pub out_sp: nix_store.store_path.StorePath
+    pub out_path: str
+}
+
+/// Errors raised by `bloody-nix-store build`.
+@derive(Eq, Show)
+pub enum BuildCmdError {
+    Usage { message: str }
+    Eval { message: str }
+    InvalidDerivation { message: str }
+    SandboxUnavailable { reason: str }
+    BuildFailed { message: str }
+    Store { message: str }
+    Io { op: str, err: std.sys.IoError }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn BuildCmdError.message(err: BuildCmdError) -> str {
+    match err {
+        .Usage { message } => message.clone()
+        .Eval { message } => "evaluation failed: ${message}"
+        .InvalidDerivation { message } => "invalid derivation: ${message}"
+        .SandboxUnavailable { reason } => "kernel sandbox unavailable: ${reason} (re-run with --no-sandbox to build unsandboxed)"
+        .BuildFailed { message } => message.clone()
+        .Store { message } => "store error: ${message}"
+        .Io { op, err: io } => "${op} (${nix_util.error.io_kind_label(io.kind)}): ${io.path}"
+    }
+}
+
+/// Parses arguments following the `build` subcommand name.
+pub fn parse_build_args(args: [str], default_store_dir: str) -> BuildArgs fails { BuildCmdError } {
+    let store_dir = default_store_dir.clone()
+    let db_path: Option<str> = .None
+    let no_sandbox = false
+    let file_opt: Option<str> = .None
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "--store" {
+            i += 1u64
+            if i >= args.len() {
+                fail .Usage { message: "--store requires a directory" }
+            }
+            store_dir = args[i].clone()
+        } else if a == "--db" {
+            i += 1u64
+            if i >= args.len() {
+                fail .Usage { message: "--db requires a database path" }
+            }
+            db_path = .Some(args[i].clone())
+        } else if a == "--no-sandbox" {
+            no_sandbox = true
+        } else if a.starts_with("-") {
+            fail .Usage { message: "unknown flag '${a}'" }
+        } else if file_opt.is_none() {
+            file_opt = .Some(a.clone())
+        } else {
+            fail .Usage { message: "unexpected argument '${a}'" }
+        }
+        i += 1u64
+    }
+    let .Some(file_path) = file_opt else {
+        fail .Usage { message: "build requires <file.nix>" }
+    }
+    BuildArgs {
+        store_dir: store_dir,
+        db_path: db_path,
+        no_sandbox: no_sandbox,
+        file_path: file_path,
+    }
+}
+
+priv fn is_meta_key(key: str) -> bool {
+    key == "type"
+        || key == "drvPath"
+        || key == "outPath"
+        || key == "outputName"
+        || key == "outputs"
+        || key == "all"
+        || key == "meta"
+        || key == "args"
+        || key == "out"
+}
+
+priv fn coerce_env_scalar(val: nix_expr.value.Value) -> Option<str> {
+    match val {
+        .Str { value } => .Some(value.clone())
+        .Path { value } => .Some(value.clone())
+        .Int { value } => .Some("${value}")
+        .Bool { value } => .Some(if value { "1" } else { "" })
+        _ => .None
+    }
+}
+
+priv fn require_str_attr(
+    val: nix_expr.value.Value,
+    key: str,
+) -> str fails { BuildCmdError } {
+    let .Some(attr) = val.attr_get(key) else {
+        fail .InvalidDerivation { message: "missing required attribute '${key}'" }
+    }
+    match attr {
+        .Str { value } => value.clone()
+        .Path { value } => value.clone()
+        other => { fail .InvalidDerivation { message: "attribute '${key}' must be a string, got ${other.type_name()}" } }
+    }
+}
+
+/// Extracts an input-addressed single-output `Derivation` from an evaluated Nix
+/// derivation attrset and computes its `out` and `.drv` store paths for `store_cfg`.
+pub fn extract_derivation(
+    val: nix_expr.value.Value,
+    store_cfg: nix_store.store_dir_config.StoreDirConfig,
+) -> ExtractedDrv fails { BuildCmdError } {
+    let .Attrs { entries } = val else {
+        fail .InvalidDerivation { message: "expected a derivation attribute set, got ${val.type_name()}" }
+    }
+    if val.attr_get("type") is .Some(tv) {
+        match tv {
+            .Str { value } => {
+                if value != "derivation" {
+                    fail .InvalidDerivation { message: "attribute 'type' must be 'derivation', got '${value}'" }
+                }
+            }
+            other => {
+                fail .InvalidDerivation { message: "attribute 'type' must be a string, got ${other.type_name()}" }
+            }
+        }
+    }
+
+    let drv_name = require_str_attr(val, "name")?
+    let system = require_str_attr(val, "system")?
+    let builder = require_str_attr(val, "builder")?
+
+    let drv_args = Vec.new<str>()
+    if val.attr_get("args") is .Some(av) {
+        let .List { items } = av else {
+            fail .InvalidDerivation { message: "attribute 'args' must be a list, got ${av.type_name()}" }
+        }
+        for i in 0..items.len() {
+            let .Some(arg_s) = coerce_env_scalar(items[i]) else {
+                fail .InvalidDerivation { message: "element ${i} of 'args' must be string, path, int, or bool, got ${items[i].type_name()}" }
+            }
+            drv_args.push(arg_s)
+        }
+    }
+
+    let env_map = std.BTreeMap.new<str, str>()
+    for j in 0..entries.len() {
+        let k = entries[j].0
+        if is_meta_key(k) {
+            continue
+        }
+        if coerce_env_scalar(entries[j].1) is .Some(vs) {
+            let _ = env_map.insert(k.clone(), vs)
+        }
+    }
+    let _ = env_map.insert("name", drv_name.clone())
+    let _ = env_map.insert("system", system.clone())
+    let _ = env_map.insert("builder", builder.clone())
+    let _ = env_map.insert("out", "")
+
+    let pre_drv = nix_store.derivations.Derivation {
+        name: drv_name.clone(),
+        outputs: [nix_store.derivations.NamedOutput { name: "out", output: .Deferred }],
+        input_drvs: [],
+        input_srcs: [],
+        platform: system.clone(),
+        builder: builder.clone(),
+        args: drv_args.clone(),
+        env: env_map.entries_cloned(),
+    }
+    let pre_aterm = pre_drv.unparse(store_cfg) catch {
+        err => { fail .InvalidDerivation { message: err.message() } }
+    }
+    let pre_hash = nix_util.hash.hash_str(.SHA256, pre_aterm)
+    let out_sp = store_cfg.make_output_path("out", pre_hash, drv_name) catch {
+        err => { fail .InvalidDerivation { message: err.message() } }
+    }
+    let out_path = store_cfg.print_store_path(out_sp)
+    let _ = env_map.insert("out", out_path.clone())
+
+    let final_drv = nix_store.derivations.Derivation {
+        name: drv_name.clone(),
+        outputs: [nix_store.derivations.NamedOutput { name: "out", output: .InputAddressed { path: out_sp.clone() } }],
+        input_drvs: [],
+        input_srcs: [],
+        platform: system,
+        builder: builder,
+        args: drv_args,
+        env: env_map.entries_cloned(),
+    }
+    let drv_aterm = final_drv.unparse(store_cfg) catch {
+        err => { fail .InvalidDerivation { message: err.message() } }
+    }
+    let drv_sp = nix_store.derivations.compute_store_path(store_cfg, final_drv) catch {
+        err => { fail .InvalidDerivation { message: err.message() } }
+    }
+
+    ExtractedDrv {
+        drv: final_drv,
+        drv_sp: drv_sp,
+        drv_aterm: drv_aterm,
+        out_sp: out_sp,
+        out_path: out_path,
+    }
+}
+
+priv fn quiet_remove_tree(path: str) needs { std.os.Libc, std.sys.Fs } {
+    let _ = try {
+        nix_util_os.posix_fs_canonicalise.make_writable_tree(path)?
+        true
+    } catch {
+        nix_util_os.posix_fs_canonicalise.CanonicaliseError.UnsupportedFileType { .. }
+        | nix_util_os.posix_fs_canonicalise.CanonicaliseError.Errno { .. }
+        | nix_util_os.posix_fs_canonicalise.CanonicaliseError.Io { .. } => false
+    }
+    let _ = try {
+        nix_util.file_system.delete_path(path)?
+        true
+    } catch {
+        nix_util.file_system.FsError.EmptyPath
+        | nix_util.file_system.FsError.NotAbsolute { .. }
+        | nix_util.file_system.FsError.SymlinkResolutionTooDeep { .. }
+        | nix_util.file_system.FsError.UnsupportedFileType { .. }
+        | nix_util.file_system.FsError.Io { .. }
+        | nix_util.file_system.FsError.InvalidUtf8
+        | nix_util.file_system.FsError.Fd { .. } => false
+    }
+}
+
+priv fn pick_unused_sibling(store_dir: str, prefix: str) -> str needs { std.sys.Fs } fails { BuildCmdError } {
+    let attempt: u64 = 0u64
+    while attempt < 1024u64 {
+        let candidate = nix_util.fs_nar.join_path(store_dir, "${prefix}-${attempt}")
+        let exists = nix_util.file_system.path_exists(candidate) catch {
+            err => { fail .Store { message: err.message() } }
+        }
+        if !exists {
+            return candidate
+        }
+        attempt += 1u64
+    }
+    fail .Store { message: "failed to allocate unique temp path under '${store_dir}'" }
+}
+
+priv fn write_drv_file(
+    store_dir: str,
+    drv_sp: nix_store.store_path.StorePath,
+    drv_aterm: str,
+) -> str needs { std.os.Libc, std.sys.Fs } fails { BuildCmdError } {
+    nix_util.file_system.create_dirs(store_dir) catch {
+        err => { fail .Store { message: err.message() } }
+    }
+    let drv_disk_path = nix_util.fs_nar.join_path(store_dir, drv_sp.base_name)
+    let exists = nix_util.file_system.path_exists(drv_disk_path) catch {
+        err => { fail .Store { message: err.message() } }
+    }
+    if exists {
+        return drv_disk_path
+    }
+    let tmp_path = pick_unused_sibling(store_dir, ".tmp-drv-${drv_sp.hash_part()}")?
+    std.sys.Fs.write(tmp_path, std.bytes.of_str(drv_aterm)) catch {
+        err => { fail .Io { op: "write '${tmp_path}'", err: err } }
+    }
+    nix_util_os.posix_fs_canonicalise.canonicalise_tree(tmp_path) catch {
+        err => {
+            quiet_remove_tree(tmp_path)
+            fail .Store { message: err.message() }
+        }
+    }
+    nix_util.file_system.rename_file(tmp_path, drv_disk_path) catch {
+        err => {
+            quiet_remove_tree(tmp_path)
+            fail .Store { message: err.message() }
+        }
+    }
+    drv_disk_path
+}
+
+priv fn register_build_in_db(
+    db_path: str,
+    store_cfg: nix_store.store_dir_config.StoreDirConfig,
+    extracted: ExtractedDrv,
+    drv_disk_path: str,
+    outcome: nix_builder.local_builder.BuildOutcome,
+) needs { std.sys.Fs } fails { BuildCmdError } {
+    if nix_util.file_system.dir_of(db_path) is .Some(parent) {
+        if !parent.is_empty() {
+            nix_util.file_system.create_dirs(parent) catch {
+                err => { fail .Store { message: err.message() } }
+            }
+        }
+    }
+    let drv_nar = nix_util.fs_nar.dump_fs_path(drv_disk_path) catch {
+        err => { fail .Store { message: err.message() } }
+    }
+    let drv_nar_hash = nix_util.hash.hash_bytes(.SHA256, drv_nar.view_of())
+    let drv_info = nix_store.path_info.ValidPathInfo {
+        path: extracted.drv_sp.clone(),
+        deriver: .None,
+        nar_hash: drv_nar_hash,
+        references: [],
+        registration_time: 0u64,
+        nar_size: drv_nar.len(),
+        ultimate: true,
+        sigs: [],
+        ca: .None,
+    }
+    let db = nix_store_os.sqlite_store.open_rw(db_path) catch {
+        err => { fail .Store { message: err.message() } }
+    }
+    let db_err: Option<str> = try {
+        db.init_schema(true) catch {
+            err => { fail .Store { message: err.message() } }
+        }
+        let drv_valid = db.is_valid(store_cfg, extracted.drv_sp) catch {
+            err => { fail .Store { message: err.message() } }
+        }
+        if !drv_valid {
+            let _ = db.register_path(store_cfg, drv_info) catch {
+                err => { fail .Store { message: err.message() } }
+            }
+        }
+        for i in 0..outcome.outputs.len() {
+            let so = outcome.outputs[i]
+            let out_valid = db.is_valid(store_cfg, so.store_path) catch {
+                err => { fail .Store { message: err.message() } }
+            }
+            if !out_valid {
+                let out_info = nix_store.path_info.ValidPathInfo {
+                    path: so.store_path.clone(),
+                    deriver: .Some(extracted.drv_sp.clone()),
+                    nar_hash: so.nar_hash.clone(),
+                    references: so.references.clone(),
+                    registration_time: 0u64,
+                    nar_size: so.nar_size,
+                    ultimate: true,
+                    sigs: [],
+                    ca: .None,
+                }
+                let _ = db.register_path(store_cfg, out_info) catch {
+                    err => { fail .Store { message: err.message() } }
+                }
+            }
+            let drv_outs = db.query_drv_outputs(store_cfg, extracted.drv_sp) catch {
+                err => { fail .Store { message: err.message() } }
+            }
+            if !drv_outs.contains(so.name) {
+                db.register_drv_output(store_cfg, extracted.drv_sp, so.name, so.store_path) catch {
+                    err => { fail .Store { message: err.message() } }
+                }
+            }
+        }
+        .None
+    } catch {
+        BuildCmdError.Store { message } => .Some(message.clone())
+        err => .Some(err.message())
+    }
+    nix_store_os.sqlite_store.SqliteStore.close(move db)
+    if db_err is .Some(msg) {
+        fail .Store { message: msg }
+    }
+}
+
+/// Evaluates `parsed.file_path`, writes its `.drv` ATerm into `parsed.store_dir`,
+/// builds it (sandboxed unless `parsed.no_sandbox`), optionally registers outputs
+/// in `parsed.db_path`, and returns the built output store path.
+pub fn run_build(
+    parsed: BuildArgs,
+) -> str needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { BuildCmdError } {
+    let val = nix_expr.thunk_eval.eval_file_lazy(parsed.file_path) catch {
+        err => { fail .Eval { message: err.message() } }
+    }
+    let store_cfg = nix_store.store_dir_config.StoreDirConfig { store_dir: parsed.store_dir.clone() }
+    let extracted = extract_derivation(val, store_cfg)?
+    let drv_disk_path = write_drv_file(parsed.store_dir, extracted.drv_sp, extracted.drv_aterm)?
+
+    let work_dir = pick_unused_sibling(parsed.store_dir, ".tmp-build-${extracted.drv_sp.hash_part()}")?
+    std.sys.Fs.make_dir_all(work_dir) catch {
+        err => { fail .Io { op: "mkdir work_dir", err: err } }
+    }
+
+    let build_res: Result<nix_builder.local_builder.BuildOutcome, BuildCmdError> = if parsed.no_sandbox {
+        try {
+            let outcome = nix_builder.local_builder.build_derivation_local(
+                extracted.drv,
+                store_cfg,
+                parsed.store_dir,
+                work_dir,
+                Vec.new<nix_store.store_path.StorePath>(),
+            )?
+            .Ok(outcome)
+        } catch {
+            err => .Err(.BuildFailed { message: err.message() })
+        }
+    } else {
+        try {
+            let outcome = nix_builder.sandbox_runner.build_derivation_sandboxed(
+                extracted.drv,
+                store_cfg,
+                parsed.store_dir,
+                work_dir,
+                Vec.new<nix_store.store_path.StorePath>(),
+            )?
+            .Ok(outcome)
+        } catch {
+            nix_builder.sandbox_runner.SandboxError.Unavailable { reason } => {
+                .Err(.SandboxUnavailable { reason: reason })
+            }
+            err => .Err(.BuildFailed { message: err.message() })
+        }
+    }
+    quiet_remove_tree(work_dir)
+
+    let outcome = match build_res {
+        .Ok(o) => o
+        .Err(err) => { fail err }
+    }
+    if parsed.db_path is .Some(dp) {
+        register_build_in_db(dp, store_cfg, extracted, drv_disk_path, outcome)?
+    }
+    extracted.out_path
+}
