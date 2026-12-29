@@ -4,5 +4,6 @@ Package {
     deps: [
         Dep { name: "nix_util", source: .Path { path: "../nix-util" }, caps: [.Fs, .Env] }
         Dep { name: "nix_store", source: .Path { path: "../nix-store" }, caps: [.Fs, .Env] }
+        Dep { name: "toml", source: .Blood }
     ]
 }
