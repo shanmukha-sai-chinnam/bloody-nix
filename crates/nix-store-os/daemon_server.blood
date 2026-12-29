@@ -11,7 +11,9 @@ namespace nix_store_os.daemon_server
 // - `Op.QueryReferrers` (`6`)
 // - `Op.AddTextToStore` (`8`)
 // - `Op.AddTempRoot` (`11`)
+// - `Op.FindRoots` (`14`)
 // - `Op.QueryDeriver` (`18`)
+// - `Op.CollectGarbage` (`20`)
 // - `Op.QueryAllValidPaths` (`23`)
 // - `Op.QueryPathInfo` (`26`)
 // - `Op.QueryPathFromHashPart` (`29`)
@@ -33,7 +35,10 @@ namespace nix_store_os.daemon_server
 // - `nix_store.store_dir_config.StoreDirConfig` (`make_fixed_output_path_from_ca`)
 // - `nix_store_os.uds_remote_store.{read_u64_le_fd, read_string_fd, read_strings_fd}`
 // - `nix_store_os.optimise_store.{load_inode_hash, empty_stats, optimise_path}`
-// - `nix_store_os.posix_fs_canonicalise.canonicalise_fd`
+// - `nix_store.store_db.{StoreDb, new_db}` (`compute_live_and_dead`)
+// - `nix_store.local_gc.find_runtime_roots`
+// - `nix_store_os.posix_fs_canonicalise.{canonicalise_fd, make_writable_tree}`
+// - `nix_util.file_system.delete_path`
 // - `nix_util.nar.hash_nar_node`
 // - `nix_util_os.stream_descriptor.write_all_fd`
 // - `nix_store_os.sqlite_store.SqliteStore`
@@ -443,13 +448,415 @@ priv fn write_path_info_body(
     write_bytes(fd, buf.view_of())?
 }
 
-/// Handles a single worker opcode on `fd` using `db`. Returns `true` to keep
-/// serving, or `false` on clean client EOF.
+priv const MAX_GCROOTS_DEPTH: u64 = 16u64
+priv const GC_ACTION_RETURN_LIVE: u64 = 0u64
+priv const GC_ACTION_RETURN_DEAD: u64 = 1u64
+priv const GC_ACTION_DELETE_DEAD: u64 = 2u64
+priv const GC_ACTION_DELETE_SPECIFIC: u64 = 3u64
+
+priv fn store_prefix(store_cfg: nix_store.store_dir_config.StoreDirConfig) -> str {
+    if store_cfg.store_dir == "/" { "/" } else { "${store_cfg.store_dir}/" }
+}
+
+priv fn has_parent_traversal(path: str) -> bool {
+    path == ".." || path.starts_with("../") || path.contains("/../") || path.ends_with("/..")
+}
+
+priv fn validate_deletable_store_path(
+    store_cfg: nix_store.store_dir_config.StoreDirConfig,
+    raw: str,
+) -> nix_store.store_path.StorePath fails { DaemonServerError } {
+    if raw.is_empty() {
+        fail .BadStorePath { path: "", reason: "path must not be empty" }
+    }
+    if has_parent_traversal(raw) {
+        fail .BadStorePath { path: raw.clone(), reason: "path contains '..' traversal" }
+    }
+    let sp = store_cfg.parse_store_path(raw) catch {
+        err => { fail .BadStorePath { path: raw.clone(), reason: err.message() } }
+    }
+    let canonical = store_cfg.print_store_path(sp)
+    if !canonical.starts_with(store_prefix(store_cfg)) || has_parent_traversal(canonical) {
+        fail .BadStorePath { path: raw.clone(), reason: "path escapes store '${store_cfg.store_dir}'" }
+    }
+    sp
+}
+
+priv fn extract_root_store_path(
+    store_cfg: nix_store.store_dir_config.StoreDirConfig,
+    target: str,
+) -> Option<nix_store.store_path.StorePath> {
+    let prefix = store_prefix(store_cfg)
+    if !target.starts_with(prefix) {
+        return .None
+    }
+    let rest = target[prefix.len()..target.len()].clone()
+    let rb = std.bytes.of_str(rest)
+    let rv = rb.view_of()
+    let slash = rv.len()
+    for i in 0..rv.len() {
+        if rv[i] == '/' {
+            slash = i
+            break
+        }
+    }
+    let base = rest[0..slash].clone()
+    try {
+        .Some(nix_store.store_path.parse(base)?)
+    } catch {
+        nix_store.store_path.StorePathError.BadName { .. }
+        | nix_store.store_path.StorePathError.BadPath { .. }
+        | nix_store.store_path.StorePathError.NotDerivation { .. } => .None
+    }
+}
+
+priv fn record_gcroots_dir(
+    store_cfg: nix_store.store_dir_config.StoreDirConfig,
+    dir: str,
+    depth: u64,
+    censor: bool,
+    mut out: Vec<(str, str)>,
+) needs { std.sys.Fs } {
+    if depth >= MAX_GCROOTS_DEPTH {
+        return ()
+    }
+    let entries = try {
+        std.sys.Fs.list(dir)?
+    } catch {
+        std.sys.IoError { .. } => { return () }
+    }
+    for i in 0..entries.len() {
+        let name = entries[i].name
+        if name == "." || name == ".." {
+            continue
+        }
+        let child = nix_util.fs_nar.join_path(dir, name)
+        let st_opt: Option<std.sys.Stat> = try {
+            .Some(std.sys.Fs.lstat(child)?)
+        } catch {
+            std.sys.IoError { .. } => .None
+        }
+        let .Some(st) = st_opt else {
+            continue
+        }
+        if st.kind == .Symlink {
+            let link_opt: Option<str> = try {
+                .Some(std.sys.Fs.read_link(child)?)
+            } catch {
+                std.sys.IoError { .. } => .None
+            }
+            if link_opt is .Some(raw_target) {
+                if extract_root_store_path(store_cfg, raw_target) is .Some(sp) {
+                    let label = if censor { "{censored}" } else { child.clone() }
+                    out.push((label, store_cfg.print_store_path(sp)))
+                }
+            }
+        } else if st.kind == .Dir {
+            record_gcroots_dir(store_cfg, child, depth + 1u64, censor, mut out)
+        }
+    }
+}
+
+priv fn collect_gc_roots(
+    cfg: DaemonServerConfig,
+    temp_roots: std.BTreeMap<str, bool>,
+) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let censor = cfg.trusted == .Some(false)
+    let out = Vec.new<(str, str)>()
+    let t_ents = temp_roots.entries_cloned()
+    for i in 0..t_ents.len() {
+        let target = t_ents[i].0
+        let label = if censor { "{censored}" } else { "{temp:${target}}" }
+        out.push((label, target.clone()))
+    }
+    let gcroots_dir = nix_util.fs_nar.join_path(cfg.store_cfg.store_dir, "gcroots")
+    record_gcroots_dir(cfg.store_cfg, gcroots_dir, 0u64, censor, mut out)
+    let runtime = nix_store.local_gc.find_runtime_roots(cfg.store_cfg)
+    let r_ents = runtime.entries_cloned()
+    for j in 0..r_ents.len() {
+        let target = r_ents[j].0
+        let srcs = r_ents[j].1
+        for k in 0..srcs.len() {
+            let label = if censor { "{censored}" } else { srcs[k].clone() }
+            out.push((label, target.clone()))
+        }
+    }
+    out
+}
+
+priv fn build_store_db_snapshot(
+    mut db: nix_store_os.sqlite_store.SqliteStore,
+    store_cfg: nix_store.store_dir_config.StoreDirConfig,
+) -> nix_store.store_db.StoreDb needs { std.sys.Fs } fails { DaemonServerError } {
+    let all = db.query_all_valid_paths() catch {
+        err => { fail .Db { err: err } }
+    }
+    let snap = nix_store.store_db.new_db(store_cfg)
+    for i in 0..all.len() {
+        let p_str = all[i]
+        let sp = store_cfg.parse_store_path(p_str) catch {
+            err => { fail .BadStorePath { path: p_str.clone(), reason: err.message() } }
+        }
+        let info_opt = db.query_path_info(store_cfg, sp) catch {
+            err => { fail .Db { err: err } }
+        }
+        if info_opt is .Some(info) {
+            let _ = snap.paths.insert(store_cfg.print_store_path(sp), info)
+        }
+    }
+    snap
+}
+
+priv fn compute_path_bytes(path: str, depth: u64) -> u64 needs { std.sys.Fs } {
+    if depth >= MAX_GCROOTS_DEPTH {
+        return 0u64
+    }
+    let st_opt: Option<std.sys.Stat> = try {
+        .Some(std.sys.Fs.lstat(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    let .Some(st) = st_opt else {
+        return 0u64
+    }
+    if st.kind == .File || st.kind == .Symlink {
+        return st.len
+    }
+    if st.kind != .Dir {
+        return 0u64
+    }
+    let entries = try {
+        std.sys.Fs.list(path)?
+    } catch {
+        std.sys.IoError { .. } => { return 0u64 }
+    }
+    let total: u64 = 0u64
+    for i in 0..entries.len() {
+        let name = entries[i].name
+        if name == "." || name == ".." {
+            continue
+        }
+        let child = nix_util.fs_nar.join_path(path, name)
+        total += compute_path_bytes(child, depth + 1u64)
+    }
+    total
+}
+
+priv fn order_dead_for_delete(
+    snap: nix_store.store_db.StoreDb,
+    dead: [str],
+) -> Vec<str> {
+    let remaining = std.BTreeMap.new<str, bool>()
+    for i in 0..dead.len() {
+        let _ = remaining.insert(dead[i].clone(), true)
+    }
+    let ordered = Vec.with_capacity<str>(dead.len())
+    while !remaining.is_empty() {
+        let ents = remaining.entries_cloned()
+        let picked: Option<str> = .None
+        for i in 0..ents.len() {
+            let candidate = ents[i].0
+            let sp_opt = snap.store_cfg.maybe_parse_store_path(candidate)
+            let blocked = match sp_opt {
+                .None => false
+                .Some(sp) => {
+                    let refs = snap.query_referrers(sp)
+                    for j in 0..refs.len() {
+                        if refs[j] != candidate && remaining.contains(refs[j]) {
+                            break true
+                        }
+                    } else {
+                        false
+                    }
+                }
+            }
+            if !blocked {
+                picked = .Some(candidate.clone())
+                break
+            }
+        }
+        // Fallback for reference cycles among dead paths.
+        let next = picked ?? ents[0].0.clone()
+        let _ = remaining.remove(next)
+        ordered.push(next)
+    }
+    ordered
+}
+
+priv fn delete_store_path_entry(
+    mut db: nix_store_os.sqlite_store.SqliteStore,
+    store_cfg: nix_store.store_dir_config.StoreDirConfig,
+    sp: nix_store.store_path.StorePath,
+) -> u64 needs { std.os.Libc, std.sys.Fs } fails { DaemonServerError } {
+    let canonical = store_cfg.print_store_path(sp)
+    let _ = validate_deletable_store_path(store_cfg, canonical)?
+    let bytes = compute_path_bytes(canonical, 0u64)
+    let st_opt: Option<std.sys.Stat> = try {
+        .Some(std.sys.Fs.lstat(canonical)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    if st_opt is .Some(st) {
+        if st.kind == .Dir {
+            nix_store_os.posix_fs_canonicalise.make_writable_tree(canonical) catch {
+                err => { fail .BadStorePath { path: canonical.clone(), reason: err.message() } }
+            }
+        }
+        nix_util.file_system.delete_path(canonical) catch {
+            err => { fail .BadStorePath { path: canonical.clone(), reason: err.message() } }
+        }
+    }
+    db.delete_path(store_cfg, sp) catch {
+        err => { fail .Db { err: err } }
+    }
+    bytes
+}
+
+priv fn handle_collect_garbage(
+    fd: std.os.Fd,
+    proto: u64,
+    mut db: nix_store_os.sqlite_store.SqliteStore,
+    cfg: DaemonServerConfig,
+    temp_roots: std.BTreeMap<str, bool>,
+) needs { std.os.Libc, std.sys.Fs } fails { DaemonServerError } {
+    let action = nix_store_os.uds_remote_store.read_u64_le_fd(fd) catch {
+        err => { fail .Daemon { err: err } }
+    }
+    let raw_paths = nix_store_os.uds_remote_store.read_strings_fd(fd, "paths_to_delete") catch {
+        err => { fail .Daemon { err: err } }
+    }
+    let ignore_liveness = (nix_store_os.uds_remote_store.read_u64_le_fd(fd) catch {
+        err => { fail .Daemon { err: err } }
+    }) != 0u64
+    let max_freed = nix_store_os.uds_remote_store.read_u64_le_fd(fd) catch {
+        err => { fail .Daemon { err: err } }
+    }
+    let _removed1 = nix_store_os.uds_remote_store.read_u64_le_fd(fd) catch {
+        err => { fail .Daemon { err: err } }
+    }
+    let _removed2 = nix_store_os.uds_remote_store.read_u64_le_fd(fd) catch {
+        err => { fail .Daemon { err: err } }
+    }
+    let _removed3 = nix_store_os.uds_remote_store.read_u64_le_fd(fd) catch {
+        err => { fail .Daemon { err: err } }
+    }
+    if ignore_liveness {
+        write_stderr_error(fd, proto, "you are not allowed to ignore liveness")?
+        return ()
+    }
+    if action > GC_ACTION_DELETE_SPECIFIC {
+        write_stderr_error(fd, proto, "unknown GC action ${action}")?
+        return ()
+    }
+    if action == GC_ACTION_DELETE_DEAD && !raw_paths.is_empty() {
+        write_stderr_error(fd, proto, "garbage collecting specific paths requested without protocol feature support")?
+        return ()
+    }
+    let validated_targets = Vec.with_capacity<nix_store.store_path.StorePath>(raw_paths.len())
+    for i in 0..raw_paths.len() {
+        let sp = validate_deletable_store_path(cfg.store_cfg, raw_paths[i]) catch {
+            err => {
+                write_stderr_error(fd, proto, err.message())?
+                return ()
+            }
+        }
+        validated_targets.push(sp)
+    }
+
+    let roots = collect_gc_roots(cfg, temp_roots)
+    let root_seen = std.BTreeMap.new<str, bool>()
+    let root_sps = Vec.new<nix_store.store_path.StorePath>()
+    for i in 0..roots.len() {
+        let target = roots[i].1
+        if !root_seen.contains(target) {
+            if cfg.store_cfg.maybe_parse_store_path(target) is .Some(sp) {
+                let _ = root_seen.insert(target.clone(), true)
+                root_sps.push(sp)
+            }
+        }
+    }
+
+    let snap = build_store_db_snapshot(mut db, cfg.store_cfg)?
+    let (live, dead) = snap.compute_live_and_dead(root_sps.view_of())
+    let live_set = std.BTreeMap.new<str, bool>()
+    for i in 0..live.len() {
+        let _ = live_set.insert(live[i].clone(), true)
+    }
+
+    let result_paths = Vec.new<str>()
+    let bytes_freed: u64 = 0u64
+
+    if action == GC_ACTION_RETURN_LIVE {
+        result_paths = live
+    } else if action == GC_ACTION_RETURN_DEAD {
+        result_paths = dead
+    } else if action == GC_ACTION_DELETE_DEAD {
+        if max_freed > 0u64 {
+            let ordered = order_dead_for_delete(snap, dead.view_of())
+            for i in 0..ordered.len() {
+                let p_str = ordered[i]
+                let sp = validate_deletable_store_path(cfg.store_cfg, p_str)?
+                let freed = delete_store_path_entry(mut db, cfg.store_cfg, sp)?
+                bytes_freed += freed
+                result_paths.push(p_str.clone())
+                if bytes_freed > max_freed {
+                    break
+                }
+            }
+        }
+    } else if action == GC_ACTION_DELETE_SPECIFIC {
+        if !validated_targets.is_empty() && max_freed > 0u64 {
+            let unique_targets = sort_dedup_store_paths(mut validated_targets)
+            let target_strs = Vec.with_capacity<str>(unique_targets.len())
+            for i in 0..unique_targets.len() {
+                let p_str = cfg.store_cfg.print_store_path(unique_targets[i])
+                if live_set.contains(p_str) {
+                    write_stderr_error(fd, proto, "cannot delete path '${p_str}' since it is still alive")?
+                    return ()
+                }
+                target_strs.push(p_str)
+            }
+            let ordered = order_dead_for_delete(snap, target_strs.view_of())
+            for i in 0..ordered.len() {
+                let p_str = ordered[i]
+                let sp = validate_deletable_store_path(cfg.store_cfg, p_str)?
+                let freed = delete_store_path_entry(mut db, cfg.store_cfg, sp)?
+                bytes_freed += freed
+                result_paths.push(p_str.clone())
+                if bytes_freed > max_freed {
+                    break
+                }
+            }
+        }
+    }
+
+    write_stderr_last(fd)?
+    write_strs_fd(fd, result_paths.view_of())?
+    write_u64_fd(fd, bytes_freed)?
+    // Obsolete trailing field matching upstream Nix `src/libstore/daemon.cc:831`.
+    write_u64_fd(fd, 0u64)?
+}
+
+/// Handles a single worker opcode on `fd` using `db` and a fresh empty temp-roots set.
+/// Returns `true` to keep serving, or `false` on clean client EOF.
 pub fn serve_one_op(
     fd: std.os.Fd,
     proto: u64,
     mut db: nix_store_os.sqlite_store.SqliteStore,
     cfg: DaemonServerConfig,
+) -> bool needs { std.os.Libc, std.sys.Fs } fails { DaemonServerError } {
+    let temp_roots = std.BTreeMap.new<str, bool>()
+    serve_one_op_with_roots(fd, proto, mut db, cfg, mut temp_roots)?
+}
+
+/// Handles a single worker opcode on `fd` using `db` and per-connection `temp_roots`.
+/// Returns `true` to keep serving, or `false` on clean client EOF.
+pub fn serve_one_op_with_roots(
+    fd: std.os.Fd,
+    proto: u64,
+    mut db: nix_store_os.sqlite_store.SqliteStore,
+    cfg: DaemonServerConfig,
+    mut temp_roots: std.BTreeMap<str, bool>,
 ) -> bool needs { std.os.Libc, std.sys.Fs } fails { DaemonServerError } {
     let op_raw_opt: Option<u64> = try {
         let v = nix_store_os.uds_remote_store.read_u64_le_fd(fd) catch {
@@ -684,11 +1091,35 @@ pub fn serve_one_op(
         return true
     }
     if op == .AddTempRoot {
-        let _p_str = nix_store_os.uds_remote_store.read_string_fd(fd, "store_path") catch {
+        let p_str = nix_store_os.uds_remote_store.read_string_fd(fd, "store_path") catch {
             err => { fail .Daemon { err: err } }
         }
+        let sp = cfg.store_cfg.parse_store_path(p_str) catch {
+            err => {
+                write_stderr_error(fd, proto, err.message())?
+                return true
+            }
+        }
+        let _ = temp_roots.insert(cfg.store_cfg.print_store_path(sp), true)
         write_stderr_last(fd)?
         write_u64_fd(fd, 1u64)?
+        return true
+    }
+    if op == .FindRoots {
+        let roots = collect_gc_roots(cfg, temp_roots)
+        write_stderr_last(fd)?
+        let w = nix_util.serialise.writer()
+        w.write_u64_le(roots.len())
+        for i in 0..roots.len() {
+            w.write_str(roots[i].0)
+            w.write_str(roots[i].1)
+        }
+        let buf = w.into_vec()
+        write_bytes(fd, buf.view_of())?
+        return true
+    }
+    if op == .CollectGarbage {
+        handle_collect_garbage(fd, proto, mut db, cfg, temp_roots)?
         return true
     }
     if op == .AddTextToStore {
@@ -870,8 +1301,9 @@ pub fn serve_client_fd(
     cfg: DaemonServerConfig,
 ) -> u64 needs { std.os.Libc, std.sys.Fs } fails { DaemonServerError } {
     let proto = serve_handshake_fd(fd, cfg)?
+    let temp_roots = std.BTreeMap.new<str, bool>()
     let ops: u64 = 0u64
-    while serve_one_op(fd, proto, mut db, cfg)? {
+    while serve_one_op_with_roots(fd, proto, mut db, cfg, mut temp_roots)? {
         ops += 1u64
     }
     ops
