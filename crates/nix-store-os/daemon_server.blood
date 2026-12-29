@@ -23,24 +23,29 @@ namespace nix_store_os.daemon_server
 // - `Op.OptimiseStore` (`34`)
 // - `Op.VerifyStore` (`35`)
 // - `Op.NarFromPath` (`38`)
+// - `Op.AddToStoreNar` (`39`)
 // - `Op.QueryMissing` (`40`)
 //
 // Deferred:
-// - `Op.AddToStoreNar` (`39`) — framed-source wire decoder deferred pending
-//   verification against upstream `src/libstore/daemon.cc`.
+// - `Op.BuildDerivation` (`36`) — blocked on crate cycle (`nix_builder` depends
+//   on `nix_store_os.posix_fs_canonicalise`).
 //
 // Reuses:
 // - `nix_store.worker_protocol_connection.{encode_server_greeting, decode_client_greeting}`
 // - `nix_store.worker_protocol.{op_from_wire, protocol_minor, STDERR_LAST, STDERR_ERROR}`
 // - `nix_store.store_dir_config.StoreDirConfig` (`make_fixed_output_path_from_ca`)
-// - `nix_store_os.uds_remote_store.{read_u64_le_fd, read_string_fd, read_strings_fd}`
+// - `nix_store.path_info.parse_named_signature`
+// - `nix_store.content_address.parse`
+// - `nix_store_os.uds_remote_store.{read_u64_le_fd, read_string_fd, read_strings_fd, MAX_DAEMON_FIELD_LEN}`
 // - `nix_store_os.optimise_store.{load_inode_hash, empty_stats, optimise_path}`
 // - `nix_store.store_db.{StoreDb, new_db}` (`compute_live_and_dead`)
 // - `nix_store.local_gc.find_runtime_roots`
-// - `nix_store_os.posix_fs_canonicalise.{canonicalise_fd, make_writable_tree}`
-// - `nix_util.file_system.delete_path`
+// - `nix_store_os.posix_fs_canonicalise.{canonicalise_fd, canonicalise_tree, make_writable_tree}`
+// - `nix_util.file_system.{delete_path, rename_file, create_dirs}`
+// - `nix_util.fs_sink.restore_nar_to_path`
+// - `nix_util.hash.{parse_any, hash_bytes}`
 // - `nix_util.nar.hash_nar_node`
-// - `nix_util_os.stream_descriptor.write_all_fd`
+// - `nix_util_os.stream_descriptor.{write_all_fd, read_exact_fd}`
 // - `nix_store_os.sqlite_store.SqliteStore`
 
 /// Server configuration for the Blood-native `nix-daemon`.
@@ -264,6 +269,489 @@ priv fn quiet_unlink(path: str) needs { std.sys.Fs } {
         | nix_util.file_system.FsError.InvalidUtf8
         | nix_util.file_system.FsError.Fd { .. } => false
     }
+}
+
+priv fn quiet_remove_tree(path: str) needs { std.os.Libc, std.sys.Fs } {
+    let _ = try {
+        nix_store_os.posix_fs_canonicalise.make_writable_tree(path)?
+        true
+    } catch {
+        nix_store_os.posix_fs_canonicalise.CanonicaliseError.UnsupportedFileType { .. }
+        | nix_store_os.posix_fs_canonicalise.CanonicaliseError.Errno { .. }
+        | nix_store_os.posix_fs_canonicalise.CanonicaliseError.Io { .. } => false
+    }
+    let _ = try {
+        nix_util.file_system.delete_path(path)?
+        true
+    } catch {
+        nix_util.file_system.FsError.EmptyPath
+        | nix_util.file_system.FsError.NotAbsolute { .. }
+        | nix_util.file_system.FsError.SymlinkResolutionTooDeep { .. }
+        | nix_util.file_system.FsError.UnsupportedFileType { .. }
+        | nix_util.file_system.FsError.Io { .. }
+        | nix_util.file_system.FsError.InvalidUtf8
+        | nix_util.file_system.FsError.Fd { .. } => false
+    }
+}
+
+priv fn quiet_rename(src: str, dst: str) needs { std.sys.Fs } {
+    let _ = try {
+        nix_util.file_system.rename_file(src, dst)?
+        true
+    } catch {
+        nix_util.file_system.FsError.EmptyPath
+        | nix_util.file_system.FsError.NotAbsolute { .. }
+        | nix_util.file_system.FsError.SymlinkResolutionTooDeep { .. }
+        | nix_util.file_system.FsError.UnsupportedFileType { .. }
+        | nix_util.file_system.FsError.Io { .. }
+        | nix_util.file_system.FsError.InvalidUtf8
+        | nix_util.file_system.FsError.Fd { .. } => false
+    }
+}
+
+priv fn lstat_exists(path: str) -> bool needs { std.sys.Fs } fails { DaemonServerError } {
+    try {
+        let _ = std.sys.Fs.lstat(path)?
+        true
+    } catch {
+        err => {
+            if err.kind == .NotFound {
+                false
+            } else {
+                fail .Io { op: "lstat '${path}'", err: err }
+            }
+        }
+    }
+}
+
+priv const FRAMED_READ_CHUNK_MAX: u64 = 65536u64
+
+priv fn read_framed_source_fd(
+    fd: std.os.Fd,
+    max_bytes: u64,
+) -> Vec<u8> needs { std.os.Libc } fails { DaemonServerError } {
+    let out = std.bytes.Bytes.new()
+    while true {
+        let chunk_len = nix_store_os.uds_remote_store.read_u64_le_fd(fd) catch {
+            err => { fail .Daemon { err: err } }
+        }
+        if chunk_len == 0u64 {
+            break
+        }
+        if chunk_len > max_bytes - out.len() {
+            fail .Daemon { err: .NarTooLarge { max_bytes: max_bytes } }
+        }
+        let remaining = chunk_len
+        while remaining > 0u64 {
+            let want = if remaining < FRAMED_READ_CHUNK_MAX { remaining } else { FRAMED_READ_CHUNK_MAX }
+            let part = nix_util_os.stream_descriptor.read_exact_fd(fd, want) catch {
+                err => { fail .Stream { err: err } }
+            }
+            out.push_bytes(part.view_of())
+            remaining -= want
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn discard_framed_source_fd(
+    fd: std.os.Fd,
+    max_bytes: u64,
+) needs { std.os.Libc } fails { DaemonServerError } {
+    let total: u64 = 0u64
+    while true {
+        let chunk_len = nix_store_os.uds_remote_store.read_u64_le_fd(fd) catch {
+            err => { fail .Daemon { err: err } }
+        }
+        if chunk_len == 0u64 {
+            break
+        }
+        if chunk_len > max_bytes - total {
+            fail .Daemon { err: .NarTooLarge { max_bytes: max_bytes } }
+        }
+        let remaining = chunk_len
+        while remaining > 0u64 {
+            let want = if remaining < FRAMED_READ_CHUNK_MAX { remaining } else { FRAMED_READ_CHUNK_MAX }
+            let _ = nix_util_os.stream_descriptor.read_exact_fd(fd, want) catch {
+                err => { fail .Stream { err: err } }
+            }
+            remaining -= want
+        }
+        total += chunk_len
+    }
+}
+
+priv fn is_exists_sink_err(err: nix_util.fs_sink.SinkError) -> bool {
+    match err {
+        .Io { err: io, .. } => io.kind == .Exists
+        _ => false
+    }
+}
+
+priv fn restore_temp_sibling(
+    store_dir: str,
+    hash_part: str,
+    nar_bytes: [u8],
+) -> str needs { std.os.Libc, std.sys.Fs } fails { DaemonServerError } {
+    nix_util.file_system.create_dirs(store_dir) catch {
+        err => { fail .BadStorePath { path: store_dir.clone(), reason: err.message() } }
+    }
+    let attempt: u64 = 0u64
+    while attempt < 1024u64 {
+        let candidate = nix_util.fs_nar.join_path(store_dir, ".tmp-add-nar-${hash_part}-${attempt}")
+        let res: Option<str> = try {
+            nix_util.fs_sink.restore_nar_to_path(candidate, nar_bytes, true)?
+            .None
+        } catch {
+            err => {
+                if is_exists_sink_err(err) {
+                    .Some("__RETRY__")
+                } else {
+                    .Some(err.message())
+                }
+            }
+        }
+        match res {
+            .None => { return candidate }
+            .Some(msg) => {
+                if msg != "__RETRY__" {
+                    quiet_remove_tree(candidate)
+                    fail .BadStorePath { path: candidate, reason: msg }
+                }
+            }
+        }
+        attempt += 1u64
+    }
+    fail .BadStorePath {
+        path: store_dir.clone(),
+        reason: "failed to allocate unique temp path under '${store_dir}'",
+    }
+}
+
+priv fn pick_unused_sibling(
+    store_dir: str,
+    prefix: str,
+) -> str needs { std.sys.Fs } fails { DaemonServerError } {
+    let attempt: u64 = 0u64
+    while attempt < 1024u64 {
+        let candidate = nix_util.fs_nar.join_path(store_dir, "${prefix}-${attempt}")
+        if !lstat_exists(candidate)? {
+            return candidate
+        }
+        attempt += 1u64
+    }
+    fail .BadStorePath {
+        path: store_dir.clone(),
+        reason: "failed to allocate unique backup path under '${store_dir}'",
+    }
+}
+
+priv fn handle_add_to_store_nar(
+    fd: std.os.Fd,
+    proto: u64,
+    mut db: nix_store_os.sqlite_store.SqliteStore,
+    cfg: DaemonServerConfig,
+) needs { std.os.Libc, std.sys.Fs } fails { DaemonServerError } {
+    let minor = nix_store.worker_protocol.protocol_minor(proto)
+    if minor < 23u64 {
+        write_stderr_error(fd, proto, "AddToStoreNar requires worker protocol >= 1.23")?
+        return ()
+    }
+    let path_raw = nix_store_os.uds_remote_store.read_string_fd(fd, "store_path") catch {
+        err => { fail .Daemon { err: err } }
+    }
+    let deriver_raw = nix_store_os.uds_remote_store.read_string_fd(fd, "deriver") catch {
+        err => { fail .Daemon { err: err } }
+    }
+    let nar_hash_raw = nix_store_os.uds_remote_store.read_string_fd(fd, "nar_hash") catch {
+        err => { fail .Daemon { err: err } }
+    }
+    let refs_raw = nix_store_os.uds_remote_store.read_strings_fd(fd, "references") catch {
+        err => { fail .Daemon { err: err } }
+    }
+    let reg_time = nix_store_os.uds_remote_store.read_u64_le_fd(fd) catch {
+        err => { fail .Daemon { err: err } }
+    }
+    let nar_size = nix_store_os.uds_remote_store.read_u64_le_fd(fd) catch {
+        err => { fail .Daemon { err: err } }
+    }
+    let ultimate_flag = nix_store_os.uds_remote_store.read_u64_le_fd(fd) catch {
+        err => { fail .Daemon { err: err } }
+    }
+    let sigs_raw = nix_store_os.uds_remote_store.read_strings_fd(fd, "sigs") catch {
+        err => { fail .Daemon { err: err } }
+    }
+    let ca_raw = nix_store_os.uds_remote_store.read_string_fd(fd, "ca") catch {
+        err => { fail .Daemon { err: err } }
+    }
+    let repair = (nix_store_os.uds_remote_store.read_u64_le_fd(fd) catch {
+        err => { fail .Daemon { err: err } }
+    }) != 0u64
+    let dont_check_sigs_raw = (nix_store_os.uds_remote_store.read_u64_le_fd(fd) catch {
+        err => { fail .Daemon { err: err } }
+    }) != 0u64
+
+    let is_trusted = cfg.trusted == .Some(true)
+    // Match upstream daemon.cc: untrusted clients cannot set ultimate or skip signature checks.
+    let ultimate = if is_trusted { ultimate_flag != 0u64 } else { false }
+    let _dont_check_sigs = if is_trusted { dont_check_sigs_raw } else { false }
+
+    let err_msg: Option<str> = .None
+    if repair && !is_trusted {
+        err_msg = .Some("you are not privileged to repair paths")
+    }
+
+    let sp_opt: Option<nix_store.store_path.StorePath> = .None
+    if err_msg.is_none() {
+        let parsed = validate_deletable_store_path(cfg.store_cfg, path_raw) catch {
+            err => {
+                err_msg = .Some(err.message())
+                nix_store.store_path.dummy()
+            }
+        }
+        if err_msg.is_none() {
+            sp_opt = .Some(parsed)
+        }
+    }
+
+    let deriver_opt: Option<nix_store.store_path.StorePath> = .None
+    if err_msg.is_none() && !deriver_raw.is_empty() {
+        let parsed = validate_deletable_store_path(cfg.store_cfg, deriver_raw) catch {
+            err => {
+                err_msg = .Some(err.message())
+                nix_store.store_path.dummy()
+            }
+        }
+        if err_msg.is_none() {
+            deriver_opt = .Some(parsed)
+        }
+    }
+
+    let nar_hash_opt: Option<nix_util.hash.Hash> = .None
+    if err_msg.is_none() {
+        let parsed = nix_util.hash.parse_any(nar_hash_raw, .Some(.SHA256)) catch {
+            err => {
+                err_msg = .Some("invalid NAR hash '${nar_hash_raw}': ${err}")
+                nix_util.hash.zero(.SHA256)
+            }
+        }
+        if err_msg.is_none() {
+            nar_hash_opt = .Some(parsed)
+        }
+    }
+
+    let parsed_refs = Vec.with_capacity<nix_store.store_path.StorePath>(refs_raw.len())
+    if err_msg.is_none() {
+        for i in 0..refs_raw.len() {
+            let rp = validate_deletable_store_path(cfg.store_cfg, refs_raw[i]) catch {
+                err => {
+                    err_msg = .Some(err.message())
+                    break
+                }
+            }
+            parsed_refs.push(rp)
+        }
+    }
+
+    if err_msg.is_none() && nar_size > nix_store_os.uds_remote_store.MAX_DAEMON_FIELD_LEN {
+        err_msg = .Some("NAR size ${nar_size} exceeds limit of ${nix_store_os.uds_remote_store.MAX_DAEMON_FIELD_LEN} bytes")
+    }
+
+    let sigs = Vec.with_capacity<nix_store.path_info.NamedSignature>(sigs_raw.len())
+    if err_msg.is_none() {
+        for j in 0..sigs_raw.len() {
+            let ns = nix_store.path_info.parse_named_signature(sigs_raw[j]) catch {
+                err => {
+                    err_msg = .Some("bad signature '${sigs_raw[j]}': ${err.message()}")
+                    break
+                }
+            }
+            sigs.push(ns)
+        }
+    }
+
+    let ca_opt: Option<nix_store.content_address.ContentAddress> = .None
+    if err_msg.is_none() && !ca_raw.is_empty() {
+        let parsed_ca = nix_store.content_address.parse(ca_raw) catch {
+            err => {
+                err_msg = .Some("invalid content address '${ca_raw}': ${err.message()}")
+                nix_store.content_address.ContentAddress {
+                    method: .Text,
+                    hash: nix_util.hash.zero(.SHA256),
+                }
+            }
+        }
+        if err_msg.is_none() {
+            ca_opt = .Some(parsed_ca)
+        }
+    }
+
+    // Always drain the framed NAR stream so the connection stays synchronized.
+    if err_msg is .Some(msg) {
+        discard_framed_source_fd(fd, nix_store_os.uds_remote_store.MAX_DAEMON_FIELD_LEN)?
+        write_stderr_error(fd, proto, msg)?
+        return ()
+    }
+
+    let nar_bytes = read_framed_source_fd(fd, nix_store_os.uds_remote_store.MAX_DAEMON_FIELD_LEN)?
+    let .Some(sp) = sp_opt else {
+        write_stderr_error(fd, proto, "missing validated store path")?
+        return ()
+    }
+    let .Some(expected_hash) = nar_hash_opt else {
+        write_stderr_error(fd, proto, "missing validated NAR hash")?
+        return ()
+    }
+    let dst = cfg.store_cfg.print_store_path(sp)
+
+    if nar_bytes.len() != nar_size {
+        write_stderr_error(
+            fd,
+            proto,
+            "NAR size mismatch for '${dst}': expected ${nar_size}, got ${nar_bytes.len()}",
+        )?
+        return ()
+    }
+    let actual_hash = nix_util.hash.hash_bytes(.SHA256, nar_bytes.view_of())
+    if actual_hash != expected_hash {
+        write_stderr_error(
+            fd,
+            proto,
+            "NAR hash mismatch for '${dst}': expected ${expected_hash.to_str(.Base16, true)}, got ${actual_hash.to_str(.Base16, true)}",
+        )?
+        return ()
+    }
+
+    let unique_refs = sort_dedup_store_paths(mut parsed_refs)
+    for k in 0..unique_refs.len() {
+        let rp = unique_refs[k]
+        if rp == sp {
+            continue
+        }
+        let ref_ok = db.is_valid(cfg.store_cfg, rp) catch {
+            err => { fail .Db { err: err } }
+        }
+        if !ref_ok {
+            let ref_str = cfg.store_cfg.print_store_path(rp)
+            write_stderr_error(fd, proto, "reference '${ref_str}' is not valid")?
+            return ()
+        }
+    }
+
+    let already_valid = db.is_valid(cfg.store_cfg, sp) catch {
+        err => { fail .Db { err: err } }
+    }
+    let dst_exists = lstat_exists(dst)?
+    if already_valid && dst_exists && !repair {
+        write_stderr_last(fd)?
+        return ()
+    }
+    if dst_exists && !repair {
+        write_stderr_error(fd, proto, "path '${dst}' already exists on disk")?
+        return ()
+    }
+
+    // Stage as a sibling inside `store_dir` so POSIX rename stays in the same parent
+    // directory and succeeds on canonicalised `0555` directories as non-root.
+    let tmp_payload = restore_temp_sibling(
+        cfg.store_cfg.store_dir,
+        sp.hash_part(),
+        nar_bytes.view_of(),
+    ) catch {
+        err => {
+            write_stderr_error(fd, proto, err.message())?
+            return ()
+        }
+    }
+    let canon_err: Option<str> = try {
+        nix_store_os.posix_fs_canonicalise.canonicalise_tree(tmp_payload)?
+        .None
+    } catch {
+        err => .Some(err.message())
+    }
+    if canon_err is .Some(msg) {
+        quiet_remove_tree(tmp_payload)
+        write_stderr_error(fd, proto, msg)?
+        return ()
+    }
+
+    let old_path = ""
+    let moved_old = false
+    if dst_exists {
+        old_path = pick_unused_sibling(cfg.store_cfg.store_dir, ".tmp-add-nar-old-${sp.hash_part()}")?
+        let move_aside_err: Option<str> = try {
+            nix_util.file_system.rename_file(dst, old_path)?
+            .None
+        } catch {
+            err => .Some(err.message())
+        }
+        if move_aside_err is .Some(msg) {
+            quiet_remove_tree(tmp_payload)
+            write_stderr_error(fd, proto, msg)?
+            return ()
+        }
+        moved_old = true
+    }
+
+    let promote_err: Option<str> = try {
+        nix_util.file_system.rename_file(tmp_payload, dst)?
+        .None
+    } catch {
+        err => .Some(err.message())
+    }
+    if promote_err is .Some(msg) {
+        if moved_old {
+            quiet_rename(old_path, dst)
+        }
+        quiet_remove_tree(tmp_payload)
+        write_stderr_error(fd, proto, msg)?
+        return ()
+    }
+
+    let sync_err: Option<str> = try {
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(cfg.store_cfg.store_dir))?
+        .None
+    } catch {
+        err => .Some("syncing store dir '${err.path}' failed")
+    }
+    if sync_err is .Some(msg) {
+        quiet_remove_tree(dst)
+        if moved_old {
+            quiet_rename(old_path, dst)
+        }
+        write_stderr_error(fd, proto, msg)?
+        return ()
+    }
+
+    let info = nix_store.path_info.ValidPathInfo {
+        path: sp.clone(),
+        deriver: deriver_opt,
+        nar_hash: expected_hash,
+        references: unique_refs,
+        registration_time: reg_time,
+        nar_size: nar_size,
+        ultimate: ultimate,
+        sigs: sigs,
+        ca: ca_opt,
+    }
+    let reg_err: Option<DaemonServerError> = try {
+        let _ = db.register_path(cfg.store_cfg, info)?
+        .None
+    } catch {
+        err => .Some { value: .Db { err: err } }
+    }
+    if reg_err is .Some { value: dberr } {
+        quiet_remove_tree(dst)
+        if moved_old {
+            quiet_rename(old_path, dst)
+        }
+        fail dberr
+    }
+
+    if moved_old {
+        quiet_remove_tree(old_path)
+    }
+    write_stderr_last(fd)?
 }
 
 priv fn atomic_write_store_file(
@@ -1261,6 +1749,10 @@ pub fn serve_one_op_with_roots(
         let has_errors = verify_all_paths(mut db, cfg.store_cfg, all.view_of(), check_contents)?
         write_stderr_last(fd)?
         write_u64_fd(fd, if has_errors { 1u64 } else { 0u64 })?
+        return true
+    }
+    if op == .AddToStoreNar {
+        handle_add_to_store_nar(fd, proto, mut db, cfg)?
         return true
     }
     if op == .NarFromPath {
