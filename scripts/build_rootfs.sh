@@ -97,7 +97,6 @@ REBUILD_OUT="$("$BIN_DIR/bloody-switch" rebuild \
 echo "$REBUILD_OUT"
 SYS_GEN1="$(printf '%s\n' "$REBUILD_OUT" | sed -n 's/.*(\([^)]*\)).*/\1/p')"
 test -n "$SYS_GEN1" && test -d "$SYS_GEN1" || { echo "error: could not determine gen1 path from: $REBUILD_OUT" >&2; exit 1; }
-printf 'control-plane\t/bin/bloody-switch list-generations\tnever\t0\n' > "$ROOTFS/etc/bloody/services.tsv"
 "$SBIN_DIR/bloody-init" --check "$ROOTFS/etc/bloody/services.tsv"
 # Rewrite host-prefixed symlinks produced during staging into rootfs-relative absolute links.
 python3 -B - "$ROOTFS" "$SYS_GEN1" <<'PY'

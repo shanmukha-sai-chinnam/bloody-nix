@@ -75,3 +75,41 @@ test "parse_services rejects max_restarts overflow and NUL bytes" {
     }
     assert nul
 }
+
+test "parse_ctl_command, format_ctl_reload, and select_services validate control protocol" {
+    assert parse_ctl_command("PING\n")? == .Ping
+    assert parse_ctl_command("RELOAD all\n")? == .Reload { targets: [] }
+    assert parse_ctl_command("RELOAD sshd,network\r\n")? == .Reload { targets: ["sshd", "network"] }
+    let empty_t: [str; 0] = []
+    assert format_ctl_reload(empty_t) == "RELOAD all\n"
+    let two_t: [str; 2] = ["sshd", "network"]
+    assert format_ctl_reload(two_t) == "RELOAD sshd,network\n"
+
+    let svcs = parse_services("sshd\t/bin/true\ton-failure\t2\nnetwork\t/bin/true\tnever\t0\n")?
+    assert select_services(svcs.view_of(), empty_t).len() == 2u64
+    let one_t: [str; 1] = ["network"]
+    let picked = select_services(svcs.view_of(), one_t)
+    assert picked.len() == 1u64 && picked[0].name == "network"
+
+    let bad_verb = try {
+        let _ = parse_ctl_command("NUKE all\n")?
+        false
+    } catch {
+        InitError.InvalidLine { .. } => true
+        InitError.InvalidRestart { .. } => false
+        InitError.MissingField { .. } => false
+        InitError.Io { .. } => false
+    }
+    assert bad_verb
+
+    let bad_nul = try {
+        let _ = parse_ctl_command("RELOAD a\0b\n")?
+        false
+    } catch {
+        InitError.InvalidLine { .. } => true
+        InitError.InvalidRestart { .. } => false
+        InitError.MissingField { .. } => false
+        InitError.Io { .. } => false
+    }
+    assert bad_nul
+}

@@ -209,6 +209,7 @@ pub fn render_etc_files(cfg: SystemConfig) -> std.BTreeMap<str, str> fails { Etc
 
     let ssh_val = if cfg.ssh_enabled { "enabled" } else { "disabled" }
     let _ = out.insert("bloody/services.conf", "sshd=${ssh_val}\n")
+    let _ = out.insert("bloody/services.tsv", "control-plane\t/bin/bloody-switch list-generations\tnever\t0\n")
 
     let fw = std.bytes.Bytes.new()
     for p in 0..cfg.firewall_allowed_ports.len() {
@@ -364,6 +365,8 @@ pub fn affected_services(changes: [(str, str)]) -> Vec<str> {
         let rel = changes[i].1
         let svc: Option<str> = if rel == "bloody/services.conf" {
             .Some("sshd")
+        } else if rel == "bloody/services.tsv" {
+            .Some("init")
         } else if rel == "bloody/firewall.conf" {
             .Some("firewall")
         } else if rel == "hostname" || rel == "hosts" || rel == "nsswitch.conf" {

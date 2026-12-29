@@ -41,7 +41,8 @@ BAD_LINKS="$(printf '%s\n' "$LIST" | grep -E ' -> .*/tmp/' || true)"
 test -z "$BAD_LINKS" || { echo "FAIL: /tmp symlink leak: $BAD_LINKS" >&2; exit 1; }
 grep -E '\./nix/store/[0-9a-z]{32}-bloodyos-system-0\.1/etc/(hostname|wsl\.conf|passwd|group)( link to .*)?$' <<< "$LIST" | grep -qvE '^[-h]rw-r--r--' && { echo "FAIL: bad /etc mode" >&2; exit 1; } || true
 grep -qE '^[-h]rw-r--r--.*\./nix/store/[0-9a-z]{32}-bloodyos-system-0\.1/etc/hostname( link to .*)?$' <<< "$LIST" || { echo "FAIL: missing hashed gen1 /etc/hostname" >&2; exit 1; }
-grep -q '^-rw-r--r--.*\./etc/bloody/services\.tsv$' <<< "$LIST" || { echo "FAIL: services.tsv not 0644" >&2; exit 1; }
+grep -qE '^([-h]rw-r--r--|lrwxrwxrwx).*\./etc/bloody/services\.tsv( -> .*)?$' <<< "$LIST" || { echo "FAIL: services.tsv missing or bad mode" >&2; exit 1; }
+grep -qE '^[-h]rw-r--r--.*\./nix/store/[0-9a-z]{32}-bloodyos-system-0\.1/etc/bloody/services\.tsv( link to .*)?$' <<< "$LIST" || { echo "FAIL: gen1 services.tsv not 0644" >&2; exit 1; }
 echo "ok: zero symlink leaks, store /etc + services.tsv are 0644"
 
 EX="$WORK/rootfs"
@@ -95,7 +96,13 @@ printf 'bad\t/bin/true\tinvalid-policy\t1\n' > "$WORK/bad.tsv"
 ! "$EX/bin/bloody-nix-hash" file "$WORK/does-not-exist" 2>/dev/null
 printf 'probe\t/bin/sh -c true\ton-failure\t2\n' > "$WORK/ok.tsv"
 "$EX/sbin/bloody-init" --run "$WORK/ok.tsv" | grep -q "ServiceState.Stopped"
-echo "ok: all negative & supervisor execution checks passed"
+"$EX/sbin/bloody-init" --ctl-serve "$WORK/init.sock" "$WORK/ok.tsv" --max-requests 2 &
+INIT_PID=$!
+for _ in $(seq 1 30); do test -S "$WORK/init.sock" && break; sleep 0.05; done
+"$EX/sbin/bloody-init" --ctl-ping "$WORK/init.sock" | grep -q "^PONG$"
+"$EX/sbin/bloody-init" --ctl-reload "$WORK/init.sock" "probe" | grep -q "^OK 1 reloaded$"
+wait "$INIT_PID"
+echo "ok: all negative, supervisor, and live ctl-socket reload checks passed"
 
 echo "==> 6. Isolated chroot self-containment check"
 run_chroot_probe() {

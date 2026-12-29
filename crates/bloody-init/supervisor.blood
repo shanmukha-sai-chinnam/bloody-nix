@@ -189,3 +189,70 @@ pub fn run_service_once(
     let next = next_state_after_exit(spec, out.status, restarts_done)
     (out.status, next)
 }
+
+/// Control-socket command parsed by `bloody-init --ctl-serve`.
+@derive(Eq, Show)
+pub enum CtlCommand {
+    Ping
+    Reload { targets: Vec<str> }
+}
+
+/// Encodes a `RELOAD` control message (`RELOAD all\n` or `RELOAD a,b\n`).
+pub fn format_ctl_reload(targets: [str]) -> str {
+    if targets.len() == 0u64 {
+        return "RELOAD all\n"
+    }
+    "RELOAD ${nix_util.strings.concat_sep(",", targets)}\n"
+}
+
+/// Parses a single control-socket line (`PING` or `RELOAD <all|svc1,svc2>`).
+pub fn parse_ctl_command(raw: str) -> CtlCommand fails { InitError } {
+    if nix_util.strings.contains_byte(std.bytes.of_str(raw).view_of(), 0u8) {
+        fail .InvalidLine { line: raw.clone() }
+    }
+    let trimmed = nix_util.util.trim(raw, " \t\r\n")
+    if trimmed == "PING" {
+        return .Ping
+    }
+    if trimmed.starts_with("RELOAD ") {
+        let rest = nix_util.util.trim(trimmed[7u64..trimmed.len()], " \t")
+        if rest.is_empty() {
+            fail .MissingField { field: "reload targets" }
+        }
+        if rest == "all" {
+            return .Reload { targets: Vec.new<str>() }
+        }
+        let parts = nix_util.strings.split(rest, ",")
+        let targets = Vec.new<str>()
+        for i in 0u64..parts.len() {
+            let name = nix_util.util.trim(parts[i], " \t")
+            if name.is_empty() {
+                fail .MissingField { field: "service name" }
+            }
+            targets.push(name)
+        }
+        return .Reload { targets: targets }
+    }
+    fail .InvalidLine { line: trimmed }
+}
+
+/// Filters `svcs` by `targets` (empty `targets` selects all services).
+pub fn select_services(svcs: [ServiceSpec], targets: [str]) -> Vec<ServiceSpec> {
+    if targets.len() == 0u64 {
+        let all = Vec.with_capacity<ServiceSpec>(svcs.len())
+        for i in 0u64..svcs.len() {
+            all.push(svcs[i].clone())
+        }
+        return all
+    }
+    let out = Vec.new<ServiceSpec>()
+    for i in 0u64..svcs.len() {
+        for j in 0u64..targets.len() {
+            if svcs[i].name == targets[j] {
+                out.push(svcs[i].clone())
+                break
+            }
+        }
+    }
+    out
+}

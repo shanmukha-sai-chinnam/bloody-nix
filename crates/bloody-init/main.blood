@@ -9,7 +9,122 @@ namespace bloody_init
 pub const VERSION: str = "bloody-init 0.1.0 (Blood 0.0.26)"
 
 priv fn usage() -> str {
-    "usage: bloody-init [--boot] | --plan | --check <services.tsv> | --run <services.tsv> | --version"
+    "usage: bloody-init [--boot] | --plan | --check <services.tsv> | --run <services.tsv> | --ctl-serve <sock> <services.tsv> [--max-requests N] | --ctl-ping <sock> | --ctl-reload <sock> <all|svc1,svc2> | --version"
+}
+
+priv fn read_ctl_line(fd: std.os.Fd) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.with_capacity(256u64)
+    while out.len() < 4096u64 {
+        chunk.clear()
+        let n = std.sys.Fs.read_some_max(fd, mut chunk, 256u64)?
+        if n == 0u64 {
+            break
+        }
+        let cv = chunk.view_of()
+        let done = for i in 0u64..cv.len() {
+            out.push_byte(cv[i])
+            if cv[i] == 10u8 {
+                break true
+            }
+        } else {
+            false
+        }
+        if done {
+            break
+        }
+    }
+    out.into_str_lossy()
+}
+
+priv fn run_ctl_client(sock_path: str, msg: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Unix } fails { std.sys.IoError } {
+    let fd = std.sys.Unix.connect(sock_path) catch {
+        err => {
+            std.sys.Stdio.eprintln("error: connect '${sock_path}' (${nix_util.error.io_kind_label(err.kind)})")
+            return 1u8
+        }
+    }
+    std.sys.Fs.write_all(fd, std.bytes.of_str(msg).view_of()) catch {
+        err => {
+            std.sys.Fs.close_quiet(move fd)
+            std.sys.Stdio.eprintln("error: send (${nix_util.error.io_kind_label(err.kind)})")
+            return 1u8
+        }
+    }
+    let reply = read_ctl_line(fd) catch {
+        err => {
+            std.sys.Fs.close_quiet(move fd)
+            std.sys.Stdio.eprintln("error: read (${nix_util.error.io_kind_label(err.kind)})")
+            return 1u8
+        }
+    }
+    std.sys.Fs.close_quiet(move fd)
+    std.sys.Stdio.write_out(reply)?
+    if reply.starts_with("PONG") || reply.starts_with("OK") { 0u8 } else { 1u8 }
+}
+
+priv fn run_ctl_serve(sock_path: str, svc_path: str, max_reqs: u64) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Unix, std.sys.Process } {
+    std.sys.Fs.remove(sock_path) catch {
+        err => {
+            if err.kind != .NotFound {
+                std.sys.Stdio.eprintln("error: remove stale '${sock_path}'")
+                return 1u8
+            }
+        }
+    }
+    let listener = std.sys.Unix.listen_with_mode(sock_path, 8i32, 0o600u32) catch {
+        err => {
+            std.sys.Stdio.eprintln("error: listen '${sock_path}' (${nix_util.error.io_kind_label(err.kind)})")
+            return 1u8
+        }
+    }
+    let handled: u64 = 0u64
+    while max_reqs == 0u64 || handled < max_reqs {
+        let client = std.sys.Unix.accept(listener) catch {
+            err => {
+                std.sys.Fs.close_quiet(move listener)
+                std.sys.Stdio.eprintln("error: accept (${nix_util.error.io_kind_label(err.kind)})")
+                return 1u8
+            }
+        }
+        let line_opt: Option<str> = try {
+            .Some(read_ctl_line(client)?)
+        } catch {
+            std.sys.IoError { .. } => .None
+        }
+        let reply = match line_opt {
+            .None => "ERR read failed\n"
+            .Some(line) => try {
+                let cmd = bloody_init.supervisor.parse_ctl_command(line)?
+                match cmd {
+                    .Ping => "PONG\n"
+                    .Reload { targets } => {
+                        let text = std.sys.Fs.read_text(svc_path) catch {
+                            std.sys.IoError { kind, path } => { fail bloody_init.supervisor.InitError.Io { op: "read", err: std.sys.IoError { kind: kind, path: path } } }
+                            std.Malformed { .. } => { fail bloody_init.supervisor.InitError.InvalidLine { line: svc_path.clone() } }
+                        }
+                        let all_svcs = bloody_init.supervisor.parse_services(text)?
+                        let picked = bloody_init.supervisor.select_services(all_svcs.view_of(), targets.view_of())
+                        for s in 0u64..picked.len() {
+                            let _ = bloody_init.supervisor.run_service_once(picked[s], 0u32)?
+                        }
+                        "OK ${picked.len()} reloaded\n"
+                    }
+                }
+            } catch {
+                err => "ERR ${err.message()}\n"
+            }
+        }
+        std.sys.Fs.write_all(client, std.bytes.of_str(reply).view_of()) catch {
+            werr => {
+                std.sys.Stdio.eprintln("warn: ctl reply write failed (${nix_util.error.io_kind_label(werr.kind)})")
+            }
+        }
+        std.sys.Fs.close_quiet(move client)
+        handled += 1u64
+    }
+    std.sys.Fs.close_quiet(move listener)
+    0u8
 }
 
 priv fn run_services_file(path: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
@@ -41,7 +156,7 @@ priv fn run_services_file(path: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, st
     0u8
 }
 
-fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Unix } fails { std.sys.IoError } {
     let args = std.os.args()
     if args.len() > 0u64 && (args[0] == "--help" || args[0] == "-h") {
         std.sys.Stdio.write_out("${usage()}\n")?
@@ -68,6 +183,28 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process 
             std.sys.Stdio.write_out("mount -t ${mounts[i].fs_type} ${mounts[i].source} ${mounts[i].target}\n")?
         }
         return 0u8
+    }
+    if args[0] == "--ctl-ping" && args.len() >= 2u64 {
+        return run_ctl_client(args[1], "PING\n")?
+    }
+    if args[0] == "--ctl-reload" && args.len() >= 3u64 {
+        let targets = if args[2] == "all" {
+            Vec.new<str>()
+        } else {
+            nix_util.strings.split(args[2], ",")
+        }
+        return run_ctl_client(args[1], bloody_init.supervisor.format_ctl_reload(targets.view_of()))?
+    }
+    if args[0] == "--ctl-serve" && args.len() >= 3u64 {
+        let max_reqs: u64 = 0u64
+        if args.len() >= 5u64 && args[3] == "--max-requests" {
+            let .Some(n) = nix_util.util.string_to_u64(args[4]) else {
+                std.sys.Stdio.eprintln("error: invalid --max-requests '${args[4]}'")
+                return 1u8
+            }
+            max_reqs = n
+        }
+        return run_ctl_serve(args[1], args[2], max_reqs)
     }
     if (args[0] == "--check" || args[0] == "--run") && args.len() >= 2u64 {
         if args[0] == "--run" {
