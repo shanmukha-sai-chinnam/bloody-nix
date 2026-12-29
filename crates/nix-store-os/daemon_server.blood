@@ -9,6 +9,7 @@ namespace nix_store_os.daemon_server
 // - `Op.SetOptions` (`19`)
 // - `Op.IsValidPath` (`1`)
 // - `Op.QueryReferrers` (`6`)
+// - `Op.AddTextToStore` (`8`)
 // - `Op.AddTempRoot` (`11`)
 // - `Op.QueryDeriver` (`18`)
 // - `Op.QueryAllValidPaths` (`23`)
@@ -17,13 +18,23 @@ namespace nix_store_os.daemon_server
 // - `Op.QueryValidPaths` (`31`)
 // - `Op.QuerySubstitutablePaths` (`32`)
 // - `Op.QueryValidDerivers` (`33`)
+// - `Op.OptimiseStore` (`34`)
+// - `Op.VerifyStore` (`35`)
 // - `Op.NarFromPath` (`38`)
 // - `Op.QueryMissing` (`40`)
+//
+// Deferred:
+// - `Op.AddToStoreNar` (`39`) — framed-source wire decoder deferred pending
+//   verification against upstream `src/libstore/daemon.cc`.
 //
 // Reuses:
 // - `nix_store.worker_protocol_connection.{encode_server_greeting, decode_client_greeting}`
 // - `nix_store.worker_protocol.{op_from_wire, protocol_minor, STDERR_LAST, STDERR_ERROR}`
+// - `nix_store.store_dir_config.StoreDirConfig` (`make_fixed_output_path_from_ca`)
 // - `nix_store_os.uds_remote_store.{read_u64_le_fd, read_string_fd, read_strings_fd}`
+// - `nix_store_os.optimise_store.{load_inode_hash, empty_stats, optimise_path}`
+// - `nix_store_os.posix_fs_canonicalise.canonicalise_fd`
+// - `nix_util.nar.hash_nar_node`
 // - `nix_util_os.stream_descriptor.write_all_fd`
 // - `nix_store_os.sqlite_store.SqliteStore`
 
@@ -117,6 +128,223 @@ priv fn write_stderr_error(
     }
     let buf = w.into_vec()
     write_bytes(fd, buf.view_of())?
+}
+
+priv fn read_bytes_fd(fd: std.os.Fd) -> Vec<u8> needs { std.os.Libc } fails { DaemonServerError } {
+    let len = nix_store_os.uds_remote_store.read_u64_le_fd(fd) catch {
+        err => { fail .Daemon { err: err } }
+    }
+    if len > nix_store_os.uds_remote_store.MAX_DAEMON_FIELD_LEN {
+        fail .Daemon { err: .FieldTooLarge { len: len } }
+    }
+    let pad = (8u64 - (len % 8u64)) % 8u64
+    let data = nix_util_os.stream_descriptor.read_exact_fd(fd, len) catch {
+        err => { fail .Stream { err: err } }
+    }
+    if pad > 0u64 {
+        let _ = nix_util_os.stream_descriptor.read_exact_fd(fd, pad) catch {
+            err => { fail .Stream { err: err } }
+        }
+    }
+    std.bytes.Bytes.into_vec(move data)
+}
+
+priv fn verify_all_paths(
+    mut db: nix_store_os.sqlite_store.SqliteStore,
+    store_cfg: nix_store.store_dir_config.StoreDirConfig,
+    paths: [str],
+    check_contents: bool,
+) -> bool needs { std.sys.Fs } fails { DaemonServerError } {
+    let has_errors = false
+    for i in 0..paths.len() {
+        let p = paths[i]
+        let sp_opt: Option<nix_store.store_path.StorePath> = try {
+            .Some(store_cfg.parse_store_path(p)?)
+        } catch {
+            nix_store.store_dir_config.StoreDirError.BadPath { .. }
+            | nix_store.store_dir_config.StoreDirError.NotInStore { .. }
+            | nix_store.store_dir_config.StoreDirError.InvalidGitHashAlgo { .. }
+            | nix_store.store_dir_config.StoreDirError.FixedOutputRefsNotAllowed { .. }
+            | nix_store.store_dir_config.StoreDirError.NonSha256TextHash { .. } => .None
+        }
+        let .Some(sp) = sp_opt else {
+            has_errors = true
+            continue
+        }
+        let exists_opt: Option<bool> = try {
+            .Some(nix_util.file_system.path_exists(p)?)
+        } catch {
+            nix_util.file_system.FsError.EmptyPath
+            | nix_util.file_system.FsError.NotAbsolute { .. }
+            | nix_util.file_system.FsError.SymlinkResolutionTooDeep { .. }
+            | nix_util.file_system.FsError.UnsupportedFileType { .. }
+            | nix_util.file_system.FsError.Io { .. }
+            | nix_util.file_system.FsError.InvalidUtf8
+            | nix_util.file_system.FsError.Fd { .. } => .None
+        }
+        let .Some(exists) = exists_opt else {
+            has_errors = true
+            continue
+        }
+        if !exists {
+            has_errors = true
+            continue
+        }
+        if check_contents {
+            let info_opt = db.query_path_info(store_cfg, sp) catch {
+                err => { fail .Db { err: err } }
+            }
+            let .Some(info) = info_opt else {
+                has_errors = true
+                continue
+            }
+            let nar_opt: Option<Vec<u8>> = try {
+                .Some(nix_util.fs_nar.dump_fs_path(p)?)
+            } catch {
+                nix_util.fs_nar.FsNarError.Io { .. }
+                | nix_util.fs_nar.FsNarError.UnsupportedFileType { .. }
+                | nix_util.fs_nar.FsNarError.Archive { .. } => .None
+            }
+            let .Some(nar_bytes) = nar_opt else {
+                has_errors = true
+                continue
+            }
+            let actual_hash = nix_util.hash.hash_bytes(info.nar_hash.algo, nar_bytes.view_of())
+            if actual_hash != info.nar_hash || (info.nar_size != 0u64 && nar_bytes.len() != info.nar_size) {
+                has_errors = true
+            }
+        }
+    }
+    has_errors
+}
+
+priv fn run_optimise_store(
+    store_cfg: nix_store.store_dir_config.StoreDirConfig,
+    paths: [str],
+) -> Option<str> needs { std.os.Libc, std.sys.Fs } {
+    let store_dir = store_cfg.store_dir
+    let links_dir = nix_util.fs_nar.join_path(store_dir, ".links")
+    let inodes = nix_store_os.optimise_store.load_inode_hash(links_dir) catch {
+        err => { return .Some(err.message()) }
+    }
+    let stats = nix_store_os.optimise_store.empty_stats()
+    for i in 0..paths.len() {
+        let p = paths[i]
+        if !store_cfg.is_store_path(p) {
+            return .Some("refusing to optimise path outside store: '${p}'")
+        }
+        let exists = nix_util.file_system.path_exists(p) catch {
+            err => { return .Some(err.message()) }
+        }
+        if !exists {
+            continue
+        }
+        nix_store_os.optimise_store.optimise_path(store_dir, links_dir, p, mut inodes, mut stats, false) catch {
+            err => { return .Some(err.message()) }
+        }
+    }
+    .None
+}
+
+priv fn quiet_unlink(path: str) needs { std.sys.Fs } {
+    let _ = try {
+        nix_util.file_system.unlink_if_exists(path)?
+        true
+    } catch {
+        nix_util.file_system.FsError.EmptyPath
+        | nix_util.file_system.FsError.NotAbsolute { .. }
+        | nix_util.file_system.FsError.SymlinkResolutionTooDeep { .. }
+        | nix_util.file_system.FsError.UnsupportedFileType { .. }
+        | nix_util.file_system.FsError.Io { .. }
+        | nix_util.file_system.FsError.InvalidUtf8
+        | nix_util.file_system.FsError.Fd { .. } => false
+    }
+}
+
+priv fn atomic_write_store_file(
+    store_dir: str,
+    hash_part: str,
+    dst: str,
+    data: [u8],
+) -> Option<str> needs { std.os.Libc, std.sys.Fs } {
+    nix_util.file_system.create_dirs(store_dir) catch {
+        err => { return .Some(err.message()) }
+    }
+    let flags = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.O_CLOEXEC | std.os.o_nofollow()
+    let tmp_path = ""
+    let raw_fd: i32 = -1i32
+    let found = false
+    let attempt: u64 = 0u64
+    while attempt < 1024u64 {
+        let candidate = nix_util.fs_nar.join_path(store_dir, ".tmp-add-text-${hash_part}-${attempt}")
+        let opened: Option<i32> = try {
+            .Some(std.os.Libc.open(candidate, flags, 0o600u32)?)
+        } catch {
+            err => {
+                if err.code == std.os.EEXIST {
+                    .None
+                } else {
+                    return .Some("creating temp file '${candidate}' failed (errno ${err.code})")
+                }
+            }
+        }
+        if opened is .Some(rfd) {
+            tmp_path = candidate
+            raw_fd = rfd
+            found = true
+            break
+        }
+        attempt += 1u64
+    }
+    if !found {
+        return .Some("failed to allocate unique temp file under '${store_dir}'")
+    }
+    let fd = std.os.from_raw(raw_fd)
+    let write_err: Option<str> = .None
+    std.os.write_all(fd, data) catch {
+        err => { write_err = .Some("writing temp file '${tmp_path}' failed (errno ${err.code})") }
+    }
+    if write_err.is_none() {
+        nix_store_os.posix_fs_canonicalise.canonicalise_fd(fd, false) catch {
+            err => { write_err = .Some(err.message()) }
+        }
+    }
+    if write_err.is_none() {
+        let _ = std.os.Libc.fsync(fd.borrow().raw_fd()) catch {
+            err => {
+                write_err = .Some("fsync '${tmp_path}' failed (errno ${err.code})")
+                -1i32
+            }
+        }
+    }
+    std.os.close_quiet(move fd)
+    if write_err is .Some(msg) {
+        quiet_unlink(tmp_path)
+        return .Some(msg)
+    }
+    nix_util.file_system.rename_file(tmp_path, dst) catch {
+        err => {
+            quiet_unlink(tmp_path)
+            return .Some(err.message())
+        }
+    }
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(store_dir)) catch {
+        err => { return .Some("syncing store dir '${err.path}' failed") }
+    }
+    .None
+}
+
+priv fn sort_dedup_store_paths(
+    mut paths: Vec<nix_store.store_path.StorePath>,
+) -> Vec<nix_store.store_path.StorePath> {
+    paths.sort_by { (a: nix_store.store_path.StorePath, b: nix_store.store_path.StorePath) -> std.Ordering => a.base_name.cmp(b.base_name) }
+    let out = Vec.with_capacity<nix_store.store_path.StorePath>(paths.len())
+    for i in 0..paths.len() {
+        if i == 0u64 || paths[i].base_name != paths[i - 1u64].base_name {
+            out.push(paths[i].clone())
+        }
+    }
+    out
 }
 
 /// Performs the server half of the `worker_protocol` handshake over `fd`
@@ -461,6 +689,147 @@ pub fn serve_one_op(
         }
         write_stderr_last(fd)?
         write_u64_fd(fd, 1u64)?
+        return true
+    }
+    if op == .AddTextToStore {
+        let suffix = nix_store_os.uds_remote_store.read_string_fd(fd, "suffix") catch {
+            err => { fail .Daemon { err: err } }
+        }
+        let content = read_bytes_fd(fd)?
+        let raw_refs = nix_store_os.uds_remote_store.read_strings_fd(fd, "references") catch {
+            err => { fail .Daemon { err: err } }
+        }
+        let repair = (nix_store_os.uds_remote_store.read_u64_le_fd(fd) catch {
+            err => { fail .Daemon { err: err } }
+        }) != 0u64
+        let name_err: Option<str> = try {
+            nix_store.store_path.check_name(suffix)?
+            .None
+        } catch {
+            err => .Some(err.message())
+        }
+        if name_err is .Some(msg) {
+            write_stderr_error(fd, proto, msg)?
+            return true
+        }
+        let parsed_refs = Vec.with_capacity<nix_store.store_path.StorePath>(raw_refs.len())
+        for i in 0..raw_refs.len() {
+            let rp = cfg.store_cfg.parse_store_path(raw_refs[i]) catch {
+                err => {
+                    write_stderr_error(fd, proto, err.message())?
+                    return true
+                }
+            }
+            parsed_refs.push(rp)
+        }
+        let unique_refs = sort_dedup_store_paths(mut parsed_refs)
+        for j in 0..unique_refs.len() {
+            let ref_ok = db.is_valid(cfg.store_cfg, unique_refs[j]) catch {
+                err => { fail .Db { err: err } }
+            }
+            if !ref_ok {
+                let ref_str = cfg.store_cfg.print_store_path(unique_refs[j])
+                write_stderr_error(fd, proto, "reference '${ref_str}' is not valid")?
+                return true
+            }
+        }
+        let content_hash = nix_util.hash.hash_bytes(.SHA256, content.view_of())
+        let ca_with_refs = nix_store.content_address.ContentAddressWithReferences.Text {
+            hash: content_hash.clone(),
+            references: unique_refs.clone(),
+        }
+        let sp = cfg.store_cfg.make_fixed_output_path_from_ca(suffix, ca_with_refs) catch {
+            err => {
+                write_stderr_error(fd, proto, err.message())?
+                return true
+            }
+        }
+        let dst = cfg.store_cfg.print_store_path(sp)
+        let already_valid = db.is_valid(cfg.store_cfg, sp) catch {
+            err => { fail .Db { err: err } }
+        }
+        let dst_exists = nix_util.file_system.path_exists(dst) catch {
+            err => {
+                write_stderr_error(fd, proto, err.message())?
+                return true
+            }
+        }
+        if already_valid && dst_exists && !repair {
+            write_stderr_last(fd)?
+            write_str_fd(fd, dst)?
+            return true
+        }
+        if atomic_write_store_file(cfg.store_cfg.store_dir, sp.hash_part(), dst, content.view_of()) is .Some(werr) {
+            write_stderr_error(fd, proto, werr)?
+            return true
+        }
+        let nar_res = nix_util.nar.hash_nar_node(
+            .Regular { executable: false, contents: move content },
+            .SHA256,
+        ) catch {
+            _ => {
+                if !already_valid {
+                    quiet_unlink(dst)
+                }
+                write_stderr_error(fd, proto, "failed to compute NAR hash for '${dst}'")?
+                return true
+            }
+        }
+        let info = nix_store.path_info.ValidPathInfo {
+            path: sp.clone(),
+            deriver: .None,
+            nar_hash: nar_res.hash,
+            references: unique_refs,
+            registration_time: 0u64,
+            nar_size: nar_res.num_bytes_digested,
+            ultimate: true,
+            sigs: [],
+            ca: .Some(nix_store.content_address.ContentAddress {
+                method: .Text,
+                hash: content_hash,
+            }),
+        }
+        let reg_err: Option<DaemonServerError> = try {
+            let _ = db.register_path(cfg.store_cfg, info)?
+            .None
+        } catch {
+            err => .Some { value: .Db { err: err } }
+        }
+        if reg_err is .Some { value: dberr } {
+            if !already_valid {
+                quiet_unlink(dst)
+            }
+            fail dberr
+        }
+        write_stderr_last(fd)?
+        write_str_fd(fd, dst)?
+        return true
+    }
+    if op == .OptimiseStore {
+        let all = db.query_all_valid_paths() catch {
+            err => { fail .Db { err: err } }
+        }
+        if run_optimise_store(cfg.store_cfg, all.view_of()) is .Some(msg) {
+            write_stderr_error(fd, proto, msg)?
+            return true
+        }
+        write_stderr_last(fd)?
+        write_u64_fd(fd, 1u64)?
+        return true
+    }
+    if op == .VerifyStore {
+        let check_contents = (nix_store_os.uds_remote_store.read_u64_le_fd(fd) catch {
+            err => { fail .Daemon { err: err } }
+        }) != 0u64
+        let _repair = (nix_store_os.uds_remote_store.read_u64_le_fd(fd) catch {
+            err => { fail .Daemon { err: err } }
+        }) != 0u64
+        let all = db.query_all_valid_paths() catch {
+            err => { fail .Db { err: err } }
+        }
+        let has_errors = verify_all_paths(mut db, cfg.store_cfg, all.view_of(), check_contents)?
+        write_stderr_last(fd)?
+        write_u64_fd(fd, if has_errors { 1u64 } else { 0u64 })?
         return true
     }
     if op == .NarFromPath {
