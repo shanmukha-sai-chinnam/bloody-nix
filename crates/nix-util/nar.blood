@@ -94,12 +94,10 @@ pub fn read_bytes_at(data: [u8], mut pos: u64, max: u64) -> Vec<u8> fails { BadA
     std.bytes.Bytes.into_vec(move out)
 }
 
-/// Reads a length-prefixed, 8-byte-padded string at `pos` (lossy UTF-8).
+/// Reads a length-prefixed, 8-byte-padded string at `pos` (lossy UTF-8, zero extra copy).
 pub fn read_str_at(data: [u8], mut pos: u64, max: u64) -> str fails { BadArchive } {
     let raw = read_bytes_at(data, mut pos, max)?
-    let out = std.bytes.Bytes.with_capacity(raw.len())
-    out.push_bytes(raw.view_of())
-    out.into_str_lossy()
+    std.Vec.into_str_lossy(move raw)
 }
 
 /// Reads a NAR tag string and verifies it matches `expected`.
