@@ -326,17 +326,17 @@ Goal: complete only the minimal components required for a self-contained, blazin
   - **Tests & CI:** unit test for `format_reload_wire` + live `bloody-switch rebuild --reload` ↔ `bloody-init --ctl-serve` integration test inside `tests/os/run.sh` (runs in `os-e2e` CI).
   - **Benchmark:** live rebuild + control-socket reload latency recorded in `docs/benchmarks.md`.
 - [ ] **J.2 Writable Blood-native `nix-daemon` RPC ops (`worker_protocol 1.38`)**:
-  - **J.2a `Op.AddTextToStore` (`8`) & `Op.AddToStoreNar` (`39`):** write validated files/NARs into store + register rows in `sqlite_store` (reject traversal, hash mismatch, bad refs).
-  - **J.2b `Op.VerifyStore` (`35`) & `Op.OptimiseStore` (`34`):** verify `ValidPaths` existence/NAR hash + reuse `nix_store_os.optimise_store`.
+  - **J.2a `Op.AddTextToStore` (`8`) *(done)* & `Op.AddToStoreNar` (`39`) *(pending)*:** `AddTextToStore` writes validated files into store + registers rows in `sqlite_store` (rejects traversal, NUL, bad refs; Unix-pair tested). `AddToStoreNar` deferred until framed-source wire decoder is verified against upstream `daemon.cc`.
+  - **J.2b `Op.VerifyStore` (`35`) & `Op.OptimiseStore` (`34`) *(done)*:** verifies `ValidPaths` existence/NAR hash + reuses `nix_store_os.optimise_store` (clean, tampered, missing, and hard-link dedup Unix-pair tested).
   - **J.2c `Op.CollectGarbage` (`20`) & `Op.FindRoots` (`14`):** reuse `nix_store_os.local_gc` + `store_db` mark-and-sweep.
   - **J.2d `Op.BuildDerivation` (`36`):** wire `nix_builder.local_builder` for on-host hermetic builds without C++ `nix`.
   - **Tests & CI:** Unix-pair unit tests in `daemon_server_tests.blood` + live C++ `nix 2.35.6` interop in `tests/integration/run.sh` (`verify` CI).
   - **Benchmark:** `nix store add` / `verify` vs `bloody-nix-store` RPC latency.
-- [ ] **J.3 Stdin pipelines & POSIX flags in `bloody-coreutils`**:
+- [x] **J.3 Stdin pipelines & POSIX flags in `bloody-coreutils`** *(zero C FFI)*:
   - **J.3a Stdin streaming (`-` or omitted file):** `cat`, `grep`, `head`, `tail`, `wc`, `sort`, `uniq`, `cut`.
-  - **J.3b Core filesystem flags:** `cp -r`, `ls -l` / `-a`, `mkdir -p` (done), `rm -rf` (done), `chmod`.
-  - **J.3c Missing pipeline helpers:** `tee`, `tr`, `env`, `which`.
-  - **Tests & CI:** pure unit tests in `ops_tests.blood` + piped shell integration tests inside `tests/os/run.sh` chroot (`os-e2e` CI).
+  - **J.3b Core filesystem flags:** `cp -r`, `ls -l` / `-a`, `mkdir -p`, `rm -rf`, `chmod` (fd-based `fchmod` via `std.sys.set_file_mode`).
+  - **J.3c Missing pipeline helpers:** `tee` (`-a`), `tr` (`-d`), `env` (`-i`, `KEY=VAL cmd`), `which` (`stat_follow_os`).
+  - **Tests & CI:** 8 pure/FS unit tests in `ops_tests.blood` + 6-stage pipe smoke test + `os-e2e` CI.
   - **Benchmark:** Blood `bloody-coreutils` vs GNU `coreutils` startup + small-file throughput.
 - [ ] **J.4 Real kernel sandbox execution in `crates/nix-builder`**:
   - **Files:** `crates/nix-builder/` Linux wrapper executing `sandbox_plan.blood` (`unshare -rmU`, read-only `/nix/store` bind, writable `/build`, minimal `/dev` + `/proc`, optional `pivot_root`, offline gate).
