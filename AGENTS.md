@@ -5,7 +5,7 @@ Incremental port of [Nix](https://github.com/NixOS/nix) (C++) to [Blood](https:/
 - **Repository:** `https://github.com/shanmukha-sai-chinnam/bloody-nix` (`main`)
 - **Workspace:** `workspace.blood` (`crates/nix-util`, `crates/nix-util-os`, `crates/nix-store`, `crates/nix-store-os`, `crates/nix-expr`, `crates/nix-builder`, `crates/nix-fetchers`, `crates/bloody-nix-hash`, `crates/bloody-nix-eval`, `crates/bloody-nix-store`, `crates/bloody-switch`, `crates/bloody-init`)
 - **Reference C++ checkout (git-ignored):** `upstream/nix` at commit `1e58ec10a440517a3ff81decac8d501f369ac3d6` (sparse: `src/libutil`, `src/libutil-tests`, `src/libstore`, `src/libexpr`)
-- **Toolchain:** Blood `0.0.23` (`~/.blood/bin/blood`), Nix `2.35.6`, Clang `21.1.8`, glibc `2.44`, binutils `2.46` (`ld.bfd`)
+- **Toolchain:** Blood `0.0.26` (`~/.blood/bin/blood`), Nix `2.35.6`, Clang `21.1.8`, glibc `2.44`, binutils `2.46` (`ld.bfd`)
 - **Porting environment:** [Antigravity 2.x](https://antigravity.google/) with Helium
 
 ## Verification
@@ -57,7 +57,7 @@ Keep doc counts synced automatically with `python3 ./scripts/sync_stats.py --wri
 
 1. **Read the full upstream trio first:** `.hh`, `.cc`, and `src/libutil-tests/*.cc` (plus `*-inline.hh` / `*-shared.cc`).
 2. **Account for every public declaration:** port every function, overload, default helper, enum variant, and error condition — or record omitted/deferred/C++-only items in the module header and `docs/architecture.md`.
-3. **Reuse existing `nix_util` modules and Blood stdlib** (`std.sig` in `~/.blood/toolchains/v0.0.23/share/skill/std.sig`) instead of duplicating helpers.
+3. **Reuse existing `nix_util` modules and Blood stdlib** (`std.sig` in `~/.blood/toolchains/v0.0.26/share/skill/std.sig`) instead of duplicating helpers.
 4. **Safety & complexity:**
    - Guard unsigned underflow, `u8` shift-by-8 traps, and `start + len` overflow (`len > total - start`).
    - Return typed errors instead of `assert`/panic; preserve C++ error-check precedence.
@@ -66,7 +66,7 @@ Keep doc counts synced automatically with `python3 ./scripts/sync_stats.py --wri
 5. **Tests & parity:** port upstream tests plus empty, boundary, invalid-input, trailing-byte, and `nix 2.35.6` / `git` / RFC cross-checks.
 6. **Docs:** update `README.md`, `docs/roadmap.md` (with C++ line counts), and `docs/architecture.md` stats when counts change.
 
-## Blood 0.0.23 Gotchas
+## Blood 0.0.26 Gotchas
 
 - Inherent methods: `pub fn Type.method(p: Type, ...)` (no `impl Type`, no `self` parameter name).
 - Mutability goes before the parameter name: `mut x: T` (not `x: mut T`); write `mut x` at call sites.

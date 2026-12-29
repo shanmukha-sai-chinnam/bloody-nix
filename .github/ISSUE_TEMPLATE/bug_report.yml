@@ -28,6 +28,6 @@ body:
     id: versions
     attributes:
       label: Commit SHA & toolchain
-      placeholder: "e.g. 3a758e4, blood 0.0.23, NixOS-WSL / Ubuntu"
+      placeholder: "e.g. 814511d, blood 0.0.26, NixOS-WSL / Ubuntu"
     validations:
       required: true

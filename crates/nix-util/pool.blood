@@ -137,7 +137,7 @@ pub fn Pool.is_quiescent<R>(p: Pool<R>) -> bool {
 /// and invoking `factory()` when none are reusable (ports `Pool::get`).
 ///
 /// Pair every successful `get` with `Pool.release`, or prefer `Pool.with_resource`.
-pub fn Pool.get<R>(
+pub fn Pool.get<R: std.Storable>(
     mut p: Pool<R>,
     factory: () -> R,
     validator: R -> bool,
@@ -171,7 +171,7 @@ pub fn Pool.get<R>(
 
 /// Checks out a resource assuming all idle instances remain valid
 /// (matches upstream default `Validator`).
-pub fn Pool.get_default<R>(mut p: Pool<R>, factory: () -> R) -> PoolHandle<R> fails { PoolError } {
+pub fn Pool.get_default<R: std.Storable>(mut p: Pool<R>, factory: () -> R) -> PoolHandle<R> fails { PoolError } {
     p.get(factory, |_| true)?
 }
 
@@ -191,13 +191,15 @@ pub fn Pool.release<R>(mut p: Pool<R>, move h: PoolHandle<R>) {
 
 /// Capability-safe scoped checkout: runs `body` with a borrowed `PoolHandle<R>`
 /// and always releases the handle back into `p` afterward.
-pub fn Pool.with_resource<R, U>(
+pub fn Pool.with_resource<R: std.Storable, U>(
     mut p: Pool<R>,
     factory: () -> R,
     validator: R -> bool,
     body: (mut PoolHandle<R>) -> U,
 ) -> U fails { PoolError } {
-    let h = p.get(factory, validator)?
+    let raw = p.get(factory, validator)?
+    let PoolHandle { value, bad } = move raw
+    let h = PoolHandle { value: move value, bad: bad }
     let out = body(mut h)
     p.release(move h)
     out

@@ -204,7 +204,7 @@ pub fn HttpBinaryCacheStore.check_enabled(
         return
     }
     let uri = s.config.human_uri()?
-    fail .Disabled { uri: uri, until: st.until, cause: st.cause }
+    fail .Disabled { uri: uri, until: st.until, cause: st.cause.clone() }
 }
 
 /// Resolves a relative or absolute binary-cache path against `cache_uri`

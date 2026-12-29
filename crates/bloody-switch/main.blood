@@ -9,7 +9,7 @@ namespace bloody_switch
 //   bloody-switch gc [--profile P] [--booted B] [--keep N]
 //   bloody-switch --version | --help
 
-pub const VERSION: str = "bloody-switch 0.1.0 (Blood 0.0.23)"
+pub const VERSION: str = "bloody-switch 0.1.0 (Blood 0.0.26)"
 
 priv fn usage() -> str {
     "usage: bloody-switch (init-etc <system-dir> <hostname> | rebuild [--store S] [--dry-run] <config.nix> | switch <path> | boot <path> | rollback | list-generations | gc [--keep N]) [--profile P] [--current C] [--booted B] [--etc E]"

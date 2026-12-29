@@ -7,7 +7,7 @@ namespace bloody_nix_eval
 //   bloody-nix-eval [--json] (--expr <expr> | --file <path>)
 //   bloody-nix-eval --version
 
-pub const VERSION: str = "bloody-nix-eval 0.1.0 (Blood 0.0.23, zero C FFI)"
+pub const VERSION: str = "bloody-nix-eval 0.1.0 (Blood 0.0.26, zero C FFI)"
 
 priv fn usage() -> str {
     "usage: bloody-nix-eval [--json] (--expr <expr> | --file <path>) | --version"

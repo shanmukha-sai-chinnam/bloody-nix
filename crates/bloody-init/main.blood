@@ -6,7 +6,7 @@ namespace bloody_init
 //   bloody-init --check <services.tsv>
 //   bloody-init --version | --help
 
-pub const VERSION: str = "bloody-init 0.1.0 (Blood 0.0.23)"
+pub const VERSION: str = "bloody-init 0.1.0 (Blood 0.0.26)"
 
 priv fn usage() -> str {
     "usage: bloody-init [--boot] | --plan | --check <services.tsv> | --run <services.tsv> | --version"

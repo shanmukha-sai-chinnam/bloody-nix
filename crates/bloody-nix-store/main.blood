@@ -11,7 +11,7 @@ namespace bloody_nix_store
 //   bloody-nix-store nar-hash [--type md5|sha1|sha256|sha512|blake3] <store-path>
 //   bloody-nix-store --version | --help
 
-pub const VERSION: str = "bloody-nix-store 0.1.0 (Blood 0.0.23, worker_protocol 1.38)"
+pub const VERSION: str = "bloody-nix-store 0.1.0 (Blood 0.0.26, worker_protocol 1.38)"
 
 priv fn usage() -> str {
     "usage:\n  bloody-nix-store ping\n  bloody-nix-store is-valid <store-path>\n  bloody-nix-store path-info [--json] <store-path>\n  bloody-nix-store query-valid-paths [--substitute] <store-path>...\n  bloody-nix-store nar-hash [--type md5|sha1|sha256|sha512|blake3] <store-path>\n  bloody-nix-store --version | --help"
