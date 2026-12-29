@@ -3,6 +3,7 @@ namespace bloody_switch
 // BloodyOS declarative system-switch CLI.
 // Usage:
 //   bloody-switch init-etc <system-dir> <hostname>
+//   bloody-switch init-config <target> <out-dir>
 //   bloody-switch rebuild [--store S] [--dry-run] [--native|--json] [--hostname H] [--timezone T] <config.nix|config.json|target>
 //   bloody-switch diff <sys-a> <sys-b>
 //   bloody-switch switch [--profile P] [--current C] [--etc E] <system-path>
@@ -15,7 +16,7 @@ namespace bloody_switch
 pub const VERSION: str = "bloody-switch 0.1.0 (Blood 0.0.26)"
 
 priv fn usage() -> str {
-    "usage: bloody-switch (init-etc <system-dir> <hostname> | rebuild [--store S] [--dry-run] [--native|--json] [--hostname H] [--timezone T] [--reload SOCK] <config.nix|config.json|target> | diff <sys-a> <sys-b> | switch <path> | boot <path> | rollback | list-generations | gc [--keep N]) [--profile P] [--current C] [--booted B] [--etc E]"
+    "usage: bloody-switch (init-etc <system-dir> <hostname> | init-config <target> <out-dir> | rebuild [--store S] [--dry-run] [--native|--json] [--hostname H] [--timezone T] [--reload SOCK] <config.nix|config.json|target> | diff <sys-a> <sys-b> | switch <path> | boot <path> | rollback | list-generations | gc [--keep N]) [--profile P] [--current C] [--booted B] [--etc E]"
 }
 
 priv fn send_init_reload(sock_path: str, wire: str) -> str needs { std.sys.Fs, std.sys.Unix } fails { std.sys.IoError } {
@@ -185,6 +186,20 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Unix } f
             }
         }
         std.sys.Stdio.write_out("initialized ${positional[1]}/etc for ${positional[2]}\n")?
+        return 0u8
+    }
+    if cmd == "init-config" {
+        if positional.len() < 3u64 {
+            std.sys.Stdio.eprintln("error: init-config requires <target> <out-dir>")
+            return 1u8
+        }
+        bloody_switch.native_config.write_init_config(positional[1], positional[2]) catch {
+            err => {
+                std.sys.Stdio.eprintln("error: ${err.message()}")
+                return 1u8
+            }
+        }
+        std.sys.Stdio.write_out("initialized ${positional[2]}/config.json, ${positional[2]}/bloody.lock, and ${positional[2]}/packages.json for ${positional[1]}\n")?
         return 0u8
     }
     if cmd == "diff" {

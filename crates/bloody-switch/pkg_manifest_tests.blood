@@ -1,0 +1,89 @@
+namespace bloody_switch.pkg_manifest
+
+test "default_os_packages matches evaluated os/pkgs/default.nix (19 packages)" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let pkgs = default_os_packages()
+        assert pkgs.len() == 19u64
+        validate_manifest(pkgs.view_of())?
+
+        let val = nix_expr.thunk_eval.eval_file_lazy("os/pkgs/default.nix")?
+        let doc = nix_expr.json_value.to_json(val)
+        let ver = nix_util.json_utils.get_string(nix_util.json_utils.value_at(doc, "version")?)?
+        assert ver == MANIFEST_VERSION
+
+        let nix_pkgs = nix_util.json_utils.get_array(nix_util.json_utils.value_at(doc, "packages")?)?
+        assert nix_pkgs.len() == pkgs.len()
+        for i in 0..pkgs.len() {
+            let entry = nix_util.json_utils.get_object(nix_pkgs[i])?
+            let name = nix_util.json_utils.get_string(nix_util.json_utils.value_at(entry, "name")?)?
+            let role = nix_util.json_utils.get_string(nix_util.json_utils.value_at(entry, "role")?)?
+            assert pkgs[i].name == name
+            assert pkgs[i].role == role
+        }
+    }
+}
+
+test "pkg_manifest to_json round-trips cleanly" {
+    let pkgs = default_os_packages()
+    let encoded = to_json(pkgs.view_of())
+    let doc = std.json.Value.parse(encoded) catch { _ => { assert false; return } }
+    let ver = nix_util.json_utils.get_string(nix_util.json_utils.value_at(doc, "version")?)?
+    assert ver == "0.1"
+    let items = nix_util.json_utils.get_array(nix_util.json_utils.value_at(doc, "packages")?)?
+    assert items.len() == 19u64
+    let first = nix_util.json_utils.get_object(items[0])?
+    assert nix_util.json_utils.get_string(nix_util.json_utils.value_at(first, "name")?)? == "linux"
+    assert nix_util.json_utils.get_string(nix_util.json_utils.value_at(first, "role")?)? == "kernel"
+    let last = nix_util.json_utils.get_object(items[18])?
+    assert nix_util.json_utils.get_string(nix_util.json_utils.value_at(last, "name")?)? == "bloody-init"
+    assert nix_util.json_utils.get_string(nix_util.json_utils.value_at(last, "role")?)? == "pid1"
+}
+
+test "validate_manifest rejects empty, bad tokens, and duplicates" {
+    let empty: Vec<PackageSpec> = []
+    let bad_empty = try {
+        validate_manifest(empty.view_of())?
+        false
+    } catch {
+        bloody_switch.etc_builder.EtcError.Config { .. } => true
+        bloody_switch.etc_builder.EtcError.InvalidPath { .. } => false
+        bloody_switch.etc_builder.EtcError.Io { .. } => false
+    }
+    assert bad_empty
+
+    let bad_nl: Vec<PackageSpec> = [PackageSpec { name: "bad\nname", role: "tool" }]
+    let rejected_nl = try {
+        validate_manifest(bad_nl.view_of())?
+        false
+    } catch {
+        bloody_switch.etc_builder.EtcError.Config { .. } => true
+        bloody_switch.etc_builder.EtcError.InvalidPath { .. } => false
+        bloody_switch.etc_builder.EtcError.Io { .. } => false
+    }
+    assert rejected_nl
+
+    let bad_role: Vec<PackageSpec> = [PackageSpec { name: "linux", role: "" }]
+    let rejected_role = try {
+        validate_manifest(bad_role.view_of())?
+        false
+    } catch {
+        bloody_switch.etc_builder.EtcError.Config { .. } => true
+        bloody_switch.etc_builder.EtcError.InvalidPath { .. } => false
+        bloody_switch.etc_builder.EtcError.Io { .. } => false
+    }
+    assert rejected_role
+
+    let dup: Vec<PackageSpec> = [
+        PackageSpec { name: "musl", role: "libc" },
+        PackageSpec { name: "musl", role: "libc" },
+    ]
+    let rejected_dup = try {
+        validate_manifest(dup.view_of())?
+        false
+    } catch {
+        bloody_switch.etc_builder.EtcError.Config { .. } => true
+        bloody_switch.etc_builder.EtcError.InvalidPath { .. } => false
+        bloody_switch.etc_builder.EtcError.Io { .. } => false
+    }
+    assert rejected_dup
+}

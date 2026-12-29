@@ -1,0 +1,71 @@
+namespace bloody_switch.pkg_manifest
+
+// Pure-Blood package manifest mirroring `os/pkgs/default.nix` (19 minimal
+// BloodyOS packages).
+
+pub const MANIFEST_VERSION: str = "0.1"
+
+/// Minimal BloodyOS package descriptor (`name` + functional `role`).
+@derive(Eq, Show)
+pub struct PackageSpec {
+    pub name: str
+    pub role: str
+}
+
+/// Returns the 19 default BloodyOS packages matching `os/pkgs/default.nix`.
+pub fn default_os_packages() -> Vec<PackageSpec> {
+    [
+        PackageSpec { name: "linux", role: "kernel" },
+        PackageSpec { name: "initramfs", role: "boot" },
+        PackageSpec { name: "musl", role: "libc" },
+        PackageSpec { name: "busybox", role: "coreutils" },
+        PackageSpec { name: "tzdata", role: "data" },
+        PackageSpec { name: "ca-certificates", role: "security" },
+        PackageSpec { name: "iana-etc", role: "network" },
+        PackageSpec { name: "iproute2", role: "network" },
+        PackageSpec { name: "dhcpcd", role: "network" },
+        PackageSpec { name: "openssh", role: "service" },
+        PackageSpec { name: "doas", role: "security" },
+        PackageSpec { name: "blood", role: "toolchain" },
+        PackageSpec { name: "clang", role: "toolchain" },
+        PackageSpec { name: "lld", role: "toolchain" },
+        PackageSpec { name: "bloody-nix-hash", role: "control-plane" },
+        PackageSpec { name: "bloody-nix-eval", role: "control-plane" },
+        PackageSpec { name: "bloody-nix-store", role: "control-plane" },
+        PackageSpec { name: "bloody-switch", role: "control-plane" },
+        PackageSpec { name: "bloody-init", role: "pid1" },
+    ]
+}
+
+/// Validates a BloodyOS package manifest (non-empty, safe tokens, unique names).
+pub fn validate_manifest(pkgs: [PackageSpec]) fails { bloody_switch.etc_builder.EtcError } {
+    if pkgs.len() == 0u64 {
+        fail .Config { msg: "package manifest must not be empty" }
+    }
+    let seen = std.BTreeMap.new<str, bool>()
+    for i in 0..pkgs.len() {
+        let p = pkgs[i]
+        bloody_switch.native_config.validate_token("packages.name", p.name)?
+        bloody_switch.native_config.validate_token("packages.role", p.role)?
+        if seen.contains(p.name) {
+            fail .Config { msg: "duplicate package '${p.name}'" }
+        }
+        let _ = seen.insert(p.name.clone(), true)
+    }
+}
+
+/// Serializes `pkgs` into canonical JSON matching `os/pkgs/default.nix`.
+pub fn to_json(pkgs: [PackageSpec]) -> str {
+    let items = std.buf.new<std.json.Value>()
+    for i in 0..pkgs.len() {
+        let p = pkgs[i]
+        let entry = std.json.object()
+        std.json.ObjectBuilder.push(mut entry, "name", .Str { value: p.name.clone() })
+        std.json.ObjectBuilder.push(mut entry, "role", .Str { value: p.role.clone() })
+        std.buf.push(mut items, std.json.ObjectBuilder.finish(move entry))
+    }
+    let root = std.json.object()
+    std.json.ObjectBuilder.push(mut root, "packages", .List { items: items })
+    std.json.ObjectBuilder.push(mut root, "version", .Str { value: MANIFEST_VERSION })
+    std.json.Value.encode(std.json.ObjectBuilder.finish(move root))
+}

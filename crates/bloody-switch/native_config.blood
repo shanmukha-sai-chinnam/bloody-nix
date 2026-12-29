@@ -52,7 +52,8 @@ pub fn native_target_config(target: str) -> bloody_switch.etc_builder.SystemConf
     fail .Config { msg: "unknown native target '${target}' (expected wsl-x86_64 or qemu-x86_64)" }
 }
 
-priv fn validate_token(field: str, value: str) fails { bloody_switch.etc_builder.EtcError } {
+/// Validates a non-empty single-line configuration token (no NUL, LF, or CR).
+pub fn validate_token(field: str, value: str) fails { bloody_switch.etc_builder.EtcError } {
     if value.is_empty() {
         fail .Config { msg: "field '${field}' must not be empty" }
     }
@@ -84,5 +85,133 @@ pub fn validate_system_config(cfg: bloody_switch.etc_builder.SystemConfig) fails
             fail .Config { msg: "duplicate user '${u.name}'" }
         }
         let _ = seen.insert(u.name.clone(), true)
+    }
+}
+
+/// Serializes a canonical empty v1 `bloody.lock` document matching the
+/// `nix_fetchers.lockfile` schema (`{"root":"...","sources":{},"version":1}`).
+pub fn default_bloody_lock_json(root_name: str) -> str {
+    let sources = std.json.object()
+    let root = std.json.object()
+    std.json.ObjectBuilder.push(mut root, "root", .Str { value: root_name.clone() })
+    std.json.ObjectBuilder.push(mut root, "sources", std.json.ObjectBuilder.finish(move sources))
+    std.json.ObjectBuilder.push(mut root, "version", std.json.Value.from_i64(1i64))
+    std.json.Value.encode(std.json.ObjectBuilder.finish(move root))
+}
+
+/// Serializes a validated `target` + `SystemConfig` into canonical JSON
+/// matching `os/targets/*/config.nix` (accepted directly by
+/// `bloody-switch rebuild --json`).
+pub fn target_config_to_json(
+    target: str,
+    cfg: bloody_switch.etc_builder.SystemConfig,
+) -> str fails { bloody_switch.etc_builder.EtcError } {
+    if target != "wsl-x86_64" && target != "qemu-x86_64" {
+        fail .Config { msg: "unknown native target '${target}' (expected wsl-x86_64 or qemu-x86_64)" }
+    }
+    validate_system_config(cfg)?
+    let pkgs = bloody_switch.pkg_manifest.default_os_packages()
+    bloody_switch.pkg_manifest.validate_manifest(pkgs.view_of())?
+    let pkg_count = pkgs.len()
+
+    let ports = std.buf.new<std.json.Value>()
+    for p in 0..cfg.firewall_allowed_ports.len() {
+        std.buf.push(mut ports, std.json.Value.from_u64(cfg.firewall_allowed_ports[p].to_u64()))
+    }
+    let fw = std.json.object()
+    std.json.ObjectBuilder.push(mut fw, "allowedTCPPorts", .List { items: ports })
+    std.json.ObjectBuilder.push(mut fw, "enable", .Bool { value: true })
+    let net = std.json.object()
+    std.json.ObjectBuilder.push(mut net, "firewall", std.json.ObjectBuilder.finish(move fw))
+    std.json.ObjectBuilder.push(mut net, "useDHCP", .Bool { value: true })
+
+    let ssh = std.json.object()
+    std.json.ObjectBuilder.push(mut ssh, "enable", .Bool { value: cfg.ssh_enabled })
+    std.json.ObjectBuilder.push(mut ssh, "permitRootLogin", .Bool { value: false })
+    let svc = std.json.object()
+    std.json.ObjectBuilder.push(mut svc, "openssh", std.json.ObjectBuilder.finish(move ssh))
+
+    let sys = std.json.object()
+    std.json.ObjectBuilder.push(mut sys, "hostname", .Str { value: cfg.hostname.clone() })
+    std.json.ObjectBuilder.push(mut sys, "stateVersion", .Str { value: bloody_switch.pkg_manifest.MANIFEST_VERSION })
+    std.json.ObjectBuilder.push(mut sys, "timezone", .Str { value: cfg.timezone.clone() })
+
+    let sorted_users = std.BTreeMap.new<str, bloody_switch.etc_builder.UserSpec>()
+    for i in 0..cfg.users.len() {
+        let u = cfg.users[i]
+        let _ = sorted_users.insert(u.name.clone(), u.clone())
+    }
+    let user_entries = sorted_users.entries_cloned()
+    let users = std.json.object()
+    for i in 0..user_entries.len() {
+        let u = user_entries[i].1
+        let uobj = std.json.object()
+        std.json.ObjectBuilder.push(mut uobj, "gid", std.json.Value.from_u64(u.gid.to_u64()))
+        std.json.ObjectBuilder.push(mut uobj, "home", .Str { value: u.home.clone() })
+        std.json.ObjectBuilder.push(mut uobj, "shell", .Str { value: u.shell.clone() })
+        std.json.ObjectBuilder.push(mut uobj, "uid", std.json.Value.from_u64(u.uid.to_u64()))
+        std.json.ObjectBuilder.push(mut users, user_entries[i].0.clone(), std.json.ObjectBuilder.finish(move uobj))
+    }
+
+    let wsl = std.json.object()
+    std.json.ObjectBuilder.push(mut wsl, "appendWindowsPath", .Bool { value: cfg.wsl_interop })
+    std.json.ObjectBuilder.push(mut wsl, "defaultUser", .Str { value: cfg.wsl_default_user.clone() })
+    std.json.ObjectBuilder.push(mut wsl, "enable", .Bool { value: true })
+    std.json.ObjectBuilder.push(mut wsl, "interop", .Bool { value: cfg.wsl_interop })
+
+    let config_obj = std.json.object()
+    std.json.ObjectBuilder.push(mut config_obj, "networking", std.json.ObjectBuilder.finish(move net))
+    std.json.ObjectBuilder.push(mut config_obj, "services", std.json.ObjectBuilder.finish(move svc))
+    std.json.ObjectBuilder.push(mut config_obj, "system", std.json.ObjectBuilder.finish(move sys))
+    std.json.ObjectBuilder.push(mut config_obj, "users", std.json.ObjectBuilder.finish(move users))
+    std.json.ObjectBuilder.push(mut config_obj, "wsl", std.json.ObjectBuilder.finish(move wsl))
+
+    let root = std.json.object()
+    std.json.ObjectBuilder.push(mut root, "config", std.json.ObjectBuilder.finish(move config_obj))
+    if target == "wsl-x86_64" {
+        std.json.ObjectBuilder.push(mut root, "defaultUser", .Str { value: cfg.wsl_default_user.clone() })
+        std.json.ObjectBuilder.push(mut root, "format", .Str { value: "tar.gz" })
+        std.json.ObjectBuilder.push(mut root, "init", .Str { value: "/sbin/bloody-init" })
+        std.json.ObjectBuilder.push(mut root, "interop", .Bool { value: cfg.wsl_interop })
+        std.json.ObjectBuilder.push(mut root, "packageCount", std.json.Value.from_u64(pkg_count))
+        std.json.ObjectBuilder.push(mut root, "target", .Str { value: "wsl-x86_64" })
+        std.json.ObjectBuilder.push(mut root, "wslConf", .Str { value: "/etc/wsl.conf" })
+    } else {
+        std.json.ObjectBuilder.push(mut root, "console", .Str { value: "ttyS0" })
+        std.json.ObjectBuilder.push(mut root, "format", .Str { value: "qcow2" })
+        std.json.ObjectBuilder.push(mut root, "init", .Str { value: "/sbin/bloody-init" })
+        std.json.ObjectBuilder.push(mut root, "network", .Str { value: "virtio-net-pci" })
+        std.json.ObjectBuilder.push(mut root, "packageCount", std.json.Value.from_u64(pkg_count))
+        std.json.ObjectBuilder.push(mut root, "target", .Str { value: "qemu-x86_64" })
+    }
+    std.json.Value.encode(std.json.ObjectBuilder.finish(move root))
+}
+
+/// Writes starter `config.json`, `bloody.lock`, and `packages.json` for `target`
+/// into `out_dir` for zero-Nix declarative customization (`bloody-switch rebuild --json`).
+pub fn write_init_config(
+    target: str,
+    out_dir: str,
+) needs { std.sys.Fs } fails { bloody_switch.etc_builder.EtcError } {
+    let cfg = native_target_config(target)?
+    let cfg_json = target_config_to_json(target, cfg)?
+    let lock_json = default_bloody_lock_json("bloodyos")
+    let pkgs = bloody_switch.pkg_manifest.default_os_packages()
+    bloody_switch.pkg_manifest.validate_manifest(pkgs.view_of())?
+    let pkgs_json = bloody_switch.pkg_manifest.to_json(pkgs.view_of())
+    std.sys.Fs.make_dir_all(out_dir) catch {
+        err => { fail .Io { op: "mkdir init-config dir", err: err } }
+    }
+    let cfg_path = nix_util.fs_nar.join_path(out_dir, "config.json")
+    let lock_path = nix_util.fs_nar.join_path(out_dir, "bloody.lock")
+    let pkgs_path = nix_util.fs_nar.join_path(out_dir, "packages.json")
+    std.sys.Fs.write_atomic(cfg_path, std.bytes.of_str("${cfg_json}\n").view_of()) catch {
+        err => { fail .Io { op: "write config.json", err: err } }
+    }
+    std.sys.Fs.write_atomic(lock_path, std.bytes.of_str("${lock_json}\n").view_of()) catch {
+        err => { fail .Io { op: "write bloody.lock", err: err } }
+    }
+    std.sys.Fs.write_atomic(pkgs_path, std.bytes.of_str("${pkgs_json}\n").view_of()) catch {
+        err => { fail .Io { op: "write packages.json", err: err } }
     }
 }
