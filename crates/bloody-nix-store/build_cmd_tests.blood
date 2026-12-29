@@ -256,7 +256,7 @@ test "run_build_report builds 2-step .drv DAG, tracks references, and skips rebu
             "app",
             [nix_store.derivations.InputDrv { path: dep_drv_sp.clone(), outputs: ["out"] }],
             [],
-            ["-c", "printf '%s:%s' \"$$dep\" \"$$(cat \"$$dep\")\" > \"$$out\""],
+            ["-c", "IFS= read -r v < \"$$dep\" || true; printf '%s:%s' \"$$dep\" \"$$v\" > \"$$out\""],
             [("dep", dep_out_path.clone())],
         )?
         let app_ext_path = nix_util.fs_nar.join_path(ext_dir, app_drv_sp.base_name)
