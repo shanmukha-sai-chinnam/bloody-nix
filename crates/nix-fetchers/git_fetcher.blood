@@ -315,19 +315,25 @@ pub fn fetch_git_to_memory(
     GitMemoryFetch { info: info, accessor: accessor }
 }
 
-/// Fetches `rev_spec` from `repo_path`, verifies optional `expected_nar_hash_sri` BEFORE
-/// writing anything to `dest_dir`, and unpacks the verified tree via `restore_from_memory_to_path`.
+/// Parameters for `fetch_git_to_path` (avoids adjacent transpose-prone string args).
+@derive(Eq, Show)
+pub struct GitFetchRequest {
+    pub repo_path: str
+    pub rev_spec: str
+    pub dest_dir: str
+    pub expected_nar_hash_sri: str
+    pub max_unpacked: u64
+}
+
+/// Fetches `req.rev_spec` from `req.repo_path`, verifies optional `req.expected_nar_hash_sri`
+/// BEFORE writing anything to `req.dest_dir`, and unpacks via `restore_from_memory_to_path`.
 pub fn fetch_git_to_path(
-    repo_path: str,
-    rev_spec: str,
-    dest_dir: str,
-    expected_nar_hash_sri: str,
-    max_unpacked: u64,
+    req: GitFetchRequest,
 ) -> GitFetchResult needs { std.sys.Fs } fails { GitFetchError } {
-    let mem = fetch_git_to_memory(repo_path, rev_spec, max_unpacked)?
-    if !expected_nar_hash_sri.is_empty() {
-        let expected = nix_util.hash.parse_sri(expected_nar_hash_sri) catch {
-            err => { fail .InvalidHash { value: expected_nar_hash_sri.clone(), err: err } }
+    let mem = fetch_git_to_memory(req.repo_path, req.rev_spec, req.max_unpacked)?
+    if !req.expected_nar_hash_sri.is_empty() {
+        let expected = nix_util.hash.parse_sri(req.expected_nar_hash_sri) catch {
+            err => { fail .InvalidHash { value: req.expected_nar_hash_sri.clone(), err: err } }
         }
         let actual = if expected.algo == mem.info.nar_hash.algo {
             mem.info.nar_hash.clone()
@@ -348,7 +354,7 @@ pub fn fetch_git_to_path(
         }
     }
     nix_util.fs_sink.restore_from_memory_to_path(
-        dest_dir,
+        req.dest_dir,
         mem.accessor,
         nix_util.canon_path.root(),
         false,
@@ -362,6 +368,6 @@ pub fn fetch_git_to_path(
         nar_hash: mem.info.nar_hash,
         nar_size: mem.info.nar_size,
         file_count: mem.info.file_count,
-        out_path: dest_dir.clone(),
+        out_path: req.dest_dir.clone(),
     }
 }

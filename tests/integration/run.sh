@@ -119,14 +119,14 @@ expect_fail "eval missing file path" "$EVAL_BIN" --file "$TMP_DIR/nope.nix"
 expect_fail "eval unknown flag" "$EVAL_BIN" --nope '1'
 expect_fail "eval i64::MIN / -1 overflow" "$EVAL_BIN" --expr '(-9223372036854775807 - 1) / (-1)'
 
-# --file evaluation of all 3 pure-Nix lib/*.nix libraries natively
-for lf in lib/trivial.nix lib/lists.nix lib/attrsets.nix; do
+# --file evaluation of all 3 pure-Nix tests/lib/*.nix libraries natively
+for lf in tests/lib/trivial.nix tests/lib/lists.nix tests/lib/attrsets.nix; do
   "$EVAL_BIN" --file "$lf" >/dev/null
   ok
 done
 
-# End-to-end call into lib/attrsets.nix filterAttrs + hasAttrByPath
-attrsets_src="$(cat lib/attrsets.nix)"
+# End-to-end call into tests/lib/attrsets.nix filterAttrs + hasAttrByPath
+attrsets_src="$(cat tests/lib/attrsets.nix)"
 got_filt="$("$EVAL_BIN" --json --expr "let a = $attrsets_src; in a.filterAttrs (n: v: v > 1) { a = 1; b = 2; c = 3; }")"
 [[ "$got_filt" == '{"b":2,"c":3}' ]] || fail "lib/attrsets.nix filterAttrs mismatch: $got_filt"
 ok

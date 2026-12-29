@@ -464,11 +464,13 @@ fn main() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, s
             return 1u8
         }
         let res = nix_fetchers.git_fetcher.fetch_git_to_path(
-            pos[0],
-            rev_spec,
-            pos[1],
-            expected_sri,
-            nix_fetchers.git_fetcher.DEFAULT_MAX_UNPACKED,
+            nix_fetchers.git_fetcher.GitFetchRequest {
+                repo_path: pos[0].clone(),
+                rev_spec: rev_spec,
+                dest_dir: pos[1].clone(),
+                expected_nar_hash_sri: expected_sri,
+                max_unpacked: nix_fetchers.git_fetcher.DEFAULT_MAX_UNPACKED,
+            },
         ) catch {
             err => {
                 std.sys.Stdio.eprintln("error: ${err.message()}")
