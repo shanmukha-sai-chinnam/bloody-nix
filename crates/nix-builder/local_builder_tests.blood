@@ -95,7 +95,7 @@ test "hermetic multi-step derivation (d1 -> d2) builds reproducibly with referen
         assert failed
 
         // Restore write bits so TempDir cleanup removes canonicalised store dirs.
-        nix_store_os.posix_fs_canonicalise.make_writable_tree(store_a)?
-        nix_store_os.posix_fs_canonicalise.make_writable_tree(store_b)?
+        nix_util_os.posix_fs_canonicalise.make_writable_tree(store_a)?
+        nix_util_os.posix_fs_canonicalise.make_writable_tree(store_b)?
     }
 }

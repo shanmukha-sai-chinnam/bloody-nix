@@ -30,7 +30,7 @@ pub enum OptimiseError {
     Io { op: str, err: std.sys.IoError }
     Fs { err: nix_util.file_system.FsError }
     Nar { err: nix_util.fs_nar.FsNarError }
-    Canon { err: nix_store_os.posix_fs_canonicalise.CanonicaliseError }
+    Canon { err: nix_util_os.posix_fs_canonicalise.CanonicaliseError }
 }
 
 /// Formats a human-readable diagnostic message for `err`.
@@ -98,7 +98,7 @@ priv fn set_dir_writable(dir_path: str, writable: bool) needs { std.os.Libc, std
     let target_mode = if writable {
         st.mode.to_u32() | 0o200u32
     } else {
-        nix_store_os.posix_fs_canonicalise.canonical_mode(st.mode.to_u32(), true)
+        nix_util_os.posix_fs_canonicalise.canonical_mode(st.mode.to_u32(), true)
     }
     let raw = std.os.Libc.open(
         dir_path,
@@ -113,7 +113,7 @@ priv fn set_dir_writable(dir_path: str, writable: bool) needs { std.os.Libc, std
         if !writable {
             let times = std.os.FileTimes {
                 access: std.os.Timespec { sec: 0i64, nsec: std.os.UTIME_OMIT },
-                modified: std.os.Timespec { sec: nix_store_os.posix_fs_canonicalise.MTIME_STORE, nsec: 0i64 },
+                modified: std.os.Timespec { sec: nix_util_os.posix_fs_canonicalise.MTIME_STORE, nsec: 0i64 },
             }
             std.os.futimens(fd.borrow().raw_fd(), times)?
         }

@@ -85,14 +85,21 @@ if [[ "$CLANG_REAL" == /nix/store/* ]] && command -v nix-store >/dev/null 2>&1; 
       echo "mkdir -p '$(dirname "$target")' && touch '$target' && mount --bind '$p' '$target' && (mount -o remount,ro,bind '$target' 2>/dev/null || true)" >> "$MOUNT_SCRIPT"
     fi
   done
-  # Ensure /lib64/ld-linux-x86-64.so.2 exists inside the chroot for the blood binary.
+  # Ensure /lib64/ld-linux-x86-64.so.2 and glibc DT_NEEDED libs exist inside the chroot for the blood binary.
   GLIBC_LD="$(compgen -G "$STAGE1/nix/store/*-glibc-*/lib/ld-linux-x86-64.so.2" | LC_ALL=C sort | head -n1 || true)"
   if [[ -n "$GLIBC_LD" ]]; then
     mkdir -p "$STAGE1/lib64"
     ln -sfn "${GLIBC_LD#"$STAGE1"}" "$STAGE1/lib64/ld-linux-x86-64.so.2"
   fi
-  # Ensure nix-shell/host dynamic libs needed by blood binary itself are available.
   BLOOD_REAL="$(readlink -f "$(command -v blood)")"
+  for lib_host in $(ldd "$BLOOD_REAL" 2>/dev/null | awk '/=> \//{print $3}' || true); do
+    [[ -f "$lib_host" ]] || continue
+    target="$STAGE1$lib_host"
+    echo "mkdir -p '$(dirname "$target")' && ([ -e '$target' ] || (touch '$target' && mount --bind '$lib_host' '$target' && (mount -o remount,ro,bind '$target' 2>/dev/null || true)))" >> "$MOUNT_SCRIPT"
+    mkdir -p "$STAGE1/lib64"
+    ln -sfn "$lib_host" "$STAGE1/lib64/$(basename "$lib_host")"
+  done
+  # Ensure nix-shell/host dynamic libs needed by blood binary itself are available.
   for p in $(nix-store -qR "$(dirname "$BLOOD_REAL")" 2>/dev/null || true); do
     target="$STAGE1$p"
     [[ -e "$target" ]] && continue

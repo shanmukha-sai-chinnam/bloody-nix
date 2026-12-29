@@ -209,8 +209,8 @@ test "sandbox_runner executes hermetic derivation reproducibly across two stores
         }
         assert failed
 
-        nix_store_os.posix_fs_canonicalise.make_writable_tree(store_a)?
-        nix_store_os.posix_fs_canonicalise.make_writable_tree(store_b)?
+        nix_util_os.posix_fs_canonicalise.make_writable_tree(store_a)?
+        nix_util_os.posix_fs_canonicalise.make_writable_tree(store_b)?
     }
 }
 
@@ -283,6 +283,6 @@ test "sandbox_runner isolates host sentinel file and blocks writes outside /buil
         let got_sentinel = std.sys.Fs.read_text(sentinel)?
         assert got_sentinel == "top-secret-host-sentinel\n"
 
-        nix_store_os.posix_fs_canonicalise.make_writable_tree(store_dir)?
+        nix_util_os.posix_fs_canonicalise.make_writable_tree(store_dir)?
     }
 }

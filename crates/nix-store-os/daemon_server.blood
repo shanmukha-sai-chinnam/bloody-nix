@@ -22,17 +22,17 @@ namespace nix_store_os.daemon_server
 // - `Op.QueryValidDerivers` (`33`)
 // - `Op.OptimiseStore` (`34`)
 // - `Op.VerifyStore` (`35`)
+// - `Op.BuildDerivation` (`36`)
 // - `Op.NarFromPath` (`38`)
 // - `Op.AddToStoreNar` (`39`)
 // - `Op.QueryMissing` (`40`)
 //
-// Deferred:
-// - `Op.BuildDerivation` (`36`) — blocked on crate cycle (`nix_builder` depends
-//   on `nix_store_os.posix_fs_canonicalise`).
-//
 // Reuses:
 // - `nix_store.worker_protocol_connection.{encode_server_greeting, decode_client_greeting}`
 // - `nix_store.worker_protocol.{op_from_wire, protocol_minor, STDERR_LAST, STDERR_ERROR}`
+// - `nix_store.common_protocol.write_build_result`
+// - `nix_store.derivations.parse_output_fields`
+// - `nix_builder.sandbox_runner.build_derivation_sandboxed`
 // - `nix_store.store_dir_config.StoreDirConfig` (`make_fixed_output_path_from_ca`)
 // - `nix_store.path_info.parse_named_signature`
 // - `nix_store.content_address.parse`
@@ -40,7 +40,7 @@ namespace nix_store_os.daemon_server
 // - `nix_store_os.optimise_store.{load_inode_hash, empty_stats, optimise_path}`
 // - `nix_store.store_db.{StoreDb, new_db}` (`compute_live_and_dead`)
 // - `nix_store.local_gc.find_runtime_roots`
-// - `nix_store_os.posix_fs_canonicalise.{canonicalise_fd, canonicalise_tree, make_writable_tree}`
+// - `nix_util_os.posix_fs_canonicalise.{canonicalise_fd, canonicalise_tree, make_writable_tree}`
 // - `nix_util.file_system.{delete_path, rename_file, create_dirs}`
 // - `nix_util.fs_sink.restore_nar_to_path`
 // - `nix_util.hash.{parse_any, hash_bytes}`
@@ -273,12 +273,12 @@ priv fn quiet_unlink(path: str) needs { std.sys.Fs } {
 
 priv fn quiet_remove_tree(path: str) needs { std.os.Libc, std.sys.Fs } {
     let _ = try {
-        nix_store_os.posix_fs_canonicalise.make_writable_tree(path)?
+        nix_util_os.posix_fs_canonicalise.make_writable_tree(path)?
         true
     } catch {
-        nix_store_os.posix_fs_canonicalise.CanonicaliseError.UnsupportedFileType { .. }
-        | nix_store_os.posix_fs_canonicalise.CanonicaliseError.Errno { .. }
-        | nix_store_os.posix_fs_canonicalise.CanonicaliseError.Io { .. } => false
+        nix_util_os.posix_fs_canonicalise.CanonicaliseError.UnsupportedFileType { .. }
+        | nix_util_os.posix_fs_canonicalise.CanonicaliseError.Errno { .. }
+        | nix_util_os.posix_fs_canonicalise.CanonicaliseError.Io { .. } => false
     }
     let _ = try {
         nix_util.file_system.delete_path(path)?
@@ -664,7 +664,7 @@ priv fn handle_add_to_store_nar(
         }
     }
     let canon_err: Option<str> = try {
-        nix_store_os.posix_fs_canonicalise.canonicalise_tree(tmp_payload)?
+        nix_util_os.posix_fs_canonicalise.canonicalise_tree(tmp_payload)?
         .None
     } catch {
         err => .Some(err.message())
@@ -798,7 +798,7 @@ priv fn atomic_write_store_file(
         err => { write_err = .Some("writing temp file '${tmp_path}' failed (errno ${err.code})") }
     }
     if write_err.is_none() {
-        nix_store_os.posix_fs_canonicalise.canonicalise_fd(fd, false) catch {
+        nix_util_os.posix_fs_canonicalise.canonicalise_fd(fd, false) catch {
             err => { write_err = .Some(err.message()) }
         }
     }
@@ -1186,7 +1186,7 @@ priv fn delete_store_path_entry(
     }
     if st_opt is .Some(st) {
         if st.kind == .Dir {
-            nix_store_os.posix_fs_canonicalise.make_writable_tree(canonical) catch {
+            nix_util_os.posix_fs_canonicalise.make_writable_tree(canonical) catch {
                 err => { fail .BadStorePath { path: canonical.clone(), reason: err.message() } }
             }
         }
@@ -1325,6 +1325,253 @@ priv fn handle_collect_garbage(
     write_u64_fd(fd, 0u64)?
 }
 
+priv fn write_build_result_response(
+    fd: std.os.Fd,
+    proto: u64,
+    store_cfg: nix_store.store_dir_config.StoreDirConfig,
+    res: nix_store.build_result.BuildResult,
+) needs { std.sys.Fs } fails { DaemonServerError } {
+    write_stderr_last(fd)?
+    let w = nix_util.serialise.writer()
+    nix_store.common_protocol.write_build_result(
+        mut w,
+        nix_store.worker_protocol.protocol_minor(proto),
+        store_cfg,
+        res,
+    )
+    let buf = w.into_vec()
+    write_bytes(fd, buf.view_of())?
+}
+
+priv fn failure_build_result(status: nix_store.build_result.FailureStatus, msg: str) -> nix_store.build_result.BuildResult {
+    nix_store.build_result.BuildResult {
+        timings: nix_store.build_result.BuildTimings {
+            times_built: 0u64,
+            start_time: 0u64,
+            stop_time: 0u64,
+            cpu_user_usec: .None,
+            cpu_system_usec: .None,
+        },
+        outcome: .Failure {
+            status: status,
+            error_msg: msg.clone(),
+            is_non_deterministic: false,
+        },
+    }
+}
+
+priv fn is_drv_content_addressed(drv: nix_store.derivations.Derivation) -> bool {
+    if drv.outputs.is_empty() {
+        return false
+    }
+    for i in 0..drv.outputs.len() {
+        match drv.outputs[i].output {
+            .CAFixed { .. } => {}
+            .CAFloating { .. } => {}
+            _ => { return false }
+        }
+    }
+    true
+}
+
+priv fn drv_name_from_store_path(sp: nix_store.store_path.StorePath) -> Option<str> {
+    let name = sp.name()
+    if !name.ends_with(".drv") || name.len() <= 4u64 {
+        return .None
+    }
+    .Some(name[0..(name.len() - 4u64)].clone())
+}
+
+priv fn handle_build_derivation(
+    fd: std.os.Fd,
+    proto: u64,
+    mut db: nix_store_os.sqlite_store.SqliteStore,
+    cfg: DaemonServerConfig,
+) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { DaemonServerError } {
+    let drv_path_str = nix_store_os.uds_remote_store.read_string_fd(fd, "drv_path") catch {
+        err => { fail .Daemon { err: err } }
+    }
+    let n_outputs = nix_store_os.uds_remote_store.read_u64_le_fd(fd) catch {
+        err => { fail .Daemon { err: err } }
+    }
+    if n_outputs > nix_store_os.uds_remote_store.MAX_DAEMON_COLLECTION_LEN {
+        fail .BadStorePath { path: drv_path_str, reason: "outputs count exceeds limit" }
+    }
+    let raw_outs = Vec.with_capacity<(str, str, str, str)>(n_outputs)
+    for _ in 0u64..n_outputs {
+        let oname = nix_store_os.uds_remote_store.read_string_fd(fd, "output_name") catch {
+            err => { fail .Daemon { err: err } }
+        }
+        let opath = nix_store_os.uds_remote_store.read_string_fd(fd, "output_path") catch {
+            err => { fail .Daemon { err: err } }
+        }
+        let oalgo = nix_store_os.uds_remote_store.read_string_fd(fd, "output_hash_algo") catch {
+            err => { fail .Daemon { err: err } }
+        }
+        let ohash = nix_store_os.uds_remote_store.read_string_fd(fd, "output_hash") catch {
+            err => { fail .Daemon { err: err } }
+        }
+        raw_outs.push((oname, opath, oalgo, ohash))
+    }
+    let raw_inputs = nix_store_os.uds_remote_store.read_strings_fd(fd, "input_srcs") catch {
+        err => { fail .Daemon { err: err } }
+    }
+    let platform = nix_store_os.uds_remote_store.read_string_fd(fd, "platform") catch {
+        err => { fail .Daemon { err: err } }
+    }
+    let builder = nix_store_os.uds_remote_store.read_string_fd(fd, "builder") catch {
+        err => { fail .Daemon { err: err } }
+    }
+    let args = nix_store_os.uds_remote_store.read_strings_fd(fd, "args") catch {
+        err => { fail .Daemon { err: err } }
+    }
+    let n_env = nix_store_os.uds_remote_store.read_u64_le_fd(fd) catch {
+        err => { fail .Daemon { err: err } }
+    }
+    if n_env > nix_store_os.uds_remote_store.MAX_DAEMON_COLLECTION_LEN {
+        fail .BadStorePath { path: drv_path_str, reason: "env count exceeds limit" }
+    }
+    let env_pairs = Vec.with_capacity<(str, str)>(n_env)
+    for _ in 0u64..n_env {
+        let k = nix_store_os.uds_remote_store.read_string_fd(fd, "env_key") catch {
+            err => { fail .Daemon { err: err } }
+        }
+        let v = nix_store_os.uds_remote_store.read_string_fd(fd, "env_val") catch {
+            err => { fail .Daemon { err: err } }
+        }
+        env_pairs.push((k, v))
+    }
+    let _build_mode = nix_store_os.uds_remote_store.read_u64_le_fd(fd) catch {
+        err => { fail .Daemon { err: err } }
+    }
+
+    let drv_sp = cfg.store_cfg.parse_store_path(drv_path_str) catch {
+        err => {
+            write_stderr_error(fd, proto, err.message())?
+            return ()
+        }
+    }
+    let .Some(drv_name) = drv_name_from_store_path(drv_sp) else {
+        write_stderr_error(fd, proto, "derivation path '${drv_path_str}' must end in '.drv'")?
+        return ()
+    }
+    let outputs = Vec.with_capacity<nix_store.derivations.NamedOutput>(raw_outs.len())
+    for i in 0..raw_outs.len() {
+        let r = raw_outs[i]
+        let parsed = nix_store.derivations.parse_output_fields(
+            cfg.store_cfg,
+            drv_name,
+            r.0,
+            nix_store.derivations.RawOutput { path: r.1.clone(), hash_algo: r.2.clone(), hash: r.3.clone() },
+        ) catch {
+            err => {
+                write_stderr_error(fd, proto, err.message())?
+                return ()
+            }
+        }
+        outputs.push(nix_store.derivations.NamedOutput { name: r.0.clone(), output: parsed })
+    }
+    let input_srcs = Vec.with_capacity<nix_store.store_path.StorePath>(raw_inputs.len())
+    for i in 0..raw_inputs.len() {
+        let sp = cfg.store_cfg.parse_store_path(raw_inputs[i]) catch {
+            err => {
+                write_stderr_error(fd, proto, err.message())?
+                return ()
+            }
+        }
+        input_srcs.push(sp)
+    }
+    let drv = nix_store.derivations.Derivation {
+        name: drv_name.clone(),
+        outputs: outputs,
+        input_drvs: [],
+        input_srcs: input_srcs.clone(),
+        platform: platform,
+        builder: builder,
+        args: args,
+        env: env_pairs,
+    }
+    let trusted = cfg.trusted != .Some(false)
+    if !is_drv_content_addressed(drv) && !trusted {
+        write_stderr_error(fd, proto, "you are not privileged to build input-addressed derivations")?
+        return ()
+    }
+
+    let work_dir = pick_unused_sibling(cfg.store_cfg.store_dir, ".tmp-build-${drv_sp.hash_part()}")?
+    std.sys.Fs.make_dir_all(work_dir) catch {
+        err => {
+            write_build_result_response(fd, proto, cfg.store_cfg, failure_build_result(.MiscFailure, "mkdir work_dir failed: ${err.path}"))?
+            return ()
+        }
+    }
+    let build_res = try {
+        let outcome = nix_builder.sandbox_runner.build_derivation_sandboxed(
+            drv,
+            cfg.store_cfg,
+            cfg.store_cfg.store_dir,
+            work_dir,
+            input_srcs,
+        )?
+        let built = Vec.with_capacity<(nix_store.realisation.DrvOutput, nix_store.realisation.Realisation)>(outcome.outputs.len())
+        for i in 0..outcome.outputs.len() {
+            let so = outcome.outputs[i]
+            let info = nix_store.path_info.ValidPathInfo {
+                path: so.store_path.clone(),
+                deriver: .Some(drv_sp.clone()),
+                nar_hash: so.nar_hash.clone(),
+                references: so.references.clone(),
+                registration_time: 0u64,
+                nar_size: so.nar_size,
+                ultimate: true,
+                sigs: [],
+                ca: match drv.outputs[i].output {
+                    .CAFixed { ca } => .Some(ca.clone())
+                    _ => .None
+                },
+            }
+            let _ = db.register_path(cfg.store_cfg, info) catch {
+                err => { fail nix_builder.sandbox_runner.SandboxError.Unavailable { reason: err.message() } }
+            }
+            let out_id = nix_store.realisation.DrvOutput {
+                drv_path: drv_sp.clone(),
+                output_name: so.name.clone(),
+            }
+            let real = nix_store.realisation.Realisation {
+                id: out_id.clone(),
+                out_path: so.store_path.clone(),
+                signatures: [],
+                dependent_realisations: [],
+            }
+            built.push((out_id, real))
+        }
+        nix_store.build_result.BuildResult {
+            timings: nix_store.build_result.BuildTimings {
+                times_built: 1u64,
+                start_time: 0u64,
+                stop_time: 0u64,
+                cpu_user_usec: .None,
+                cpu_system_usec: .None,
+            },
+            outcome: .Success {
+                status: .Built,
+                built_outputs: built,
+            },
+        }
+    } catch {
+        nix_builder.sandbox_runner.SandboxError.BuilderFailed { drv_name: _, status: _, log } => {
+            failure_build_result(.PermanentFailure, log)
+        }
+        nix_builder.sandbox_runner.SandboxError.Unavailable { reason } => {
+            failure_build_result(.MiscFailure, reason)
+        }
+        err => {
+            failure_build_result(.MiscFailure, err.message())
+        }
+    }
+    quiet_remove_tree(work_dir)
+    write_build_result_response(fd, proto, cfg.store_cfg, build_res)?
+}
+
 /// Handles a single worker opcode on `fd` using `db` and a fresh empty temp-roots set.
 /// Returns `true` to keep serving, or `false` on clean client EOF.
 pub fn serve_one_op(
@@ -1332,7 +1579,7 @@ pub fn serve_one_op(
     proto: u64,
     mut db: nix_store_os.sqlite_store.SqliteStore,
     cfg: DaemonServerConfig,
-) -> bool needs { std.os.Libc, std.sys.Fs } fails { DaemonServerError } {
+) -> bool needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { DaemonServerError } {
     let temp_roots = std.BTreeMap.new<str, bool>()
     serve_one_op_with_roots(fd, proto, mut db, cfg, mut temp_roots)?
 }
@@ -1345,7 +1592,7 @@ pub fn serve_one_op_with_roots(
     mut db: nix_store_os.sqlite_store.SqliteStore,
     cfg: DaemonServerConfig,
     mut temp_roots: std.BTreeMap<str, bool>,
-) -> bool needs { std.os.Libc, std.sys.Fs } fails { DaemonServerError } {
+) -> bool needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { DaemonServerError } {
     let op_raw_opt: Option<u64> = try {
         let v = nix_store_os.uds_remote_store.read_u64_le_fd(fd) catch {
             err => { fail .Daemon { err: err } }
@@ -1755,6 +2002,10 @@ pub fn serve_one_op_with_roots(
         handle_add_to_store_nar(fd, proto, mut db, cfg)?
         return true
     }
+    if op == .BuildDerivation {
+        handle_build_derivation(fd, proto, mut db, cfg)?
+        return true
+    }
     if op == .NarFromPath {
         let p_str = nix_store_os.uds_remote_store.read_string_fd(fd, "store_path") catch {
             err => { fail .Daemon { err: err } }
@@ -1791,7 +2042,7 @@ pub fn serve_client_fd(
     fd: std.os.Fd,
     mut db: nix_store_os.sqlite_store.SqliteStore,
     cfg: DaemonServerConfig,
-) -> u64 needs { std.os.Libc, std.sys.Fs } fails { DaemonServerError } {
+) -> u64 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { DaemonServerError } {
     let proto = serve_handshake_fd(fd, cfg)?
     let temp_roots = std.BTreeMap.new<str, bool>()
     let ops: u64 = 0u64
@@ -1808,7 +2059,7 @@ pub fn serve_daemon(
     db_path: str,
     cfg: DaemonServerConfig,
     max_clients: u64,
-) -> u64 needs { std.os.Libc, std.sys.Fs, std.sys.Unix, std.sys.Stdio } fails { DaemonServerError } {
+) -> u64 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Stdio } fails { DaemonServerError } {
     let db = nix_store_os.sqlite_store.open_rw(db_path) catch {
         err => { fail .Db { err: err } }
     }

@@ -201,3 +201,71 @@ pub fn read_build_status(mut r: nix_util.serialise.WireReader) -> BuildResultSta
     }
     build_status_from_wire(raw)?
 }
+
+priv fn write_opt_u64(mut w: nix_util.serialise.WireWriter, opt: Option<u64>) {
+    match opt {
+        .Some(v) => {
+            w.write_u64_le(1u64)
+            w.write_u64_le(v)
+        }
+        .None => {
+            w.write_u64_le(0u64)
+        }
+    }
+}
+
+/// Writes a `BuildResult` wire frame matching upstream Nix
+/// `WorkerProto::Serialise<BuildResult>::write` (`worker-protocol.cc:354-403`).
+/// Emits legacy `StringMap` `builtOutputs` for `minor >= 28` (no `realisation-with-path` feature).
+pub fn write_build_result(
+    mut w: nix_util.serialise.WireWriter,
+    proto_minor: u64,
+    store: nix_store.store_dir_config.StoreDirConfig,
+    res: nix_store.build_result.BuildResult,
+) {
+    match res.outcome {
+        .Success { status, built_outputs } => {
+            write_build_status(mut w, .Success { status: status })
+            w.write_str("")
+            if proto_minor >= 29u64 {
+                w.write_u64_le(res.timings.times_built)
+                w.write_u64_le(0u64)
+                w.write_u64_le(res.timings.start_time)
+                w.write_u64_le(res.timings.stop_time)
+            }
+            if proto_minor >= 37u64 {
+                write_opt_u64(mut w, res.timings.cpu_user_usec)
+                write_opt_u64(mut w, res.timings.cpu_system_usec)
+            }
+            if proto_minor >= 28u64 {
+                let dummy_id = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+                w.write_u64_le(built_outputs.len())
+                for i in 0..built_outputs.len() {
+                    let out_name = built_outputs[i].0.output_name
+                    let out_path = store.print_store_path(built_outputs[i].1.out_path)
+                    let key = "${dummy_id}!${out_name}"
+                    let json = "{\"id\":\"${key}\",\"outPath\":\"${out_path}\"}"
+                    w.write_str(key)
+                    w.write_str(json)
+                }
+            }
+        }
+        .Failure { status, error_msg, is_non_deterministic } => {
+            write_build_status(mut w, .Failure { status: status })
+            w.write_str(error_msg)
+            if proto_minor >= 29u64 {
+                w.write_u64_le(res.timings.times_built)
+                w.write_u64_le(if is_non_deterministic { 1u64 } else { 0u64 })
+                w.write_u64_le(res.timings.start_time)
+                w.write_u64_le(res.timings.stop_time)
+            }
+            if proto_minor >= 37u64 {
+                write_opt_u64(mut w, res.timings.cpu_user_usec)
+                write_opt_u64(mut w, res.timings.cpu_system_usec)
+            }
+            if proto_minor >= 28u64 {
+                w.write_u64_le(0u64)
+            }
+        }
+    }
+}

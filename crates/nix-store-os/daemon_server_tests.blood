@@ -3,7 +3,7 @@ namespace nix_store_os.daemon_server
 // Tests for Blood-native `nix-daemon` worker server (`worker_protocol 1.38`).
 
 test "daemon_server handshake, IsValidPath, QueryPathInfo, and QueryValidPaths over Unix pair" {
-    provide { std.os.Libc, std.sys.SystemFs, std.sys.Unix.Live } {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Unix.Live } {
         let store_cfg = nix_store.store_dir_config.default_config()
         let srv_cfg = default_config(store_cfg)
         let db = nix_store_os.sqlite_store.open_memory_rw()?
@@ -201,7 +201,7 @@ test "daemon_server handshake, IsValidPath, QueryPathInfo, and QueryValidPaths o
 }
 
 test "daemon_server rejects oversized collection count (OOM DoS guard)" {
-    provide { std.os.Libc, std.sys.SystemFs, std.sys.Unix.Live } {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Unix.Live } {
         let (client_fd, server_fd) = std.sys.Unix.pair()?
         defer std.sys.Fs.close_quiet(move client_fd)
         defer std.sys.Fs.close_quiet(move server_fd)
@@ -284,19 +284,19 @@ priv fn send_optimise_req(
 }
 
 test "daemon_server AddTextToStore, VerifyStore, and OptimiseStore over Unix pair" {
-    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Unix.Live } {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Unix.Live } {
         let tmp = std.r#test.TempDir.with_prefix("bnix-daemon-j2-")?
         defer tmp.close_quiet()
         let store_dir = tmp.join("store")?
         nix_util.file_system.create_dirs(store_dir)?
         defer {
             let _ = try {
-                nix_store_os.posix_fs_canonicalise.make_writable_tree(store_dir)?
+                nix_util_os.posix_fs_canonicalise.make_writable_tree(store_dir)?
                 true
             } catch {
-                nix_store_os.posix_fs_canonicalise.CanonicaliseError.UnsupportedFileType { .. }
-                | nix_store_os.posix_fs_canonicalise.CanonicaliseError.Errno { .. }
-                | nix_store_os.posix_fs_canonicalise.CanonicaliseError.Io { .. } => false
+                nix_util_os.posix_fs_canonicalise.CanonicaliseError.UnsupportedFileType { .. }
+                | nix_util_os.posix_fs_canonicalise.CanonicaliseError.Errno { .. }
+                | nix_util_os.posix_fs_canonicalise.CanonicaliseError.Io { .. } => false
             }
         }
 
@@ -519,7 +519,7 @@ priv fn vec_contains_str(xs: [str], needle: str) -> bool {
 }
 
 test "daemon_server FindRoots and CollectGarbage over Unix pair" {
-    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Unix.Live } {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Unix.Live } {
         let tmp = std.r#test.TempDir.with_prefix("bnix-daemon-j2c-")?
         defer tmp.close_quiet()
         let store_dir = tmp.join("store")?
@@ -528,12 +528,12 @@ test "daemon_server FindRoots and CollectGarbage over Unix pair" {
         nix_util.file_system.create_dirs(gcroots_dir)?
         defer {
             let _ = try {
-                nix_store_os.posix_fs_canonicalise.make_writable_tree(store_dir)?
+                nix_util_os.posix_fs_canonicalise.make_writable_tree(store_dir)?
                 true
             } catch {
-                nix_store_os.posix_fs_canonicalise.CanonicaliseError.UnsupportedFileType { .. }
-                | nix_store_os.posix_fs_canonicalise.CanonicaliseError.Errno { .. }
-                | nix_store_os.posix_fs_canonicalise.CanonicaliseError.Io { .. } => false
+                nix_util_os.posix_fs_canonicalise.CanonicaliseError.UnsupportedFileType { .. }
+                | nix_util_os.posix_fs_canonicalise.CanonicaliseError.Errno { .. }
+                | nix_util_os.posix_fs_canonicalise.CanonicaliseError.Io { .. } => false
             }
         }
 
@@ -756,19 +756,19 @@ priv fn send_add_to_store_nar_req(
 }
 
 test "daemon_server AddToStoreNar framed chunks, self-refs, repair, and negative guards" {
-    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Unix.Live } {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Unix.Live } {
         let tmp = std.r#test.TempDir.with_prefix("bnix-daemon-j2a-nar-")?
         defer tmp.close_quiet()
         let store_dir = tmp.join("store")?
         nix_util.file_system.create_dirs(store_dir)?
         defer {
             let _ = try {
-                nix_store_os.posix_fs_canonicalise.make_writable_tree(store_dir)?
+                nix_util_os.posix_fs_canonicalise.make_writable_tree(store_dir)?
                 true
             } catch {
-                nix_store_os.posix_fs_canonicalise.CanonicaliseError.UnsupportedFileType { .. }
-                | nix_store_os.posix_fs_canonicalise.CanonicaliseError.Errno { .. }
-                | nix_store_os.posix_fs_canonicalise.CanonicaliseError.Io { .. } => false
+                nix_util_os.posix_fs_canonicalise.CanonicaliseError.UnsupportedFileType { .. }
+                | nix_util_os.posix_fs_canonicalise.CanonicaliseError.Errno { .. }
+                | nix_util_os.posix_fs_canonicalise.CanonicaliseError.Io { .. } => false
             }
         }
 
@@ -1074,5 +1074,149 @@ test "daemon_server AddToStoreNar framed chunks, self-refs, repair, and negative
         let proto_122 = nix_store.worker_protocol.protocol_version(1u64, 22u64)
         assert serve_one_op(server_fd, proto_122, mut db, srv_cfg)?
         expect_daemon_remote_err(client_fd, proto_122, ">= 1.23")
+    }
+}
+
+priv fn send_build_derivation_req(
+    client_fd: std.os.Fd,
+    drv_path: str,
+    out_path: str,
+    script: str,
+    build_mode: u64,
+) needs { std.sys.Fs } fails { nix_util_os.stream_descriptor.StreamFdError } {
+    let w = nix_util.serialise.writer()
+    w.write_u64_le(36u64)
+    w.write_str(drv_path)
+    // outputs: 1 input-addressed output ("out", out_path, "", "")
+    w.write_u64_le(1u64)
+    w.write_str("out")
+    w.write_str(out_path)
+    w.write_str("")
+    w.write_str("")
+    // inputSrcs: empty
+    w.write_u64_le(0u64)
+    // platform, builder, args
+    w.write_str("x86_64-linux")
+    w.write_str("/bin/sh")
+    w.write_u64_le(2u64)
+    w.write_str("-c")
+    w.write_str(script)
+    // env: [("out", out_path)]
+    w.write_u64_le(1u64)
+    w.write_str("out")
+    w.write_str(out_path)
+    // buildMode
+    w.write_u64_le(build_mode)
+    let body = w.into_vec()
+    nix_util_os.stream_descriptor.write_all_fd(client_fd, body.view_of())?
+}
+
+test "daemon_server BuildDerivation runs sandboxed build, registers output, and enforces trust" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Unix.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("bnix-daemon-j2d-")?
+        defer tmp.close_quiet()
+        let store_dir = tmp.join("store")?
+        nix_util.file_system.create_dirs(store_dir)?
+        defer {
+            let _ = try {
+                nix_util_os.posix_fs_canonicalise.make_writable_tree(store_dir)?
+                true
+            } catch {
+                nix_util_os.posix_fs_canonicalise.CanonicaliseError.UnsupportedFileType { .. }
+                | nix_util_os.posix_fs_canonicalise.CanonicaliseError.Errno { .. }
+                | nix_util_os.posix_fs_canonicalise.CanonicaliseError.Io { .. } => false
+            }
+        }
+
+        let store_cfg = nix_store.store_dir_config.with_store_dir(store_dir)
+        let srv_cfg = default_config(store_cfg)
+        let untrusted_cfg = DaemonServerConfig {
+            nix_version: srv_cfg.nix_version.clone(),
+            proto_version: srv_cfg.proto_version,
+            trusted: .Some(false),
+            store_cfg: store_cfg.clone(),
+        }
+        let db = nix_store_os.sqlite_store.open_memory_rw()?
+        defer nix_store_os.sqlite_store.SqliteStore.close(move db)
+        db.init_schema(true)?
+
+        let (client_fd, server_fd) = std.sys.Unix.pair()?
+        defer std.sys.Fs.close_quiet(move client_fd)
+        defer std.sys.Fs.close_quiet(move server_fd)
+        let proto_c = nix_store.worker_protocol.PROTOCOL_VERSION
+
+        let drv_sp = store_cfg.make_store_path(
+            "source",
+            nix_util.hash.hash_bytes(.SHA256, std.bytes.of_str("j2d-drv").view_of()),
+            "j2d-hello.drv",
+        )?
+        let out_sp = store_cfg.make_store_path(
+            "source",
+            nix_util.hash.hash_bytes(.SHA256, std.bytes.of_str("j2d-out").view_of()),
+            "j2d-hello",
+        )?
+        let drv_p = store_cfg.print_store_path(drv_sp)
+        let out_p = store_cfg.print_store_path(out_sp)
+
+        // 1. Untrusted client cannot build input-addressed derivation.
+        send_build_derivation_req(client_fd, drv_p, out_p, "echo hi > \"$$out\"", 0u64)?
+        assert serve_one_op(server_fd, proto_c, mut db, untrusted_cfg)?
+        expect_daemon_remote_err(client_fd, proto_c, "not privileged")
+
+        // 2. Trusted client builds inside the real kernel sandbox and registers output.
+        send_build_derivation_req(client_fd, drv_p, out_p, "printf 'built-via-daemon' > \"$$out\"", 0u64)?
+        assert serve_one_op(server_fd, proto_c, mut db, srv_cfg)?
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+        let status = nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)?
+        let err_msg = nix_store_os.uds_remote_store.read_string_fd(client_fd, "err_msg")?
+        let times_built = nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)?
+        let _non_det = nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)?
+        let _start_t = nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)?
+        let _stop_t = nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)?
+        let _cpu_u = nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)?
+        let _cpu_s = nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)?
+        let n_built = nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)?
+        assert status == 0u64
+        assert err_msg == ""
+        assert times_built == 1u64
+        assert n_built == 1u64
+        let _bkey = nix_store_os.uds_remote_store.read_string_fd(client_fd, "bkey")?
+        let bjson = nix_store_os.uds_remote_store.read_string_fd(client_fd, "bjson")?
+        assert bjson.contains(out_p)
+        assert db.is_valid(store_cfg, out_sp)?
+        assert nix_util.file_system.read_file_str(out_p)? == "built-via-daemon"
+
+        // 3. Failing builder returns PermanentFailure (3) while keeping connection alive.
+        let fail_drv_sp = store_cfg.make_store_path(
+            "source",
+            nix_util.hash.hash_bytes(.SHA256, std.bytes.of_str("j2d-fail-drv").view_of()),
+            "j2d-fail.drv",
+        )?
+        let fail_out_sp = store_cfg.make_store_path(
+            "source",
+            nix_util.hash.hash_bytes(.SHA256, std.bytes.of_str("j2d-fail-out").view_of()),
+            "j2d-fail",
+        )?
+        send_build_derivation_req(
+            client_fd,
+            store_cfg.print_store_path(fail_drv_sp),
+            store_cfg.print_store_path(fail_out_sp),
+            "echo boom >&2; exit 42",
+            0u64,
+        )?
+        assert serve_one_op(server_fd, proto_c, mut db, srv_cfg)?
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+        let f_status = nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)?
+        let _f_msg = nix_store_os.uds_remote_store.read_string_fd(client_fd, "f_msg")?
+        let _f_tb = nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)?
+        let _f_nd = nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)?
+        let _f_st = nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)?
+        let _f_sp = nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)?
+        let _f_cu = nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)?
+        let _f_cs = nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)?
+        let f_nb = nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)?
+        assert f_status == 3u64
+        assert f_nb == 0u64
+        assert !db.is_valid(store_cfg, fail_out_sp)?
     }
 }

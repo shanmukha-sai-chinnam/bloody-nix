@@ -259,7 +259,9 @@ priv fn parse_ca_method_algo(
     (method, algo)
 }
 
-priv struct RawOutput {
+/// Raw wire/ATerm derivation output fields `(path, hash_algo, hash)`.
+@derive(Eq, Show)
+pub struct RawOutput {
     pub path: str
     pub hash_algo: str
     pub hash: str
@@ -307,6 +309,16 @@ priv fn parse_output(
         return .Deferred
     }
     .InputAddressed { path: parse_store_path_canon(store, raw.path)? }
+}
+
+/// Parses a single derivation output from wire/ATerm `RawOutput` fields.
+pub fn parse_output_fields(
+    store: nix_store.store_dir_config.StoreDirConfig,
+    drv_name: str,
+    out_name: str,
+    raw: RawOutput,
+) -> DerivationOutput fails { DerivationError } {
+    parse_output(store, drv_name, out_name, raw)?
 }
 
 /// Parses a traditional `Derive(...)` ATerm string (ports `derivation::parse`).

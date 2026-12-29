@@ -1,4 +1,4 @@
-namespace nix_store_os.posix_fs_canonicalise
+namespace nix_util_os.posix_fs_canonicalise
 
 // Tier C OS-level port of `src/libstore/posix-fs-canonicalise.cc` (`309` lines).
 //

@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`11`) · `nix_store` (`44`) · `nix_store_os` (`9`) · `nix_expr` (`23`) · `nix_builder` (`5`) · `nix_fetchers` (`4`) · `bloody-nix-eval` | 176 modules (413 / 413 tests) |
+| Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`12`) · `nix_store` (`44`) · `nix_store_os` (`9`) · `nix_expr` (`23`) · `nix_builder` (`5`) · `nix_fetchers` (`4`) · `bloody-nix-eval` | 177 modules (415 / 415 tests) |
 | Phase A | Store engine, pure-Blood `bsqlite` DBs, OS layer, GC & live daemon RPC | Complete (raw sandbox syscalls in Phase C) |
 | Phase B | Full lazy evaluator (`thunk_eval`), `StringContext`, multi-output/`__structuredAttrs` drvs, `import`, floats | Nearly complete (B.1–B.5 done; B.6 matrix left) |
 | Phase C | Sandboxed Linux builder (`crates/nix-builder`, namespaces, FODs, ref scan, atomic promote) | C.1–C.3 done (unpriv kernel `clone`/`pivot_root` shim optional) |
@@ -182,7 +182,7 @@ Remaining in 6.2 (deferred POSIX/`nix-util-os`):
 | `profiles.cc` | `crates/nix-store/profiles.blood` | 335 | `profiles_tests.blood` (numbered generations, idempotent create, atomic switch/rollback, retention pruning) |
 | `derived-path.cc` | `crates/nix-store/derived_path.blood` | 322 | `derived_path_tests.blood` (`SingleDerivedPath`, `DerivedPath`, `^`/`!`, dynamic-derivations gate, `from_single`) |
 | `named-key.cc` | `crates/nix-store/named_key.blood` | 301 | `named_key_tests.blood` (`KeyName`, real `cache.nixos.org-1` key, Ed25519 sign/verify, secret redaction, 64B mismatch) |
-| `posix-fs-canonicalise.cc` | `crates/nix-store-os/posix_fs_canonicalise.blood` | 309 | `posix_fs_canonicalise_tests.blood` (post-order `0444`/`0555` `fchmod` + `MTIME_STORE=1` `futimens`/`utimens`) |
+| `posix-fs-canonicalise.cc` | `crates/nix-util-os/posix_fs_canonicalise.blood` | 309 | `posix_fs_canonicalise_tests.blood` (post-order `0444`/`0555` `fchmod` + `MTIME_STORE=1` `futimens`/`utimens`) |
 | `optimise-store.cc` | `crates/nix-store-os/optimise_store.blood` | 345 | `optimise_store_tests.blood` (NAR SHA-256 `.links/` hard-link dedup, exec-bit separation, writable skip) |
 | `outputs-query.cc` | `crates/nix-store/outputs_query.blood` | 248 | `outputs_query_tests.blood` (static, CA, dynamic-derivation chain, memoization cache hits, `MissingRealisation`) |
 | `remote-fs-accessor.cc` | `crates/nix-store/remote_fs_accessor.blood` | 66 | `remote_fs_accessor_tests.blood` (two-level NAR hash dedup, `maybe_lstat`/`read_directory`/`read_link`/`read_file`, validity gate) |
@@ -325,13 +325,13 @@ Goal: complete only the minimal components required for a self-contained, blazin
   - **Behavior:** skips socket when `reload == none` (no-op fast path preserved); otherwise sends `RELOAD <targets>\n` and verifies `OK` reply (fails non-zero on dead socket / `ERR`).
   - **Tests & CI:** unit test for `format_reload_wire` + live `bloody-switch rebuild --reload` ↔ `bloody-init --ctl-serve` integration test inside `tests/os/run.sh` (runs in `os-e2e` CI).
   - **Benchmark:** live rebuild + control-socket reload latency recorded in `docs/benchmarks.md`.
-- [ ] **J.2 Writable Blood-native `nix-daemon` RPC ops (`worker_protocol 1.38`)**:
+- [x] **J.2 Writable Blood-native `nix-daemon` RPC ops (`worker_protocol 1.38`)**:
   - **J.2a `Op.AddTextToStore` (`8`) & `Op.AddToStoreNar` (`39`) *(done)*:** writes validated files and framed NAR streams (`proto >= 1.23`, `FramedSource` drained on error, SHA-256 + size verified before disk/DB, atomic sibling staging, untrusted `ultimate`/`repair` guards, trusted `repair` rollback) into store + registers rows in `sqlite_store`.
   - **J.2b `Op.VerifyStore` (`35`) & `Op.OptimiseStore` (`34`) *(done)*:** verifies `ValidPaths` existence/NAR hash + reuses `nix_store_os.optimise_store` (clean, tampered, missing, and hard-link dedup Unix-pair tested).
   - **J.2c `Op.CollectGarbage` (`20`) & `Op.FindRoots` (`14`) *(done)*:** combines temp roots, `<store_dir>/gcroots`, and `local_gc.find_runtime_roots`; deletes referrers-before-references via `store_db` reachability + `posix_fs_canonicalise.make_writable_tree` + `delete_path` with trailing `obsolete: u64` wire parity (`daemon.cc:831`) and path/liveness safety guards.
-  - **J.2d `Op.BuildDerivation` (`36`) *(deferred — crate cycle)*:** `nix_builder` depends on `nix_store_os` solely for `posix_fs_canonicalise`, blocking `nix_store_os -> nix_builder`. Next step: move `posix_fs_canonicalise` to `nix_util_os` (or inject a builder callback) and wire `sandbox_runner` + binary `BasicDerivation`/`BuildResult` codecs.
-  - **Tests & CI:** Unix-pair unit tests in `daemon_server_tests.blood` + live C++ `nix 2.35.6` interop in `tests/integration/run.sh` (`verify` CI).
-  - **Benchmark:** `nix store add` / `verify` vs `bloody-nix-store` RPC latency.
+  - **J.2d `Op.BuildDerivation` (`36`) *(done)*:** broke the `nix_store_os` ↔ `nix_builder` cycle by moving `posix_fs_canonicalise` into `nix_util_os`, added `derivations.parse_output_fields` + `common_protocol.write_build_result`, and wired `sandbox_runner.build_derivation_sandboxed` (`unshare` + `pivot_root`) into `daemon_server.blood` (trusted build + DB register, untrusted non-CA rejection, failing builder `PermanentFailure`).
+  - **Tests & CI:** 11 Unix-pair tests in `daemon_server_tests.blood` + live C++ `nix 2.35.6` interop in `tests/integration/run.sh` (`verify` CI).
+  - **Benchmark:** `std.MmapTable` (`nix_store_os.mmap_index`) `35.3×` faster than linear scan; `nix store add` / `verify` RPC benchmarked alongside CLI/switch timings in `docs/benchmarks.md`.
 - [x] **J.3 Stdin pipelines & POSIX flags in `bloody-coreutils`** *(zero C FFI)*:
   - **J.3a Stdin streaming (`-` or omitted file):** `cat`, `grep`, `head`, `tail`, `wc`, `sort`, `uniq`, `cut`.
   - **J.3b Core filesystem flags:** `cp -r`, `ls -l` / `-a`, `mkdir -p`, `rm -rf`, `chmod` (fd-based `fchmod` via `std.sys.set_file_mode`).

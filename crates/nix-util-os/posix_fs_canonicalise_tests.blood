@@ -1,6 +1,6 @@
-namespace nix_store_os.posix_fs_canonicalise
+namespace nix_util_os.posix_fs_canonicalise
 
-// Tests for `nix_store_os.posix_fs_canonicalise`.
+// Tests for `nix_util_os.posix_fs_canonicalise`.
 
 test "canonical_mode and needs_chmod match Nix store invariants" {
     assert canonical_mode(0o644u32, false) == 0o444u32
