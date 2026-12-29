@@ -59,9 +59,9 @@ fi
 echo "ok: 0 runtime *.nix files inside BloodyOS rootfs"
 if command -v nix >/dev/null 2>&1; then
   for f in modules/default.nix pkgs/default.nix targets/qemu-x86_64/config.nix targets/wsl-x86_64/config.nix; do
-    diff -u <(nix eval --json --file "os/$f") <("$EX/bin/bloody-nix-eval" --json --file "os/$f")
+    diff -u <(nix eval --json --file "tests/os/fixtures/$f") <("$EX/bin/bloody-nix-eval" --json --file "tests/os/fixtures/$f")
   done
-  echo "ok: 4/4 repo os/*.nix exact match vs nix 2.35.6"
+  echo "ok: 4/4 repo tests/os/fixtures/*.nix exact match vs nix 2.35.6"
 else
   echo "skip: nix not installed"
 fi
