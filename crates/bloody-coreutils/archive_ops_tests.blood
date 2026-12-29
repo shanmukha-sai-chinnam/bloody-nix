@@ -1,0 +1,256 @@
+namespace bloody_coreutils.archive_ops
+
+test "parse_tar_flags handles combined short flags, -C, --zstd, and errors" {
+    let czf = parse_tar_flags(["-czf", "out.tar.gz", "-C", "src", "."])?
+    assert czf.mode == .Create
+    assert czf.archive_path == "out.tar.gz"
+    assert czf.compression == .Some(.Gzip)
+    assert czf.chdir == "src"
+    assert !czf.verbose
+    assert czf.paths.len() == 1u64 && czf.paths[0] == "."
+
+    let xzf = parse_tar_flags(["-xzvf", "pkg.tar.gz", "-C", "dest"])?
+    assert xzf.mode == .Extract
+    assert xzf.archive_path == "pkg.tar.gz"
+    assert xzf.compression == .Some(.Gzip)
+    assert xzf.verbose
+    assert xzf.chdir == "dest"
+
+    let tvf = parse_tar_flags(["-tvf", "a.tar.xz", "-J"])?
+    assert tvf.mode == .List
+    assert tvf.verbose
+    assert tvf.compression == .Some(.Xz)
+    assert tvf.archive_path == "a.tar.xz"
+
+    let zst = parse_tar_flags(["-cf", "-", "--zstd", "dir"])?
+    assert zst.mode == .Create
+    assert zst.archive_path == "-"
+    assert zst.compression == .Some(.Zstd)
+
+    // Attached -f and -C arguments
+    let att = parse_tar_flags(["-cfout.tar", "-Cbase", "item"])?
+    assert att.archive_path == "out.tar"
+    assert att.chdir == "base"
+    assert att.paths.len() == 1u64 && att.paths[0] == "item"
+
+    // Missing -f argument fails
+    let miss_f = try {
+        let _ = parse_tar_flags(["-czf"])?
+        false
+    } catch {
+        bloody_coreutils.ops.CoreError.InvalidArg { .. } => true
+        bloody_coreutils.ops.CoreError.Io { .. } => false
+        bloody_coreutils.ops.CoreError.Utf8 { .. } => false
+    }
+    assert miss_f
+
+    // Missing -C argument fails
+    let miss_c = try {
+        let _ = parse_tar_flags(["-xf", "a.tar", "-C"])?
+        false
+    } catch {
+        bloody_coreutils.ops.CoreError.InvalidArg { .. } => true
+        bloody_coreutils.ops.CoreError.Io { .. } => false
+        bloody_coreutils.ops.CoreError.Utf8 { .. } => false
+    }
+    assert miss_c
+
+    // Conflicting modes fail
+    let conflict = try {
+        let _ = parse_tar_flags(["-cxf", "a.tar", "foo"])?
+        false
+    } catch {
+        bloody_coreutils.ops.CoreError.InvalidArg { .. } => true
+        bloody_coreutils.ops.CoreError.Io { .. } => false
+        bloody_coreutils.ops.CoreError.Utf8 { .. } => false
+    }
+    assert conflict
+
+    // Missing mode fails
+    let no_mode = try {
+        let _ = parse_tar_flags(["-f", "a.tar"])?
+        false
+    } catch {
+        bloody_coreutils.ops.CoreError.InvalidArg { .. } => true
+        bloody_coreutils.ops.CoreError.Io { .. } => false
+        bloody_coreutils.ops.CoreError.Utf8 { .. } => false
+    }
+    assert no_mode
+
+    // Create with no input paths fails
+    let no_paths = try {
+        let _ = parse_tar_flags(["-cf", "a.tar"])?
+        false
+    } catch {
+        bloody_coreutils.ops.CoreError.InvalidArg { .. } => true
+        bloody_coreutils.ops.CoreError.Io { .. } => false
+        bloody_coreutils.ops.CoreError.Utf8 { .. } => false
+    }
+    assert no_paths
+}
+
+test "normalize_create_input rejects .. escapes and absolute paths" {
+    assert normalize_create_input(".")? == ""
+    assert normalize_create_input("./")? == ""
+    assert normalize_create_input("./dir/sub/")? == "dir/sub"
+    assert normalize_create_input("a//b/./c")? == "a/b/c"
+
+    let bad_inputs = ["", "/etc/passwd", "../evil", "a/../../b", "a/.."]
+    for i in 0u64..bad_inputs.len() {
+        let failed = try {
+            let _ = normalize_create_input(bad_inputs[i])?
+            false
+        } catch {
+            bloody_coreutils.ops.CoreError.InvalidArg { .. } => true
+            bloody_coreutils.ops.CoreError.Io { .. } => false
+            bloody_coreutils.ops.CoreError.Utf8 { .. } => false
+        }
+        assert failed
+    }
+}
+
+test "detect_tar_compression handles explicit flags, magic bytes, and extensions" {
+    let empty: [u8] = []
+    assert detect_tar_compression(.Some(.Zstd), "a.tar.gz", empty) == .Zstd
+
+    let gz_magic: [u8] = [31u8, 139u8, 8u8, 0u8]
+    assert detect_tar_compression(.None, "unknown.bin", gz_magic) == .Gzip
+
+    let zst_magic: [u8] = [40u8, 181u8, 47u8, 253u8]
+    assert detect_tar_compression(.None, "unknown.bin", zst_magic) == .Zstd
+
+    let xz_magic: [u8] = [253u8, 55u8, 122u8, 88u8, 90u8, 0u8]
+    assert detect_tar_compression(.None, "unknown.bin", xz_magic) == .Xz
+
+    assert detect_tar_compression(.None, "foo.tar.gz", empty) == .Gzip
+    assert detect_tar_compression(.None, "foo.tgz", empty) == .Gzip
+    assert detect_tar_compression(.None, "foo.tar.xz", empty) == .Xz
+    assert detect_tar_compression(.None, "foo.txz", empty) == .Xz
+    assert detect_tar_compression(.None, "foo.tar.zst", empty) == .Zstd
+    assert detect_tar_compression(.None, "foo.tar", empty) == .None
+}
+
+test "tar create -> list -> extract round-trips plain, gzip, and xz archives" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        std.test.with_temp_dir("bnix-m31-tar") { root =>
+            let src = nix_util.fs_nar.join_path(root, "src")
+            let bin_dir = nix_util.fs_nar.join_path(src, "bin")
+            let sub_dir = nix_util.fs_nar.join_path(src, "nested/deep")
+            std.sys.Fs.make_dir_all(bin_dir)?
+            std.sys.Fs.make_dir_all(sub_dir)?
+
+            let hello_path = nix_util.fs_nar.join_path(src, "hello.txt")
+            bloody_coreutils.ops.write_file_mode(hello_path, std.bytes.of_str("hello archive\n").view_of(), false)?
+
+            let deep_path = nix_util.fs_nar.join_path(sub_dir, "data.txt")
+            bloody_coreutils.ops.write_file_mode(deep_path, std.bytes.of_str("nested value").view_of(), false)?
+
+            let run_path = nix_util.fs_nar.join_path(bin_dir, "run.sh")
+            bloody_coreutils.ops.write_file_mode(run_path, std.bytes.of_str("#!/bin/sh\necho ok\n").view_of(), false)?
+            let run_fd = std.sys.Fs.open(run_path, .Read)?
+            defer std.sys.Fs.close_quiet(move run_fd)
+            std.sys.set_file_mode(run_fd, 493u32)?
+
+            let sym_path = nix_util.fs_nar.join_path(src, "link.txt")
+            std.sys.Fs.symlink("hello.txt", sym_path)?
+
+            let algos: [nix_util.compression_algo.CompressionAlgo] = [.None, .Gzip, .Xz]
+            for ai in 0u64..algos.len() {
+                let algo = algos[ai]
+                let (archive, created_names) = create_tar_from_fs(src, ["."], algo)?
+                assert created_names.len() == 7u64
+
+                // Auto-detect compression via magic bytes (passing empty filename)
+                let detected = detect_tar_compression(.None, "", archive.view_of())
+                assert detected == algo
+
+                // Verify deterministic byte-for-byte reproducibility
+                let (archive2, _) = create_tar_from_fs(src, ["."], algo)?
+                assert archive == archive2
+
+                let listed = list_tar_bytes(detected, archive.view_of(), false)?
+                assert listed == ["bin/", "bin/run.sh", "hello.txt", "link.txt", "nested/", "nested/deep/", "nested/deep/data.txt"]
+
+                let listed_v = list_tar_bytes(detected, archive.view_of(), true)?
+                assert listed_v[1] == "-rwxr-xr-x 18 bin/run.sh"
+                assert listed_v[3] == "lrwxrwxrwx 0 link.txt -> hello.txt"
+
+                // Extract into an already-existing directory
+                let dst = nix_util.fs_nar.join_path(root, "out-${ai}")
+                std.sys.Fs.create_dir(dst)?
+                let extracted = extract_tar_to_dir(detected, archive.view_of(), dst)?
+                assert extracted.len() == 7u64
+
+                assert bloody_coreutils.ops.read_file_text(nix_util.fs_nar.join_path(dst, "hello.txt"))? == "hello archive\n"
+                assert bloody_coreutils.ops.read_file_text(nix_util.fs_nar.join_path(dst, "nested/deep/data.txt"))? == "nested value"
+                assert bloody_coreutils.ops.read_file_text(nix_util.fs_nar.join_path(dst, "bin/run.sh"))? == "#!/bin/sh\necho ok\n"
+
+                let ex_run_st = std.sys.Fs.lstat(nix_util.fs_nar.join_path(dst, "bin/run.sh"))?
+                assert ex_run_st.kind == .File && (ex_run_st.mode & 64u16) != 0u16
+
+                let ex_hello_st = std.sys.Fs.lstat(nix_util.fs_nar.join_path(dst, "hello.txt"))?
+                assert ex_hello_st.kind == .File && (ex_hello_st.mode & 73u16) == 0u16
+
+                let ex_sym_st = std.sys.Fs.lstat(nix_util.fs_nar.join_path(dst, "link.txt"))?
+                assert ex_sym_st.kind == .Symlink
+                assert std.sys.Fs.read_link(nix_util.fs_nar.join_path(dst, "link.txt"))? == "hello.txt"
+            }
+        }?
+    }
+}
+
+test "parse_gzip_flags, gzip/gunzip round-trip, suffixes, and invalid data errors" {
+    let g1 = parse_gzip_flags(["-k", "a.txt"], .Gzip)?
+    assert !g1.decompress && !g1.to_stdout && g1.keep
+    assert g1.files.len() == 1u64 && g1.files[0] == "a.txt"
+
+    let g2 = parse_gzip_flags(["-dc", "-"], .Gzip)?
+    assert g2.decompress && g2.to_stdout && !g2.keep
+    assert g2.files.len() == 1u64 && g2.files[0] == "-"
+
+    let gz_d = parse_gzip_flags(["archive.gz"], .Gunzip)?
+    assert gz_d.decompress && !gz_d.to_stdout
+
+    let zc = parse_gzip_flags(["archive.gz"], .Zcat)?
+    assert zc.decompress && zc.to_stdout
+
+    let bad_flag = try {
+        let _ = parse_gzip_flags(["-x"], .Gzip)?
+        false
+    } catch {
+        bloody_coreutils.ops.CoreError.InvalidArg { .. } => true
+        bloody_coreutils.ops.CoreError.Io { .. } => false
+        bloody_coreutils.ops.CoreError.Utf8 { .. } => false
+    }
+    assert bad_flag
+
+    assert gzip_output_path("notes.txt") == "notes.txt.gz"
+    assert gunzip_output_path("notes.txt.gz")? == "notes.txt"
+    assert gunzip_output_path("pkg.tgz")? == "pkg.tar"
+
+    let bad_suffix = try {
+        let _ = gunzip_output_path("notes.txt")?
+        false
+    } catch {
+        bloody_coreutils.ops.CoreError.InvalidArg { .. } => true
+        bloody_coreutils.ops.CoreError.Io { .. } => false
+        bloody_coreutils.ops.CoreError.Utf8 { .. } => false
+    }
+    assert bad_suffix
+
+    let payload = std.bytes.of_str("gzip round-trip gzip round-trip gzip round-trip 12345")
+    let compressed = gzip_bytes(payload.view_of())?
+    let restored = gunzip_bytes(compressed.view_of())?
+    assert std.text.from_utf8_slice(restored.view_of())? == "gzip round-trip gzip round-trip gzip round-trip 12345"
+
+    let corrupt: [u8] = [31u8, 139u8, 8u8, 0u8, 255u8, 255u8, 0u8]
+    let bad_gz = try {
+        let _ = gunzip_bytes(corrupt)?
+        false
+    } catch {
+        bloody_coreutils.ops.CoreError.InvalidArg { .. } => true
+        bloody_coreutils.ops.CoreError.Io { .. } => false
+        bloody_coreutils.ops.CoreError.Utf8 { .. } => false
+    }
+    assert bad_gz
+}

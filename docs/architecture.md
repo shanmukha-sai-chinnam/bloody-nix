@@ -87,6 +87,7 @@ bloody-nix/
     │   └── *_tests.blood
     ├── bloody-coreutils/
     │   ├── package.blood
+    │   ├── archive_ops.blood
     │   ├── ops.blood
     │   ├── main.blood
     │   └── *_tests.blood

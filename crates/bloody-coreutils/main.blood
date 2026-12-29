@@ -6,11 +6,174 @@ namespace bloody_coreutils
 pub const VERSION: str = "bloody-coreutils 0.1.0 (Blood 0.0.26, zero C FFI)"
 
 priv fn usage() -> str {
-    "usage: bloody-coreutils (echo|true|false|pwd|cat|ls|mkdir|rm|cp|mv|ln|chmod|touch|stat|basename|dirname|head|tail|wc|sha256sum|readlink|grep|printenv|env|which|hostname|uname|id|sort|uniq|seq|cut|tee|tr) [args...] | --version"
+    "usage: bloody-coreutils (echo|true|false|pwd|cat|ls|mkdir|rm|cp|mv|ln|chmod|touch|stat|basename|dirname|head|tail|wc|sha256sum|readlink|grep|printenv|env|which|hostname|uname|id|sort|uniq|seq|cut|tee|tr|tar|gzip|gunzip|zcat) [args...] | --version"
+}
+
+priv fn run_tar(cmd_args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let opts = bloody_coreutils.archive_ops.parse_tar_flags(cmd_args) catch {
+        err => { std.sys.Stdio.eprintln(err.message()); return 1u8 }
+    }
+    match opts.mode {
+        .Create => {
+            let algo = match opts.compression {
+                .Some(a) => a
+                .None => nix_util.compression_algo.CompressionAlgo.None
+            }
+            let (archive_bytes, entry_names) = bloody_coreutils.archive_ops.create_tar_from_fs(
+                opts.chdir,
+                opts.paths.view_of(),
+                algo,
+            ) catch {
+                err => { std.sys.Stdio.eprintln(err.message()); return 1u8 }
+            }
+            if opts.archive_path == "-" {
+                std.sys.Stdio.write_out(archive_bytes.view_of())?
+            } else {
+                bloody_coreutils.ops.write_file_mode(opts.archive_path, archive_bytes.view_of(), false) catch {
+                    err => { std.sys.Stdio.eprintln("tar: ${err.message()}"); return 1u8 }
+                }
+            }
+            if opts.verbose {
+                for i in 0u64..entry_names.len() {
+                    std.sys.Stdio.eprintln(entry_names[i])
+                }
+            }
+            0u8
+        }
+        .List => {
+            let data = bloody_coreutils.ops.read_input_bytes(opts.archive_path) catch {
+                err => { std.sys.Stdio.eprintln("tar: ${err.message()}"); return 1u8 }
+            }
+            let algo = bloody_coreutils.archive_ops.detect_tar_compression(
+                opts.compression,
+                opts.archive_path,
+                data.view_of(),
+            )
+            let lines = bloody_coreutils.archive_ops.list_tar_bytes(
+                algo,
+                data.view_of(),
+                opts.verbose,
+            ) catch {
+                err => { std.sys.Stdio.eprintln(err.message()); return 1u8 }
+            }
+            for i in 0u64..lines.len() {
+                std.sys.Stdio.write_out("${lines[i]}\n")?
+            }
+            0u8
+        }
+        .Extract => {
+            let data = bloody_coreutils.ops.read_input_bytes(opts.archive_path) catch {
+                err => { std.sys.Stdio.eprintln("tar: ${err.message()}"); return 1u8 }
+            }
+            let algo = bloody_coreutils.archive_ops.detect_tar_compression(
+                opts.compression,
+                opts.archive_path,
+                data.view_of(),
+            )
+            let extracted = bloody_coreutils.archive_ops.extract_tar_to_dir(
+                algo,
+                data.view_of(),
+                opts.chdir,
+            ) catch {
+                err => { std.sys.Stdio.eprintln(err.message()); return 1u8 }
+            }
+            if opts.verbose {
+                for i in 0u64..extracted.len() {
+                    std.sys.Stdio.eprintln(extracted[i])
+                }
+            }
+            0u8
+        }
+    }
+}
+
+priv fn gzip_transform(
+    decompress: bool,
+    data: [u8],
+) -> Vec<u8> fails { bloody_coreutils.ops.CoreError } {
+    if decompress {
+        bloody_coreutils.archive_ops.gunzip_bytes(data)?
+    } else {
+        bloody_coreutils.archive_ops.gzip_bytes(data)?
+    }
+}
+
+priv fn run_gzip_cmd(
+    prog: str,
+    cmd_args: [str],
+    invocation: bloody_coreutils.archive_ops.GzipInvocation,
+) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let opts = bloody_coreutils.archive_ops.parse_gzip_flags(
+        cmd_args,
+        invocation,
+    ) catch {
+        err => { std.sys.Stdio.eprintln(err.message()); return 1u8 }
+    }
+    if opts.files.len() == 0u64 {
+        let data = bloody_coreutils.ops.read_stdin_bytes() catch {
+            err => { std.sys.Stdio.eprintln("${prog}: ${err.message()}"); return 1u8 }
+        }
+        let out = gzip_transform(opts.decompress, data.view_of()) catch {
+            err => { std.sys.Stdio.eprintln("${prog}: ${err.message()}"); return 1u8 }
+        }
+        std.sys.Stdio.write_out(out.view_of())?
+        return 0u8
+    }
+    let status: u8 = 0u8
+    for i in 0u64..opts.files.len() {
+        let path = opts.files[i]
+        if path == "-" || opts.to_stdout {
+            let data = bloody_coreutils.ops.read_input_bytes(path) catch {
+                err => { std.sys.Stdio.eprintln("${prog}: ${err.message()}"); status = 1u8; continue }
+            }
+            let out = gzip_transform(opts.decompress, data.view_of()) catch {
+                err => { std.sys.Stdio.eprintln("${prog}: ${err.message()}"); status = 1u8; continue }
+            }
+            std.sys.Stdio.write_out(out.view_of())?
+        } else {
+            let out_path = if opts.decompress {
+                bloody_coreutils.archive_ops.gunzip_output_path(path) catch {
+                    err => { std.sys.Stdio.eprintln("${prog}: ${err.message()}"); status = 1u8; continue }
+                }
+            } else {
+                bloody_coreutils.archive_ops.gzip_output_path(path)
+            }
+            let data = bloody_coreutils.ops.read_file_bytes(path) catch {
+                err => { std.sys.Stdio.eprintln("${prog}: ${err.message()}"); status = 1u8; continue }
+            }
+            let out = gzip_transform(opts.decompress, data.view_of()) catch {
+                err => { std.sys.Stdio.eprintln("${prog}: ${err.message()}"); status = 1u8; continue }
+            }
+            bloody_coreutils.ops.write_file_mode(out_path, out.view_of(), false) catch {
+                err => { std.sys.Stdio.eprintln("${prog}: ${err.message()}"); status = 1u8; continue }
+            }
+            if !opts.keep {
+                std.sys.Fs.remove(path) catch {
+                    err => { std.sys.Stdio.eprintln("${prog}: ${err.path}"); status = 1u8 }
+                }
+            }
+        }
+    }
+    status
 }
 
 fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let args = std.os.args()
+    if std.os.argv0_bytes() is .Some(argv0_b) {
+        let argv0_name = bloody_coreutils.ops.base_name(argv0_b.into_str_lossy())
+        if argv0_name == "tar" {
+            return run_tar(args.view_of())?
+        }
+        if argv0_name == "gzip" {
+            return run_gzip_cmd("gzip", args.view_of(), .Gzip)?
+        }
+        if argv0_name == "gunzip" {
+            return run_gzip_cmd("gunzip", args.view_of(), .Gunzip)?
+        }
+        if argv0_name == "zcat" {
+            return run_gzip_cmd("zcat", args.view_of(), .Zcat)?
+        }
+    }
     if args.len() == 0u64 || args[0] == "--help" || args[0] == "-h" {
         std.sys.Stdio.write_out("${usage()}\n")?
         return 0u8
@@ -19,6 +182,18 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio 
     if cmd == "--version" || cmd == "-V" {
         std.sys.Stdio.write_out("${VERSION}\n")?
         return 0u8
+    }
+    if cmd == "tar" {
+        return run_tar(args.view_of()[1u64..args.len()])?
+    }
+    if cmd == "gzip" {
+        return run_gzip_cmd("gzip", args.view_of()[1u64..args.len()], .Gzip)?
+    }
+    if cmd == "gunzip" {
+        return run_gzip_cmd("gunzip", args.view_of()[1u64..args.len()], .Gunzip)?
+    }
+    if cmd == "zcat" {
+        return run_gzip_cmd("zcat", args.view_of()[1u64..args.len()], .Zcat)?
     }
     if cmd == "true" { return 0u8 }
     if cmd == "false" { return 1u8 }

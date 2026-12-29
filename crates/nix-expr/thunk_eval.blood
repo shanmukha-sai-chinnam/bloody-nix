@@ -127,6 +127,7 @@ pub struct Vm {
     pub ast_dirs: Vec<str>
     priv root_env: EnvId
     priv fs_enabled: bool
+    priv lookup_path: nix_expr.search_path.LookupPath
     priv thunks: Vec<ThunkState>
     priv envs: Vec<EnvFrame>
     priv drv_masked_hashes: std.BTreeMap<str, str>
@@ -172,6 +173,105 @@ priv fn resolve_nix_path(base_dir: str, raw: str) -> str {
         nix_util.canon_path.BadCanonPath { .. } => { return joined }
     }
     cp.abs().clone()
+}
+
+priv fn parse_nix_path_env(raw: str) -> nix_expr.search_path.LookupPath {
+    let parts = Vec.new<str>()
+    let bytes = std.bytes.of_str(raw)
+    let bv = bytes.view_of()
+    let start: u64 = 0u64
+    for i in 0..bv.len() {
+        if bv[i] == ':' {
+            if i > start {
+                parts.push(raw[start..i].clone())
+            }
+            start = i + 1u64
+        }
+    }
+    if bv.len() > start {
+        parts.push(raw[start..bv.len()].clone())
+    }
+    nix_expr.search_path.parse(parts)
+}
+
+priv fn join_lookup_candidate(base: str, suffix: str) -> str {
+    if suffix.is_empty() {
+        return base.clone()
+    }
+    if base.is_empty() {
+        return suffix.clone()
+    }
+    if base.ends_with("/") {
+        "${base}${suffix}"
+    } else {
+        "${base}/${suffix}"
+    }
+}
+
+priv fn resolve_search_elem(
+    elem: nix_expr.search_path.Elem,
+    name: str,
+) -> Option<str> needs { std.sys.Fs } {
+    if elem.prefix.suffix_if_match(name) is .Some(suffix) {
+        let candidate = join_lookup_candidate(elem.path, suffix)
+        let exists = std.sys.Fs.exists(candidate) catch {
+            std.sys.IoError { .. } => false
+        }
+        if exists {
+            return .Some(candidate)
+        }
+    }
+    .None
+}
+
+/// Resolves a Nix search path name (e.g. `"foo"` or `"foo/sub.nix"`) against
+/// `lookup`, returning the first matching existing filesystem path.
+pub fn resolve_lookup_path(
+    lookup: nix_expr.search_path.LookupPath,
+    name: str,
+) -> Option<str> needs { std.sys.Fs } {
+    for i in 0..lookup.elements.len() {
+        if resolve_search_elem(lookup.elements[i], name) is .Some(found) {
+            return .Some(found)
+        }
+    }
+    .None
+}
+
+priv fn generic_closure_key(v: LazyVal, span: nix_expr.lexer.Span) -> str fails { LazyEvalError } {
+    match v {
+        .Int { value } => "i:${value}"
+        .Str { bytes, .. } => "s:${std.enc.hex_str(bytes.view_of())}"
+        .Path { value } => "p:${value}"
+        .Bool { value } => if value { "b:1" } else { "b:0" }
+        .Float { raw } => {
+            let f = parse_nix_f64(raw, span)?
+            if f == std.f64.floor(f) && f >= -9223372036854775808.0 && f < 9223372036854775808.0 {
+                "i:${f.to_i64()}"
+            } else {
+                "f:${fmt_nix_f64(f)}"
+            }
+        }
+        other => {
+            fail .TypeError { expected: "int, string, path, bool, or float", got: other.type_name(), line: span.line, col: span.col }
+        }
+    }
+}
+
+priv fn extract_closure_key(
+    mut vm: Vm,
+    item_tid: ThunkId,
+    span: nix_expr.lexer.Span,
+) -> str needs { std.sys.Fs } fails { LazyEvalError } {
+    let iv = force_whnf(mut vm, item_tid)?
+    let .Attrs { entries } = iv else {
+        fail .TypeError { expected: "set", got: iv.type_name(), line: span.line, col: span.col }
+    }
+    let .Some(key_tid) = entries.get_cloned("key") else {
+        fail .AttrMissing { name: "key", line: span.line, col: span.col }
+    }
+    let kv = force_whnf(mut vm, key_tid)?
+    generic_closure_key(kv, span)?
 }
 
 priv fn alloc_env(
@@ -1359,6 +1459,104 @@ priv fn apply_primop(
         let h = nix_util.hash.hash_bytes(algo, data_b.view_of())
         return mk_str_plain(h.to_str(.Base16, false))
     }
+    if name == "hashFile" {
+        if !vm.fs_enabled {
+            fail .Thrown { message: "filesystem access disabled in pure eval_str_lazy" }
+        }
+        let av = force_whnf(mut vm, args[0])?
+        let pv = force_whnf(mut vm, args[1])?
+        let (algo_s, _) = coerce_str_with_ctx(av, span)?
+        let (p, _) = coerce_str_with_ctx(pv, span)?
+        let algo = nix_util.hash.parse_hash_algo(algo_s) catch {
+            err => { fail .Thrown { message: "${err}" } }
+        }
+        let raw = std.sys.Fs.read(p) catch {
+            std.sys.IoError { .. } => { fail .Thrown { message: "path '${p}' does not exist" } }
+        }
+        let h = nix_util.hash.hash_bytes(algo, raw.view_of())
+        return mk_str_plain(h.to_str(.Base16, false))
+    }
+    if name == "findFile" {
+        if !vm.fs_enabled {
+            fail .Thrown { message: "filesystem access disabled in pure eval_str_lazy" }
+        }
+        let spv = force_whnf(mut vm, args[0])?
+        let nv = force_whnf(mut vm, args[1])?
+        let .List { items } = spv else {
+            fail .TypeError { expected: "list", got: spv.type_name(), line: span.line, col: span.col }
+        }
+        let (target, _) = coerce_str_with_ctx(nv, span)?
+        for i in 0..items.len() {
+            let iv = force_whnf(mut vm, items[i])?
+            let .Attrs { entries } = iv else {
+                fail .TypeError { expected: "set", got: iv.type_name(), line: span.line, col: span.col }
+            }
+            let .Some(prefix_tid) = entries.get_cloned("prefix") else {
+                fail .AttrMissing { name: "prefix", line: span.line, col: span.col }
+            }
+            let .Some(path_tid) = entries.get_cloned("path") else {
+                fail .AttrMissing { name: "path", line: span.line, col: span.col }
+            }
+            let (prefix_s, _) = coerce_str_with_ctx(force_whnf(mut vm, prefix_tid)?, span)?
+            let (path_s, _) = coerce_str_with_ctx(force_whnf(mut vm, path_tid)?, span)?
+            let elem = nix_expr.search_path.Elem {
+                prefix: nix_expr.search_path.Prefix { s: prefix_s },
+                path: path_s,
+            }
+            if resolve_search_elem(elem, target) is .Some(found) {
+                return .Path { value: found }
+            }
+        }
+        fail .Thrown { message: "file '${target}' was not found in the Nix search path (add it using $$NIX_PATH or -I)" }
+    }
+    if name == "genericClosure" {
+        let av = force_whnf(mut vm, args[0])?
+        let .Attrs { entries } = av else {
+            fail .TypeError { expected: "set", got: av.type_name(), line: span.line, col: span.col }
+        }
+        let .Some(start_tid) = entries.get_cloned("startSet") else {
+            fail .AttrMissing { name: "startSet", line: span.line, col: span.col }
+        }
+        let .Some(op_tid) = entries.get_cloned("operator") else {
+            fail .AttrMissing { name: "operator", line: span.line, col: span.col }
+        }
+        let start_val = force_whnf(mut vm, start_tid)?
+        let .List { items: start_items } = start_val else {
+            fail .TypeError { expected: "list", got: start_val.type_name(), line: span.line, col: span.col }
+        }
+        let op_val = force_whnf(mut vm, op_tid)?
+        if !((op_val is .Closure) || (op_val is .PrimOp)) {
+            fail .TypeError { expected: "function", got: op_val.type_name(), line: span.line, col: span.col }
+        }
+        let seen = std.BTreeMap.new<str, bool>()
+        let res = Vec.new<ThunkId>()
+        let head: u64 = 0u64
+        for i in 0..start_items.len() {
+            let item_tid = start_items[i]
+            let key = extract_closure_key(mut vm, item_tid, span)?
+            if !seen.contains(key) {
+                let _ = seen.insert(key, true)
+                res.push(item_tid)
+            }
+        }
+        while head < res.len() {
+            let cur_tid = res[head]
+            head += 1u64
+            let next_val = apply_val(mut vm, op_val, cur_tid, span)?
+            let .List { items: next_items } = next_val else {
+                fail .TypeError { expected: "list", got: next_val.type_name(), line: span.line, col: span.col }
+            }
+            for ni in 0..next_items.len() {
+                let next_tid = next_items[ni]
+                let key = extract_closure_key(mut vm, next_tid, span)?
+                if !seen.contains(key) {
+                    let _ = seen.insert(key, true)
+                    res.push(next_tid)
+                }
+            }
+        }
+        return .List { items: res }
+    }
     if name == "placeholder" {
         let ov = force_whnf(mut vm, args[0])?
         let (out_name, _) = coerce_str_with_ctx(ov, span)?
@@ -1896,7 +2094,19 @@ priv fn eval_expr(
             }
             .Path { value: resolved }
         }
-        .SPath { value } => mk_str_plain(value)
+        .SPath { value } => {
+            if !vm.fs_enabled {
+                leave_vm(mut vm)
+                fail .Thrown { message: "file '${value}' was not found in the Nix search path (add it using $$NIX_PATH or -I)" }
+            }
+            match resolve_lookup_path(vm.lookup_path, value) {
+                .Some(found) => .Path { value: found }
+                .None => {
+                    leave_vm(mut vm)
+                    fail .Thrown { message: "file '${value}' was not found in the Nix search path (add it using $$NIX_PATH or -I)" }
+                }
+            }
+        }
         .Str { parts, indented } => {
             let buf = std.bytes.Bytes.new()
             let ctx = nix_expr.string_context.empty()
@@ -2511,6 +2721,22 @@ pub fn new_vm(move ast: nix_expr.ast.Ast) -> (Vm, EnvId) {
 /// Creates a fresh `Vm` with optional filesystem primop support (`import`,
 /// `readFile`, `pathExists`, `readDir`) rooted at `base_dir`.
 pub fn new_vm_with_dir(move ast: nix_expr.ast.Ast, base_dir: str, fs_enabled: bool) -> (Vm, EnvId) {
+    new_vm_with_lookup(
+        move ast,
+        base_dir,
+        fs_enabled,
+        nix_expr.search_path.LookupPath { elements: Vec.new<nix_expr.search_path.Elem>() },
+    )
+}
+
+/// Creates a fresh `Vm` with optional filesystem primop support and an explicit
+/// `nix_expr.search_path.LookupPath` for `<name>` resolution.
+pub fn new_vm_with_lookup(
+    move ast: nix_expr.ast.Ast,
+    base_dir: str,
+    fs_enabled: bool,
+    move lookup_path: nix_expr.search_path.LookupPath,
+) -> (Vm, EnvId) {
     let asts = Vec.new<nix_expr.ast.Ast>()
     asts.push(move ast)
     let ast_dirs = Vec.new<str>()
@@ -2520,6 +2746,7 @@ pub fn new_vm_with_dir(move ast: nix_expr.ast.Ast, base_dir: str, fs_enabled: bo
         ast_dirs: ast_dirs,
         root_env: EnvId { id: 0u32 },
         fs_enabled: fs_enabled,
+        lookup_path: move lookup_path,
         thunks: Vec.new<ThunkState>(),
         envs: Vec.new<EnvFrame>(),
         drv_masked_hashes: std.BTreeMap.new<str, str>(),
@@ -2597,6 +2824,9 @@ pub fn new_vm_with_dir(move ast: nix_expr.ast.Ast, base_dir: str, fs_enabled: bo
     register_primop(mut vm, mut builtins, "parseDrvName", 1u64)
     register_primop(mut vm, mut builtins, "splitVersion", 1u64)
     register_primop(mut vm, mut builtins, "hashString", 2u64)
+    register_primop(mut vm, mut builtins, "hashFile", 2u64)
+    register_primop(mut vm, mut builtins, "findFile", 2u64)
+    register_primop(mut vm, mut builtins, "genericClosure", 1u64)
     register_primop(mut vm, mut builtins, "placeholder", 1u64)
     register_primop(mut vm, mut builtins, "functionArgs", 1u64)
     register_primop(mut vm, mut builtins, "toJSON", 1u64)
@@ -2630,19 +2860,31 @@ pub fn new_vm_with_dir(move ast: nix_expr.ast.Ast, base_dir: str, fs_enabled: bo
 }
 
 /// Parses and lazily evaluates `src` with filesystem primops enabled, resolving
-/// relative paths against `base_dir`.
-pub fn eval_str_lazy_fs(src: str, base_dir: str) -> nix_expr.value.Value needs { std.sys.Fs } fails { LazyEvalError } {
+/// relative paths against `base_dir` and `<name>` search paths against `nix_path`.
+pub fn eval_str_lazy_with_nix_path(
+    src: str,
+    base_dir: str,
+    nix_path: str,
+) -> nix_expr.value.Value needs { std.sys.Fs } fails { LazyEvalError } {
     let ast = nix_expr.parser.parse_str(src) catch {
         err => { fail .Parse { err: err } }
     }
     let root = ast.root
-    let (vm, root_env) = new_vm_with_dir(move ast, base_dir, true)
+    let lp = parse_nix_path_env(nix_path)
+    let (vm, root_env) = new_vm_with_lookup(move ast, base_dir, true, move lp)
     let root_thunk = alloc_thunk(mut vm, 0u32, root, root_env)
     force_deep_thunk(mut vm, root_thunk)?
 }
 
-/// Reads, parses, and lazily evaluates a Nix file with relative `import` support.
-pub fn eval_file_lazy(path: str) -> nix_expr.value.Value needs { std.sys.Fs } fails { LazyEvalError } {
+/// Parses and lazily evaluates `src` with filesystem primops enabled, resolving
+/// relative paths against `base_dir` and `<name>` search paths against `$NIX_PATH`.
+pub fn eval_str_lazy_fs(src: str, base_dir: str) -> nix_expr.value.Value needs { std.sys.Fs, std.sys.Env } fails { LazyEvalError } {
+    let nix_path = std.sys.Env.var("NIX_PATH") ?? ""
+    eval_str_lazy_with_nix_path(src, base_dir, nix_path)?
+}
+
+/// Reads, parses, and lazily evaluates a Nix file with relative `import` and `$NIX_PATH` support.
+pub fn eval_file_lazy(path: str) -> nix_expr.value.Value needs { std.sys.Fs, std.sys.Env } fails { LazyEvalError } {
     let src = std.sys.Fs.read_text(path) catch {
         std.sys.IoError { .. } => { fail .Thrown { message: "cannot read '${path}'" } }
         std.Malformed { .. } => { fail .Thrown { message: "invalid UTF-8 in '${path}'" } }

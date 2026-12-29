@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | 6.1–6.6 `nix_util` (`83`) · `nix_util_os` (`12`) · `nix_store` (`44`) · `nix_store_os` (`9`) · `nix_expr` (`23`) · `nix_builder` (`5`) · `nix_fetchers` (`6`) · `bloody-nix-eval` | 182 modules (431 / 431 tests) |
+| Phase 6 | 6.1–6.6 `nix_util` (`83`) · `nix_util_os` (`12`) · `nix_store` (`44`) · `nix_store_os` (`9`) · `nix_expr` (`23`) · `nix_builder` (`5`) · `nix_fetchers` (`6`) · `bloody-nix-eval` | 182 modules (434 / 434 tests) |
 | Phase A | Store engine, pure-Blood `bsqlite` DBs, OS layer, GC & live daemon RPC | Complete (raw sandbox syscalls in Phase C) |
 | Phase B | Full lazy evaluator (`thunk_eval`), `StringContext`, multi-output/`__structuredAttrs` drvs, `import`, floats | Nearly complete (B.1–B.5 done; B.6 matrix left) |
 | Phase C | Sandboxed Linux builder (`crates/nix-builder`, namespaces, FODs, ref scan, atomic promote) | C.1–C.3 done (unpriv kernel `clone`/`pivot_root` shim optional) |
@@ -234,7 +234,7 @@ Remaining in 6.2 (deferred POSIX/`nix-util-os`):
 
 ### 6.6 — `libcmd` / `nix` CLI *(3 CLIs live)*
 - `bloody-nix-hash` (`file`, `path`, `convert`; zero C FFI, `13/13` vs `nix 2.35.6`)
-- `bloody-nix-eval` (`--expr`, `--file`, `--json`, `--version`; zero C FFI, lazy `thunk_eval` VM, `83` builtins, verified vs `nix eval` & `250/250` diff fuzz)
+- `bloody-nix-eval` (`--expr`, `--file`, `--json`, `--version`; zero C FFI, lazy `thunk_eval` VM, `86` builtins, verified vs `nix eval` & `250/250` diff fuzz)
 - `bloody-nix-store` (`ping`, `is-valid`, `path-info [--json]`, `query-valid-paths [--substitute]`, `nar-hash [--type]`, `fetch-cache`, `daemon`; live `nix-daemon` RPC v1.38 + Blood-native server + signed cache pull)
 
 ---
@@ -260,7 +260,7 @@ Goal: **vanilla BloodyOS** — rewrite only the Nix, minimal `nixpkgs`, and NixO
 - **B.2 Syntax & interpolation:** **complete** (`${...}` interpolation, `\${`/`''$`/`'''` escapes, indented-string dedent, path literals `./`, `../`, `/abs`, `inherit`/`inherit (s)`, `with` scoping stack; verified byte-for-byte vs `nix 2.35.6`).
 - **B.3 Functions & closures:** **complete** (`x: body`, `{ a, b ? default, ... } @ args: body`, `args @ { ... }: body`, curried application, lexical capture, recursive `let`/`rec` functions; verified vs `nix 2.35.6` & `builtins.toXML`).
 - **B.4 Laziness, VM split & contexts *(done & live in `bloody-nix-eval`)*:** `string_context.blood` (`Opaque`/`DrvDeep`/`Built` + sorted `StringContext`), `ast.blood` (arena `ExprId` + spans), `parser.blood` (single-pass parser w/ `${...}` ASTs + exact `line:col` spans + shared `dedent_indented`), and `thunk_eval.blood` (memoized `ThunkId` heap, `BlackHole` `InfiniteRecursion`, shared `EnvId` chain, full `StringContext` propagation, multi-output `derivation` + `builtins.derivationStrict` + `__structuredAttrs`, transitive `inputMaskDerivation` / `unparse_masked` verified bit-for-bit on `toFile -> d1 -> d2` vs `nix 2.35.6`, multi-file ASTs + `import` incl. `default.nix` + caching, `readFile`, `pathExists`, `readDir`, real lazy `builtins.tryEval`, mutual recursion).
-- **B.5 Builtins & CLI *(done)*:** **83 builtins** (full list in [spec/syntax.md](../spec/syntax.md); auto-checked by `scripts/sync_stats.py`) + IEEE 754 `f64` arithmetic/comparisons/`floor`/`ceil` (`250/250` diff fuzz vs `nix 2.35.6`).
+- **B.5 Builtins & CLI *(done)*:** **86 builtins** (full list in [spec/syntax.md](../spec/syntax.md); auto-checked by `scripts/sync_stats.py`) + IEEE 754 `f64` arithmetic/comparisons/`floor`/`ceil` (`250/250` diff fuzz vs `nix 2.35.6`).
 - **B.6 Cross-Project Characterization & Hardening *(in progress)*:**
   - [x] Dedicated `*_tests.blood` for every module (`0` missing) and `len() -` underflow audit (`lru_cache`, `base_nix32`, `os_canon_path`).
   - [x] GitHub Actions pinned to full commit SHAs (Node 24 majors `v7`/`v6`/`v5`, 0 CI warnings).
