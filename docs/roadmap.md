@@ -317,12 +317,31 @@ Make BloodyOS rebuilds and switches near-instant by leaning into Blood's fast in
 - [x] **I.4 Build & switch benchmarks:** recorded Blood `0.0.26` (`--lto thin`) vs `nix 2.35.6` CLI & rebuild timings (cold `9.23 ms` `3.7×` faster, 1-field edit `5.96 ms` `5.8×` faster, no-op `.nix` `0.88 ms` `39.2×` faster, no-op `--native` `0.56 ms` `61.6×` faster) in [docs/benchmarks.md](benchmarks.md).
 - [x] **I.5 Fast rootfs & CI builds:** benchmarked sequential (`7.8s`) vs shell-parallel (`45.3s` lock/ThinLTO contention — kept sequential since Blood uses `BLOOD_JOBS` internally), added `--prebuilt-dir` to `scripts/build_rootfs.sh` for dual `wsl`/`qemu` packaging without recompiling, pinned `--lto thin` across Stage 1/2 (6/6 bit-for-bit on NixOS & Ubuntu 24.04), and cached `~/.blood` + `~/.cache/blood/v1/pkgs` via `.github/actions/setup-blood`.
 
-### Next — Vanilla Base OS (Planned)
-Focus strictly on what is needed to run a self-contained, blazing-fast declarative base OS in Blood before expanding to broader packages:
-- [ ] **Live reload wiring:** connect `bloody-switch rebuild --reload <sock>` directly to `bloody-init --ctl-reload` (control socket `--ctl-serve` / `--ctl-ping` / `--ctl-reload` and declarative `/etc/bloody/services.tsv` already landed).
-- [ ] **Writable Blood-native daemon ops:** add `AddToStoreNar`, `AddTextToStore`, `VerifyStore`, `CollectGarbage`, and `BuildDerivation` to `nix_store_os.daemon_server`.
-- [ ] **Stdin pipes & flags in `bloody-coreutils`:** add stdin support for `cat`/`grep`/`head`/`tail`/`wc`/`sort`/`uniq`/`cut`, plus `cp -r`, `ls -l/-a`, `tee`, `tr`, and `chmod`.
-- [ ] **Real kernel sandbox execution:** wire Linux `unshare`/`mount`/`pivot_root` execution wrapper into `crates/nix-builder`.
+### Phase J — Vanilla Base OS (Ultra-Granular Execution Plan)
+Goal: complete only the minimal components required for a self-contained, blazing-fast, declarative, reproducible Blood-native base OS — every sub-item ships unit + local/CI integration tests and Nix (C++) vs Blood benchmarks in [docs/benchmarks.md](benchmarks.md).
+
+- [x] **J.1 Live `bloody-switch rebuild --reload <sock>` IPC** *(zero subprocesses via `std.sys.Unix`)*:
+  - **Files:** `crates/bloody-switch/{etc_builder,main,etc_builder_tests}.blood`, `tests/os/run.sh` (connects directly to `bloody-init --ctl-serve`).
+  - **Behavior:** skips socket when `reload == none` (no-op fast path preserved); otherwise sends `RELOAD <targets>\n` and verifies `OK` reply (fails non-zero on dead socket / `ERR`).
+  - **Tests & CI:** unit test for `format_reload_wire` + live `bloody-switch rebuild --reload` ↔ `bloody-init --ctl-serve` integration test inside `tests/os/run.sh` (runs in `os-e2e` CI).
+  - **Benchmark:** live rebuild + control-socket reload latency recorded in `docs/benchmarks.md`.
+- [ ] **J.2 Writable Blood-native `nix-daemon` RPC ops (`worker_protocol 1.38`)**:
+  - **J.2a `Op.AddTextToStore` (`8`) & `Op.AddToStoreNar` (`39`):** write validated files/NARs into store + register rows in `sqlite_store` (reject traversal, hash mismatch, bad refs).
+  - **J.2b `Op.VerifyStore` (`35`) & `Op.OptimiseStore` (`34`):** verify `ValidPaths` existence/NAR hash + reuse `nix_store_os.optimise_store`.
+  - **J.2c `Op.CollectGarbage` (`20`) & `Op.FindRoots` (`14`):** reuse `nix_store_os.local_gc` + `store_db` mark-and-sweep.
+  - **J.2d `Op.BuildDerivation` (`36`):** wire `nix_builder.local_builder` for on-host hermetic builds without C++ `nix`.
+  - **Tests & CI:** Unix-pair unit tests in `daemon_server_tests.blood` + live C++ `nix 2.35.6` interop in `tests/integration/run.sh` (`verify` CI).
+  - **Benchmark:** `nix store add` / `verify` vs `bloody-nix-store` RPC latency.
+- [ ] **J.3 Stdin pipelines & POSIX flags in `bloody-coreutils`**:
+  - **J.3a Stdin streaming (`-` or omitted file):** `cat`, `grep`, `head`, `tail`, `wc`, `sort`, `uniq`, `cut`.
+  - **J.3b Core filesystem flags:** `cp -r`, `ls -l` / `-a`, `mkdir -p` (done), `rm -rf` (done), `chmod`.
+  - **J.3c Missing pipeline helpers:** `tee`, `tr`, `env`, `which`.
+  - **Tests & CI:** pure unit tests in `ops_tests.blood` + piped shell integration tests inside `tests/os/run.sh` chroot (`os-e2e` CI).
+  - **Benchmark:** Blood `bloody-coreutils` vs GNU `coreutils` startup + small-file throughput.
+- [ ] **J.4 Real kernel sandbox execution in `crates/nix-builder`**:
+  - **Files:** `crates/nix-builder/` Linux wrapper executing `sandbox_plan.blood` (`unshare -rmU`, read-only `/nix/store` bind, writable `/build`, minimal `/dev` + `/proc`, optional `pivot_root`, offline gate).
+  - **Tests & CI:** end-to-end derivation build with double-build NAR hash equality + isolation negative test (cannot read host `/etc` or write outside `/build`) in `tests/os/run.sh` (`os-e2e` CI).
+  - **Benchmark:** hermetic derivation build time vs `nix build` (C++).
 
 ### Deferred
 - Non-Linux platform backends (`darwin/` `140`, `freebsd/` `125`, `windows/` `1,805`).

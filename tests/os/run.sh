@@ -96,13 +96,15 @@ printf 'bad\t/bin/true\tinvalid-policy\t1\n' > "$WORK/bad.tsv"
 ! "$EX/bin/bloody-nix-hash" file "$WORK/does-not-exist" 2>/dev/null
 printf 'probe\t/bin/sh -c true\ton-failure\t2\n' > "$WORK/ok.tsv"
 "$EX/sbin/bloody-init" --run "$WORK/ok.tsv" | grep -q "ServiceState.Stopped"
-"$EX/sbin/bloody-init" --ctl-serve "$WORK/init.sock" "$WORK/ok.tsv" --max-requests 2 &
+"$EX/sbin/bloody-init" --ctl-serve "$WORK/init.sock" "$WORK/ok.tsv" --max-requests 3 &
 INIT_PID=$!
 for _ in $(seq 1 30); do test -S "$WORK/init.sock" && break; sleep 0.05; done
 "$EX/sbin/bloody-init" --ctl-ping "$WORK/init.sock" | grep -q "^PONG$"
 "$EX/sbin/bloody-init" --ctl-reload "$WORK/init.sock" "probe" | grep -q "^OK 1 reloaded$"
+RELOAD_OUT="$("$SW" rebuild --store "$WORK/rs" --profile "$WORK/rp/system" --current "$WORK/rcur" --etc "$WORK/retc" --native wsl-x86_64 --hostname reload-host --reload "$WORK/init.sock")"
+grep -q "^reloaded: OK " <<< "$RELOAD_OUT" || { echo "FAIL: rebuild --reload failed: $RELOAD_OUT" >&2; exit 1; }
 wait "$INIT_PID"
-echo "ok: all negative, supervisor, and live ctl-socket reload checks passed"
+echo "ok: all negative, supervisor, and live rebuild--reload IPC checks passed"
 
 echo "==> 6. Isolated chroot self-containment check"
 run_chroot_probe() {

@@ -147,4 +147,7 @@ test "diff_etc_manifests and affected_services classify added, removed, modified
     assert reload.len() == 2u64
     assert reload[0] == "firewall"
     assert reload[1] == "network"
+    assert format_reload_wire(reload.view_of()) == "RELOAD firewall,network\n"
+    let empty_svcs: [str; 0] = []
+    assert format_reload_wire(empty_svcs) == ""
 }

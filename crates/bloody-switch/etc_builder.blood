@@ -392,6 +392,15 @@ pub fn affected_services(changes: [(str, str)]) -> Vec<str> {
     out
 }
 
+/// Formats affected service targets as a `bloody-init` control-socket `RELOAD`
+/// command, returning `""` when no services require reload.
+pub fn format_reload_wire(targets: [str]) -> str {
+    if targets.len() == 0u64 {
+        return ""
+    }
+    "RELOAD ${nix_util.strings.concat_sep(",", targets)}\n"
+}
+
 /// Writes rendered `/etc` files into `<system_dir>/etc` using a content-addressed
 /// unit cache under `<store_dir>/.bloody-units/<sha256_hex>` so unchanged files
 /// are hard-linked/reused instead of rewritten.

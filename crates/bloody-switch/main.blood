@@ -15,10 +15,47 @@ namespace bloody_switch
 pub const VERSION: str = "bloody-switch 0.1.0 (Blood 0.0.26)"
 
 priv fn usage() -> str {
-    "usage: bloody-switch (init-etc <system-dir> <hostname> | rebuild [--store S] [--dry-run] [--native|--json] [--hostname H] [--timezone T] <config.nix|config.json|target> | diff <sys-a> <sys-b> | switch <path> | boot <path> | rollback | list-generations | gc [--keep N]) [--profile P] [--current C] [--booted B] [--etc E]"
+    "usage: bloody-switch (init-etc <system-dir> <hostname> | rebuild [--store S] [--dry-run] [--native|--json] [--hostname H] [--timezone T] [--reload SOCK] <config.nix|config.json|target> | diff <sys-a> <sys-b> | switch <path> | boot <path> | rollback | list-generations | gc [--keep N]) [--profile P] [--current C] [--booted B] [--etc E]"
 }
 
-fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+priv fn send_init_reload(sock_path: str, wire: str) -> str needs { std.sys.Fs, std.sys.Unix } fails { std.sys.IoError } {
+    let fd = std.sys.Unix.connect(sock_path)?
+    let write_res: Option<std.sys.IoError> = try {
+        std.sys.Fs.write_all(fd, std.bytes.of_str(wire).view_of())?
+        .None
+    } catch {
+        err => .Some(err)
+    }
+    if write_res is .Some(err) {
+        std.sys.Fs.close_quiet(move fd)
+        fail err
+    }
+    let out = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.with_capacity(256u64)
+    while out.len() < 4096u64 {
+        chunk.clear()
+        let n_res: Option<u64> = try {
+            .Some(std.sys.Fs.read_some_max(fd, mut chunk, 256u64)?)
+        } catch {
+            err => {
+                std.sys.Fs.close_quiet(move fd)
+                fail err
+            }
+        }
+        let .Some(n) = n_res else { break }
+        if n == 0u64 { break }
+        let cv = chunk.view_of()
+        let done = for i in 0u64..cv.len() {
+            out.push_byte(cv[i])
+            if cv[i] == 10u8 { break true }
+        } else { false }
+        if done { break }
+    }
+    std.sys.Fs.close_quiet(move fd)
+    nix_util.util.trim(out.into_str_lossy(), "\r\n")
+}
+
+fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Unix } fails { std.sys.IoError } {
     let args = std.os.args()
     if args.len() == 0u64 {
         std.sys.Stdio.eprintln(usage())
@@ -31,6 +68,7 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys
     let use_json = false
     let override_hostname: Option<str> = .None
     let override_timezone: Option<str> = .None
+    let reload_sock: Option<str> = .None
     let keep_last: u64 = 3u64
     let positional = Vec.new<str>()
     let i: u64 = 0u64
@@ -91,6 +129,11 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys
         }
         if a == "--timezone" && i + 1u64 < args.len() {
             override_timezone = .Some(args[i + 1u64].clone())
+            i += 2u64
+            continue
+        }
+        if a == "--reload" && i + 1u64 < args.len() {
+            reload_sock = .Some(args[i + 1u64].clone())
             i += 2u64
             continue
         }
@@ -306,6 +349,21 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys
             }
         }
         std.sys.Stdio.write_out("rebuilt and switched to generation ${gen} (${out_dir}) [written=${cache_stats.written}, reused=${cache_stats.reused}, linked=${act_stats.linked}, skipped=${act_stats.skipped}, removed=${act_stats.removed}, reload=${reload_str}]\n")?
+        if reload_sock is .Some(sock) {
+            let wire = bloody_switch.etc_builder.format_reload_wire(reload_list.view_of())
+            if !wire.is_empty() {
+                let reply = send_init_reload(sock, wire) catch {
+                    err => {
+                        std.sys.Stdio.eprintln("error: reload socket '${sock}' (${nix_util.error.io_kind_label(err.kind)})")
+                        return 1u8
+                    }
+                }
+                std.sys.Stdio.write_out("reloaded: ${reply}\n")?
+                if !reply.starts_with("OK") {
+                    return 1u8
+                }
+            }
+        }
         return 0u8
     }
     if cmd == "switch" {
