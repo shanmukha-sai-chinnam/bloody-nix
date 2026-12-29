@@ -25,6 +25,17 @@ Compares end-to-end `bloody-switch rebuild` (evaluating config, rendering & cont
 | `bloody-switch rebuild --dry-run` (`.nix`, `30×`) | **0.80 ms** | — | 11 `/etc` files hashed |
 | `bloody-switch rebuild --dry-run --native` (`30×`) | **0.47 ms** | — | 11 `/etc` files hashed |
 
+### Blood `0.0.26` `std` Module Micro-Benchmarks (`--release`, `std.perf.now_ns`)
+
+Measured via standalone Blood `0.0.26` scratch harness (single `--release` run; identical outputs verified for `base64` and `scan_1MiB` hit counts):
+
+| Workload | Baseline | Blood `0.0.26` `std` | Ratio / Decision |
+|---|---:|---:|---|
+| `base64` encode (`200 × 4 KiB`, `200` allocs) | 1.06 ms *(hand-rolled)* | **0.05 ms** *(`std.enc.base64_str`)* | **20.9× faster — adopted** |
+| `4,096` `[u8; 32]` index (`10k` lookups) | 6.14 ms *(linear scan)* | **0.17 ms** *(`std.MmapTable`, `264 ns` open, `197 KB`)* | **35.3× faster — candidate for store cache index** |
+| `1 MiB` Nix32 ref scan (`12,336` hits, `0` allocs) | **0.53 ms** *(right-to-left skip)* | 3.60 ms *(`std.bytes.ByteSet.find_first_not`)* | **6.8× slower — kept scalar** |
+| `50k` alloc + read | **13.6 µs** *(`Vec`)* | 15.1 µs *(`std.arena.Arena`)* | **Tied — kept `Vec` arenas** |
+
 ### Release Build Times & Binary Sizes (Blood `0.0.26`, `--release --lto thin`, warm deps)
 
 | Binary | Size | Build Time |
