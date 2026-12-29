@@ -48,27 +48,27 @@ pub enum GitError {
 
 priv fn parse_u64_dec(s: str) -> u64 fails { GitError } {
     if s.len() == 0 {
-        fail GitError.InvalidSize { raw: s.clone() }
+        fail .InvalidSize { raw: s.clone() }
     }
     std.num.parse_u64(s) catch {
-        _ => { fail GitError.InvalidSize { raw: s.clone() } }
+        _ => { fail .InvalidSize { raw: s.clone() } }
     }
 }
 
 priv fn parse_u32_oct(s: str) -> u32 fails { GitError } {
     let sb: [u8] = s
     if sb.len() == 0 {
-        fail GitError.InvalidMode { raw: s.clone() }
+        fail .InvalidMode { raw: s.clone() }
     }
     let val: u64 = 0
     for i in 0..sb.len() {
         let c = sb[i]
         if c < '0' || c > '7' {
-            fail GitError.InvalidMode { raw: s.clone() }
+            fail .InvalidMode { raw: s.clone() }
         }
         val = val * 8 + (c - '0').to_u64()
         if val > 4294967295 {
-            fail GitError.InvalidMode { raw: s.clone() }
+            fail .InvalidMode { raw: s.clone() }
         }
     }
     val.to_u32()
@@ -80,7 +80,7 @@ priv fn read_until(data: [u8], mut pos: u64, stop: u8) -> str fails { GitError }
         pos = pos + 1
     }
     if pos >= data.len() {
-        fail GitError.UnexpectedEof
+        fail .UnexpectedEof
     }
     let out = std.bytes.Bytes.with_capacity(pos - start)
     out.push_bytes(data[start..pos])
@@ -139,7 +139,7 @@ pub fn dump_hash_node(algo: nix_util.hash.HashAlgorithm, node: nix_util.nar.NarN
     match algo {
         .SHA1 => {}
         .SHA256 => {}
-        other => { fail GitError.UnsupportedHashAlgo { algo: other } }
+        other => { fail .UnsupportedHashAlgo { algo: other } }
     }
     match node {
         .Regular { executable, contents } => {
@@ -170,7 +170,7 @@ pub fn dump_hash_node(algo: nix_util.hash.HashAlgorithm, node: nix_util.nar.NarN
 /// Parses a Git object prefix (`"blob "` or `"tree "`).
 pub fn parse_object_type(data: [u8], mut pos: u64) -> ObjectType fails { GitError } {
     if 5 > data.len() - pos {
-        fail GitError.UnexpectedEof
+        fail .UnexpectedEof
     }
     let out = std.bytes.Bytes.with_capacity(5)
     out.push_bytes(data[pos..(pos + 5)])
@@ -178,7 +178,7 @@ pub fn parse_object_type(data: [u8], mut pos: u64) -> ObjectType fails { GitErro
     let prefix = out.into_str_lossy()
     if prefix == "blob " { return .Blob }
     if prefix == "tree " { return .Tree }
-    fail GitError.InvalidObjectType
+    fail .InvalidObjectType
 }
 
 /// Parses the decimal blob size prefix ending at `\0`.
@@ -192,12 +192,12 @@ pub fn parse_tree_body(data: [u8], mut pos: u64, algo: nix_util.hash.HashAlgorit
     match algo {
         .SHA1 => {}
         .SHA256 => {}
-        other => { fail GitError.UnsupportedHashAlgo { algo: other } }
+        other => { fail .UnsupportedHashAlgo { algo: other } }
     }
     let size_raw = read_until(data, mut pos, 0)?
     let tree_size = parse_u64_dec(size_raw)?
     if tree_size > data.len() - pos {
-        fail GitError.UnexpectedEof
+        fail .UnexpectedEof
     }
     let end = pos + tree_size
     let hash_size = nix_util.hash.regular_hash_size(algo)
@@ -208,18 +208,18 @@ pub fn parse_tree_body(data: [u8], mut pos: u64, algo: nix_util.hash.HashAlgorit
         let mode_str = read_until(data, mut pos, ' ')?
         let raw_m = parse_u32_oct(mode_str)?
         let .Some(mode) = nix_util.merkle_files.decode_mode(raw_m) else {
-            fail GitError.InvalidMode { raw: mode_str }
+            fail .InvalidMode { raw: mode_str }
         }
         let name = read_until(data, mut pos, 0)?
         if nix_util.filename.why_invalid(name).is_some() {
-            fail GitError.InvalidFilename { name: name }
+            fail .InvalidFilename { name: name }
         }
         if seen.contains(name) {
-            fail GitError.DuplicateEntry { name: name }
+            fail .DuplicateEntry { name: name }
         }
         let _ = seen.insert(name.clone())
         if hash_size > end - pos {
-            fail GitError.UnexpectedEof
+            fail .UnexpectedEof
         }
         let h_buf = std.bytes.Bytes.with_capacity(hash_size)
         h_buf.push_bytes(data[pos..(pos + hash_size)])

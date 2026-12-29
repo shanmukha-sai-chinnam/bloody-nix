@@ -39,7 +39,7 @@ test "base16 encodes, decodes, and rejects odd-length or invalid hex" {
         let _ = nix_util.base16.decode("abc")?
         false
     } catch {
-        nix_util.FormatError { kind, .. } => kind == nix_util.FormatErrorKind.OddLength
+        nix_util.FormatError { kind, .. } => kind == .OddLength
     }
     assert odd
 
@@ -48,7 +48,7 @@ test "base16 encodes, decodes, and rejects odd-length or invalid hex" {
         let _ = nix_util.base16.decode("zz")?
         false
     } catch {
-        nix_util.FormatError { kind, .. } => kind == nix_util.FormatErrorKind.InvalidChar { ch: 'z' }
+        nix_util.FormatError { kind, .. } => kind == .InvalidChar { ch: 'z' }
     }
     assert bad
 }

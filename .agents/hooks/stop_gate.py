@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Stop hook for bloody-nix: prevents ending a turn with drifted docs/stats/tree/CLIs
-or coverage/smell/duplication failures. Respects continuationActive to avoid loops.
+"""Stop hook for bloody-nix: prevents ending a turn with drifted docs/stats/tree/CLIs,
+coverage/smell/duplication failures, or unverified Blood/lockfile/toolchain-pin changes.
+Respects continuationActive to avoid infinite loops.
 """
 import json
 import os
@@ -18,6 +19,9 @@ def main():
     if payload.get("continuationActive"):
         sys.stdout.write("{}")
         return
+    if payload.get("fullyIdle") is False:
+        sys.stdout.write("{}")
+        return
     if payload.get("terminationReason") != "NO_TOOL_CALL":
         sys.stdout.write("{}")
         return
@@ -25,7 +29,7 @@ def main():
     paths = payload.get("workspacePaths") or []
     root = paths[0] if paths else os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
-    # Only gate when working tree has uncommitted changes to code/docs/tests.
+    # Only gate when working tree has uncommitted changes.
     try:
         st = subprocess.check_output(
             ["git", "status", "--porcelain"],
@@ -41,10 +45,20 @@ def main():
         sys.stdout.write("{}")
         return
 
-    checks = [
-        (["python3", "-B", os.path.join(root, "scripts", "sync_stats.py"), "--check"], "sync_stats drift"),
-        (["bash", os.path.join(root, "scripts", "coverage_audit.sh")], "coverage/duplication audit"),
-    ]
+    checks = []
+    sync_script = os.path.join(root, "scripts", "sync_stats.py")
+    if os.path.isfile(sync_script):
+        checks.append((["python3", "-B", sync_script, "--check"], "sync_stats drift"))
+    audit_script = os.path.join(root, "scripts", "coverage_audit.sh")
+    if os.path.isfile(audit_script):
+        checks.append((["bash", audit_script], "coverage/duplication audit"))
+    verify_script = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "scripts", "verify_stamp.py"))
+    if os.path.isfile(verify_script):
+        checks.append((
+            ["python3", "-B", verify_script, "check", root],
+            "unverified Blood/pin changes — run `./scripts/check.sh`",
+        ))
+
     for argv, label in checks:
         try:
             res = subprocess.run(argv, cwd=root, capture_output=True, text=True, timeout=4)

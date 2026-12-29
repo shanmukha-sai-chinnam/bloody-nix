@@ -52,7 +52,7 @@ def check_latest_blood(installed_ver):
     parts = installed_ver.split()
     cur = parts[1] if len(parts) > 1 else ""
     if latest and cur and latest != cur:
-        return f" UPDATE_AVAILABLE={cur}->{latest} (run ./scripts/upgrade_blood.sh --apply)"
+        return f" UPDATE_AVAILABLE={cur}->{latest} (run /blood-upgrade in a new worktree upgrade/blood-{latest})"
     return ""
 
 

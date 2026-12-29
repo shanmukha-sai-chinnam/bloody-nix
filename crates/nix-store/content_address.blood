@@ -304,7 +304,7 @@ pub fn from_parts(
 /// Returns the `ContentAddressMethod` for `ca`.
 pub fn ContentAddressWithReferences.method(ca: ContentAddressWithReferences) -> ContentAddressMethod {
     match ca {
-        .Text { .. } => .Text
+        .Text => .Text
         .FixedOutput { method, .. } => from_ingestion_method(method)
     }
 }

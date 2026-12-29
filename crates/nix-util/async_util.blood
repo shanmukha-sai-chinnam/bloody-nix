@@ -44,8 +44,8 @@ pub fn is_interruption_error(kind: AsyncErrorKind) -> bool {
 /// Classifies a `nix_util.signals.SignalError` into an `AsyncErrorKind`.
 pub fn classify_signal_error(err: nix_util.signals.SignalError) -> AsyncErrorKind {
     match err {
-        .Interrupted { .. } => .Interrupted
-        .Cancelled { .. } => .Cancelled
-        .Io { .. } => .Other
+        .Interrupted => .Interrupted
+        .Cancelled => .Cancelled
+        .Io => .Other
     }
 }

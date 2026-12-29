@@ -30,7 +30,7 @@ pub fn AtError.message(err: AtError) -> str {
 }
 
 priv fn from_errno(op: str, err: std.os.Errno, path: str) -> AtError {
-    AtError.Errno { op: op.clone(), code: err.code, path: path.clone() }
+    .Errno { op: op.clone(), code: err.code, path: path.clone() }
 }
 
 priv fn cstat_mode(st: std.sys.CStat) -> u32 {

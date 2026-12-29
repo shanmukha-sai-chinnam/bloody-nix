@@ -40,7 +40,7 @@ pub fn parse_serialisation_method(input: str) -> FileSerialisationMethod fails {
     if input == "nar" {
         return .NixArchive
     }
-    fail ContentAddressError.UnknownSerialisationMethod { input: input.clone() }
+    fail .UnknownSerialisationMethod { input: input.clone() }
 }
 
 /// Renders a `FileSerialisationMethod` as `"flat"` or `"nar"`.
@@ -62,7 +62,7 @@ pub fn parse_ingestion_method(input: str) -> FileIngestionMethod fails { Content
     if input == "git" {
         return .Git
     }
-    fail ContentAddressError.UnknownIngestionMethod { input: input.clone() }
+    fail .UnknownIngestionMethod { input: input.clone() }
 }
 
 /// Renders a `FileIngestionMethod` as `"flat"`, `"nar"`, or `"git"`.
@@ -79,11 +79,11 @@ pub fn dump_node(node: nix_util.nar.NarNode, method: FileSerialisationMethod) ->
     match method {
         .Flat => match node {
             .Regular { contents, .. } => contents.clone()
-            .Symlink => { fail ContentAddressError.FlatRequiresRegularFile }
-            .Directory => { fail ContentAddressError.FlatRequiresRegularFile }
+            .Symlink => { fail .FlatRequiresRegularFile }
+            .Directory => { fail .FlatRequiresRegularFile }
         }
         .NixArchive => nix_util.nar.dump_node_archive(node) catch {
-            err => { fail ContentAddressError.Archive { err: err } }
+            err => { fail .Archive { err: err } }
         }
     }
 }
@@ -109,7 +109,7 @@ pub fn hash_node_ingestion(node: nix_util.nar.NarNode, method: FileIngestionMeth
         }
         .Git => {
             let te = nix_util.git.dump_hash_node(algo, node) catch {
-                err => { fail ContentAddressError.Git { err: err } }
+                err => { fail .Git { err: err } }
             }
             (te.hash, .None)
         }

@@ -1,21 +1,10 @@
 namespace nix_util.base16
 
-// Port of `nix::base16` from `src/libutil/base-n.cc`.
-
-priv const CHARS: [u8; 16] = [
-    '0', '1', '2', '3', '4', '5', '6', '7',
-    '8', '9', 'a', 'b', 'c', 'd', 'e', 'f',
-]
+// Port of `nix::base16` from `src/libutil/base-n.cc`, backed by `std.enc`.
 
 priv fn parse_hex_digit(c: u8, at: u64) -> u8 fails { nix_util.FormatError } {
-    if c >= '0' && c <= '9' {
-        return c - '0'
-    }
-    if c >= 'A' && c <= 'F' {
-        return c - 'A' + 10
-    }
-    if c >= 'a' && c <= 'f' {
-        return c - 'a' + 10
+    if std.enc.hex_nibble(c) is .Some(v) {
+        return v
     }
     fail nix_util.FormatError { at: at, kind: .InvalidChar { ch: c } }
 }
@@ -27,14 +16,7 @@ pub fn encoded_len(original_len: u64) -> u64 {
 
 /// Encodes raw bytes as lowercase hexadecimal.
 pub fn encode(bs: [u8]) -> str {
-    let out = std.bytes.Bytes.with_capacity(bs.len() * 2)
-    for i in 0..bs.len() {
-        let b = bs[i]
-        out.push_byte(CHARS[(b >> 4).to_u64()])
-        out.push_byte(CHARS[(b & 0x0f).to_u64()])
-    }
-    // Every pushed byte is ASCII hex, so UTF-8 validation always succeeds.
-    out.into_str_lossy()
+    std.enc.hex_str(bs)
 }
 
 /// Decodes a hexadecimal string into raw bytes.

@@ -12,19 +12,19 @@ test "Value type_name, attr_get, and canonical printing match nix eval" {
     assert (Value.Str { value: "hi\n" }).type_name() == "string"
     assert (Value.Str { value: "hi\n" }).print() == "\"hi\\n\""
 
-    let list = Value.List { items: [Value.Int { value: 1i64 }, Value.Bool { value: true }] }
+    let list = Value.List { items: [.Int { value: 1i64 }, .Bool { value: true }] }
     assert list.type_name() == "list"
     assert list.print() == "[ 1 true ]"
 
     let attrs = Value.Attrs {
         entries: [
-            ("b", Value.Int { value: 2i64 }),
-            ("a", Value.Str { value: "ok" }),
-            ("let", Value.Null),
+            ("b", .Int { value: 2i64 }),
+            ("a", .Str { value: "ok" }),
+            ("let", .Null),
         ],
     }
     assert attrs.type_name() == "set"
-    assert attrs.attr_get("a") == .Some(Value.Str { value: "ok" })
+    assert attrs.attr_get("a") == .Some(.Str { value: "ok" })
     assert attrs.attr_get("missing").is_none()
     assert attrs.print() == "{ a = \"ok\"; b = 2; \"let\" = null; }"
 }

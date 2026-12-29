@@ -134,7 +134,7 @@ pub fn OutputsSpec.union_with(a: OutputsSpec, b: OutputsSpec) -> OutputsSpec {
 pub fn OutputsSpec.is_subset_of(a: OutputsSpec, b: OutputsSpec) -> bool {
     match b {
         .All => true
-        .Names { .. } => {
+        .Names => {
             match a {
                 .All => false
                 .Names { names: an } => {

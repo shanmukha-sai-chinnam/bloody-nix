@@ -43,7 +43,7 @@ priv fn write_value(
         .Float { raw } => out.push_str(raw)
         .Str { value } => out.push_str(nix_expr.print_literal.print_literal_string(value, u64.MAX, false))
         .Path { value } => out.push_str(value)
-        .Lambda { .. } => out.push_str("<LAMBDA>")
+        .Lambda => out.push_str("<LAMBDA>")
         .PrimOp { args, .. } => {
             if args.len() > 0u64 {
                 out.push_str("<PRIMOP-APP>")

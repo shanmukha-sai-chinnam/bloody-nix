@@ -8,11 +8,11 @@ test "NarNode JSON round-trip and validation" {
         entries: [
             nix_util.nar.NarEntry {
                 name: "link",
-                node: nix_util.nar.NarNode.Symlink { target: "run.sh" },
+                node: .Symlink { target: "run.sh" },
             },
             nix_util.nar.NarEntry {
                 name: "run.sh",
-                node: nix_util.nar.NarNode.Regular {
+                node: .Regular {
                     executable: true,
                     contents: f_bytes,
                 },
@@ -64,7 +64,7 @@ test "NarListing and ShallowNarListing JSON round-trip including zero narOffset 
     // narOffset == 0 collapses to None per upstream memory-source-accessor/json.cc.
     let zero_off = parse_json("{\"type\":\"regular\",\"size\":5,\"narOffset\":0}")?
     let parsed_zero = nar_listing_from_json(zero_off)?
-    assert parsed_zero == nix_util.nar_listing.NarListing.Regular {
+    assert parsed_zero == .Regular {
         executable: false,
         contents: nix_util.nar_listing.NarListingRegularFile {
             file_size: .Some(5u64),

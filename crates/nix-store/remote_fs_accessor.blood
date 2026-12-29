@@ -88,8 +88,8 @@ pub fn split_store_path(
 pub fn RemoteFsAccessor.access_object<E>(
     mut a: RemoteFsAccessor,
     store_path: nix_store.store_path.StorePath,
-    query_nar_hash: (nix_store.store_path.StorePath) -> nix_util.hash.Hash fails E,
-    fetch_nar: (nix_store.store_path.StorePath) -> Vec<u8> fails E,
+    query_nar_hash: nix_store.store_path.StorePath -> nix_util.hash.Hash fails E,
+    fetch_nar: nix_store.store_path.StorePath -> Vec<u8> fails E,
 ) -> nix_util.nar_accessor.NarAccessor fails { RemoteFsError, E } {
     let key = store_path.hash_part()
     let nar_hash = match a.nar_hashes.get_cloned(key) {
@@ -114,9 +114,9 @@ pub fn RemoteFsAccessor.access_object<E>(
 priv fn fetch<E>(
     mut a: RemoteFsAccessor,
     path: nix_util.canon_path.CanonPath,
-    is_valid: (nix_store.store_path.StorePath) -> bool,
-    query_nar_hash: (nix_store.store_path.StorePath) -> nix_util.hash.Hash fails E,
-    fetch_nar: (nix_store.store_path.StorePath) -> Vec<u8> fails E,
+    is_valid: nix_store.store_path.StorePath -> bool,
+    query_nar_hash: nix_store.store_path.StorePath -> nix_util.hash.Hash fails E,
+    fetch_nar: nix_store.store_path.StorePath -> Vec<u8> fails E,
 ) -> (nix_util.nar_accessor.NarAccessor, nix_util.canon_path.CanonPath) fails { RemoteFsError, E } {
     let (store_path, rest_path) = split_store_path(path)?
     if a.require_valid_path && !is_valid(store_path.clone()) {
@@ -130,9 +130,9 @@ priv fn fetch<E>(
 pub fn RemoteFsAccessor.maybe_lstat<E>(
     mut a: RemoteFsAccessor,
     path: nix_util.canon_path.CanonPath,
-    is_valid: (nix_store.store_path.StorePath) -> bool,
-    query_nar_hash: (nix_store.store_path.StorePath) -> nix_util.hash.Hash fails E,
-    fetch_nar: (nix_store.store_path.StorePath) -> Vec<u8> fails E,
+    is_valid: nix_store.store_path.StorePath -> bool,
+    query_nar_hash: nix_store.store_path.StorePath -> nix_util.hash.Hash fails E,
+    fetch_nar: nix_store.store_path.StorePath -> Vec<u8> fails E,
 ) -> Option<nix_util.source_accessor.Stat> fails { RemoteFsError, E } {
     if path.is_root() {
         return .Some(nix_util.source_accessor.Stat {
@@ -150,9 +150,9 @@ pub fn RemoteFsAccessor.maybe_lstat<E>(
 pub fn RemoteFsAccessor.read_directory<E>(
     mut a: RemoteFsAccessor,
     path: nix_util.canon_path.CanonPath,
-    is_valid: (nix_store.store_path.StorePath) -> bool,
-    query_nar_hash: (nix_store.store_path.StorePath) -> nix_util.hash.Hash fails E,
-    fetch_nar: (nix_store.store_path.StorePath) -> Vec<u8> fails E,
+    is_valid: nix_store.store_path.StorePath -> bool,
+    query_nar_hash: nix_store.store_path.StorePath -> nix_util.hash.Hash fails E,
+    fetch_nar: nix_store.store_path.StorePath -> Vec<u8> fails E,
 ) -> Vec<nix_util.source_accessor.DirEntry> fails { RemoteFsError, E } {
     let (acc, rest) = fetch<E>(mut a, path, is_valid, query_nar_hash, fetch_nar)?
     acc.read_directory(rest) catch {
@@ -164,9 +164,9 @@ pub fn RemoteFsAccessor.read_directory<E>(
 pub fn RemoteFsAccessor.read_file<E>(
     mut a: RemoteFsAccessor,
     path: nix_util.canon_path.CanonPath,
-    is_valid: (nix_store.store_path.StorePath) -> bool,
-    query_nar_hash: (nix_store.store_path.StorePath) -> nix_util.hash.Hash fails E,
-    fetch_nar: (nix_store.store_path.StorePath) -> Vec<u8> fails E,
+    is_valid: nix_store.store_path.StorePath -> bool,
+    query_nar_hash: nix_store.store_path.StorePath -> nix_util.hash.Hash fails E,
+    fetch_nar: nix_store.store_path.StorePath -> Vec<u8> fails E,
 ) -> Vec<u8> fails { RemoteFsError, E } {
     let (acc, rest) = fetch<E>(mut a, path, is_valid, query_nar_hash, fetch_nar)?
     acc.read_file(rest) catch {
@@ -178,9 +178,9 @@ pub fn RemoteFsAccessor.read_file<E>(
 pub fn RemoteFsAccessor.read_link<E>(
     mut a: RemoteFsAccessor,
     path: nix_util.canon_path.CanonPath,
-    is_valid: (nix_store.store_path.StorePath) -> bool,
-    query_nar_hash: (nix_store.store_path.StorePath) -> nix_util.hash.Hash fails E,
-    fetch_nar: (nix_store.store_path.StorePath) -> Vec<u8> fails E,
+    is_valid: nix_store.store_path.StorePath -> bool,
+    query_nar_hash: nix_store.store_path.StorePath -> nix_util.hash.Hash fails E,
+    fetch_nar: nix_store.store_path.StorePath -> Vec<u8> fails E,
 ) -> str fails { RemoteFsError, E } {
     let (acc, rest) = fetch<E>(mut a, path, is_valid, query_nar_hash, fetch_nar)?
     acc.read_link(rest) catch {

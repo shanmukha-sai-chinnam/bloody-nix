@@ -9,22 +9,40 @@ bloody-nix/
 ├── README.md
 ├── .agents/
 │   ├── hooks.json
+│   ├── agents/
+│   │   ├── package-migrator.md
+│   │   ├── release-notes-reader.md
+│   │   ├── upgrade-reviewer.md
+│   │   └── upgrade-verifier.md
 │   ├── hooks/
+│   │   ├── pre_invocation_drift.py
 │   │   ├── safety_gate.py
-│   │   └── session_context.py
+│   │   ├── session_context.py
+│   │   └── stop_gate.py
+│   ├── rules/
+│   │   ├── upgrade-safety.md
+│   │   └── zero-drift-and-dedup.md
 │   └── skills/
-│       ├── bloody-nix-audit/SKILL.md
-│       ├── port-nix-module/SKILL.md
-│       └── release-and-pages/SKILL.md
+│       ├── blood-code-audit/SKILL.md
+│       ├── blood-upgrade/
+│       │   ├── SKILL.md
+│       │   └── scripts/blood_upgrade_workflow.py
+│       ├── bloodyos-dev/SKILL.md
+│       ├── debug-blood/SKILL.md
+│       ├── plan-and-search/SKILL.md
+│       └── port-nix-module/SKILL.md
 ├── .github/workflows/
+│   ├── blood-release-watch.yml
 │   ├── ci.yml
 │   └── release.yml
+├── plugins/blood-upgrade-kit/
 ├── scripts/
 │   ├── check.sh
 │   ├── test_suite.sh
 │   ├── test_qemu.sh
 │   ├── bootstrap_check.sh
 │   ├── test_hooks.py
+│   ├── verify_stamp.py
 │   ├── build_rootfs.sh
 │   ├── release_artifacts.sh
 │   ├── sync_stats.py
@@ -335,7 +353,7 @@ bloody-nix/
 | `nar_cache` | On-disk `.ls`/`.nar` JSON cache + `Sync` | In-memory `Hash -> NarAccessor` cache (`get_or_insert<E>`, `insert_nar_bytes`) |
 | `logging` / `tee-logger` | Global `logger` ptr, `Activity` RAII, `ProgressBar` TTY, `handleJSONLogMessage` | Exact `ActivityType`/`ResultType` wire IDs, `@nix` JSON encoders, `MemoryLogger`, `TeeLogger` (stdout to first logger only) |
 | `args` | Virtual `Args`/`MultiCommand`/`RootArgs` dispatch, `glob`, `ifstream` shebang | Exact `parse_shebang_content` state machine, `expand_compound_flags`, `Completion`, `needs_completion` |
-| `compression` | `xz`, `bzip2`, `br`, streaming `CompressionSink` | Pure-Blood `std.compress.gzip` + `std.compress.zstd` (zero FFI) with `max_out` limit; others fail `UnsupportedAlgo` |
+| `compression` | `xz`, `bzip2`, streaming `CompressionSink` | Pure-Blood `std.compress.gzip` + `std.compress.zstd` + `pkg/brotli` (zero FFI) with `max_out` limit; others fail `UnsupportedAlgo` |
 | `fs_sink` | `*at`-FD traversal, `fchmod`, `RestoreSinkHooks`, `preallocate-contents`, virtual vtables | Zero-FFI `std.sys.Fs` (`OpenHow.CreateNew`, `create_dir_mode`, `symlink`, `sync`), `RegularFileSink`, `NullFileSystemObjectSink`, `MemorySink` |
 | `file_descriptor` | `retryOnBlock`/`poll`, `fcntl`, `Pipe`/`SelfPipe`, `dupDescriptor`, `closeExtraFDs`, `copy_file_range`, `pty` `EIO` (deferred to Phase 6.2) | Zero-FFI `std.sys.Fs` (`read_full`, binary-safe `read_line`, `write_full`/`write_line`, `drain_fd`, `read_file`, 64 KiB `copy_fd_range`, `open_null_fd`, `sync_descriptor`) + shared `error.io_kind_label` |
 | `file_system` | `chmod`/`chmodIfNeeded`/`chown`, `getcwd` fallback, `setWriteTime`, `O_TMPFILE`/`mkstemp`/`getpid`, `AutoDelete` RAII | Zero-FFI `std.sys.Fs` (`base_name_of`, `is_in_dir`, `canon_path` w/ symlink limit 1024, `abs_path`, `replace_symlink`, `recursive_sync`, `copy_file`, `delete_path`) |

@@ -122,7 +122,7 @@ priv fn set_tag_val(
     let params = [
         bsqlite.OwnedVal.Int(parent),
         bsqlite.OwnedVal.text(name),
-        bsqlite.OwnedVal.Int(ty.to_code().to_i64()),
+        .Int(ty.to_code().to_i64()),
         move val,
     ]
     let _ = d.db.exec_params(
@@ -145,7 +145,7 @@ pub fn EvalCacheDb.set_attrs(
     let uparams = [
         bsqlite.OwnedVal.Int(parent),
         bsqlite.OwnedVal.text(name),
-        bsqlite.OwnedVal.Int(nix_expr.eval_cache.AttrType.FullAttrs.to_code().to_i64()),
+        .Int(nix_expr.eval_cache.AttrType.FullAttrs.to_code().to_i64()),
     ]
     let _ = d.db.exec_params(
         "insert into Attributes(parent, name, type, value) values (?1, ?2, ?3, null) on conflict(parent, name) do update set type = excluded.type, value = excluded.value;",
@@ -156,7 +156,7 @@ pub fn EvalCacheDb.set_attrs(
     let row_id = lookup_rowid(mut d, parent, name)?
     let dparams = [
         bsqlite.OwnedVal.Int(row_id),
-        bsqlite.OwnedVal.Int(nix_expr.eval_cache.AttrType.Missing.to_code().to_i64()),
+        .Int(nix_expr.eval_cache.AttrType.Missing.to_code().to_i64()),
     ]
     let _ = d.db.exec_params(
         "delete from Attributes where parent = ?1 and type = ?2;",
@@ -169,7 +169,7 @@ pub fn EvalCacheDb.set_attrs(
         let iparams = [
             bsqlite.OwnedVal.Int(row_id),
             bsqlite.OwnedVal.text(attrs[i]),
-            bsqlite.OwnedVal.Int(ph_code),
+            .Int(ph_code),
         ]
         let _ = d.db.exec_params(
             "insert or ignore into Attributes(parent, name, type, value) values (?1, ?2, ?3, null);",
@@ -196,7 +196,7 @@ pub fn EvalCacheDb.set_string(
     let params = [
         bsqlite.OwnedVal.Int(parent),
         bsqlite.OwnedVal.text(name),
-        bsqlite.OwnedVal.Int(nix_expr.eval_cache.AttrType.String.to_code().to_i64()),
+        .Int(nix_expr.eval_cache.AttrType.String.to_code().to_i64()),
         bsqlite.OwnedVal.text(value),
         bsqlite.OwnedVal.text(ctx_s),
     ]
@@ -216,7 +216,7 @@ pub fn EvalCacheDb.set_bool(
     name: str,
     value: bool,
 ) -> i64 needs { std.sys.Fs } fails { EvalCacheDbError } {
-    set_tag_val(mut d, parent, name, .Bool, move bsqlite.OwnedVal.Int(if value { 1i64 } else { 0i64 }))?
+    set_tag_val(mut d, parent, name, .Bool, move .Int(if value { 1i64 } else { 0i64 }))?
 }
 
 /// Persists an `Int` attribute.
@@ -226,7 +226,7 @@ pub fn EvalCacheDb.set_int(
     name: str,
     value: i64,
 ) -> i64 needs { std.sys.Fs } fails { EvalCacheDbError } {
-    set_tag_val(mut d, parent, name, .Int, move bsqlite.OwnedVal.Int(value))?
+    set_tag_val(mut d, parent, name, .Int, move .Int(value))?
 }
 
 /// Persists a `ListOfStrings` attribute encoded with `\t` separators.
@@ -246,7 +246,7 @@ pub fn EvalCacheDb.set_missing(
     parent: i64,
     name: str,
 ) -> i64 needs { std.sys.Fs } fails { EvalCacheDbError } {
-    set_tag_val(mut d, parent, name, .Missing, move bsqlite.OwnedVal.Null)?
+    set_tag_val(mut d, parent, name, .Missing, move .Null)?
 }
 
 /// Marks `(parent, name)` as `Failed` (tag 5).
@@ -255,7 +255,7 @@ pub fn EvalCacheDb.set_failed(
     parent: i64,
     name: str,
 ) -> i64 needs { std.sys.Fs } fails { EvalCacheDbError } {
-    set_tag_val(mut d, parent, name, .Failed, move bsqlite.OwnedVal.Null)?
+    set_tag_val(mut d, parent, name, .Failed, move .Null)?
 }
 
 /// Looks up `(parent, name)` and returns `(rowid, CachedValue)`.

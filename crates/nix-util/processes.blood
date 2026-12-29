@@ -35,7 +35,7 @@ pub fn ExecError.message(err: ExecError) -> str {
 pub fn status_ok(status: std.sys.Exit) -> bool {
     match status {
         .Code { code } => code == 0u8
-        .Signal { .. } => false
+        .Signal => false
         .Unknown => false
     }
 }

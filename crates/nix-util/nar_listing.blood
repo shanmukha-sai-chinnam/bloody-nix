@@ -36,7 +36,7 @@ pub enum ShallowNarListing {
 
 priv fn parse_listing_node(data: [u8], mut pos: u64, depth: u64) -> NarListing fails { nix_util.nar.BadArchive } {
     if depth >= nix_util.nar.NAR_MAX_DEPTH {
-        fail nix_util.nar.BadArchive.MaxDepthExceeded
+        fail .MaxDepthExceeded
     }
     nix_util.nar.expect_tag_at(data, mut pos, "(")?
     nix_util.nar.expect_tag_at(data, mut pos, "type")?
@@ -48,17 +48,17 @@ priv fn parse_listing_node(data: [u8], mut pos: u64, depth: u64) -> NarListing f
         if tag == "executable" {
             let marker = nix_util.nar.read_str_at(data, mut pos, 0)?
             if marker.len() != 0 {
-                fail nix_util.nar.BadArchive.ExecutableHasValue
+                fail .ExecutableHasValue
             }
             executable = true
             tag = nix_util.nar.read_str_at(data, mut pos, nix_util.nar.NAR_MAX_TAG)?
         }
         if tag != "contents" {
-            fail nix_util.nar.BadArchive.ExpectedTag { expected: "contents", got: tag }
+            fail .ExpectedTag { expected: "contents", got: tag }
         }
         let size = nix_util.nar.read_u64_at(data, mut pos)?
         if size > data.len() - pos {
-            fail nix_util.nar.BadArchive.Serialise { err: .UnexpectedEof }
+            fail .Serialise { err: .UnexpectedEof }
         }
         let offset = pos
         // Skip file contents without copying or allocating.
@@ -84,16 +84,16 @@ priv fn parse_listing_node(data: [u8], mut pos: u64, depth: u64) -> NarListing f
                 break
             }
             if tag != "entry" {
-                fail nix_util.nar.BadArchive.ExpectedTag { expected: "entry", got: tag }
+                fail .ExpectedTag { expected: "entry", got: tag }
             }
             nix_util.nar.expect_tag_at(data, mut pos, "(")?
             nix_util.nar.expect_tag_at(data, mut pos, "name")?
             let name = nix_util.nar.read_str_at(data, mut pos, nix_util.nar.NAR_MAX_NAME)?
             if nix_util.filename.why_invalid(name).is_some() {
-                fail nix_util.nar.BadArchive.InvalidFilename { name: name }
+                fail .InvalidFilename { name: name }
             }
             if has_prev && !(prev_name < name) {
-                fail nix_util.nar.BadArchive.UnsortedDirectory
+                fail .UnsortedDirectory
             }
             prev_name = name.clone()
             has_prev = true
@@ -113,7 +113,7 @@ priv fn parse_listing_node(data: [u8], mut pos: u64, depth: u64) -> NarListing f
         return .Symlink { target: target }
     }
 
-    fail nix_util.nar.BadArchive.UnknownNodeType { got: node_type }
+    fail .UnknownNodeType { got: node_type }
 }
 
 /// Parses a `nix-archive-1` slice into a `NarListing` recording exact `file_size` and
@@ -121,14 +121,14 @@ priv fn parse_listing_node(data: [u8], mut pos: u64, depth: u64) -> NarListing f
 pub fn parse_nar_listing(data: [u8]) -> NarListing fails { nix_util.nar.BadArchive } {
     let pos: u64 = 0
     let magic = nix_util.nar.read_str_at(data, mut pos, nix_util.nar.NAR_VERSION_MAGIC_1.len()) catch {
-        _ => { fail nix_util.nar.BadArchive.InvalidMagic }
+        _ => { fail .InvalidMagic }
     }
     if magic != nix_util.nar.NAR_VERSION_MAGIC_1 {
-        fail nix_util.nar.BadArchive.InvalidMagic
+        fail .InvalidMagic
     }
     let listing = parse_listing_node(data, mut pos, 0)?
     if pos != data.len() {
-        fail nix_util.nar.BadArchive.TrailingBytes { remaining: data.len() - pos }
+        fail .TrailingBytes { remaining: data.len() - pos }
     }
     listing
 }

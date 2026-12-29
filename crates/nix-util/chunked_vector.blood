@@ -43,7 +43,7 @@ pub struct ChunkedVector<T> {
 /// Fails with `ChunkedVectorError.InvalidConfig` if either argument is `0`.
 pub fn new<T>(chunk_size: u64, max_chunks: u64) -> ChunkedVector<T> fails { ChunkedVectorError } {
     if chunk_size == 0 || max_chunks == 0 {
-        fail ChunkedVectorError.InvalidConfig
+        fail .InvalidConfig
     }
     ChunkedVector {
         chunk_size: chunk_size,
@@ -85,12 +85,12 @@ pub fn ChunkedVector.num_active_chunks<T>(v: ChunkedVector<T>) -> u64 {
 /// Appends `value` without requiring `std.Clone`, returning its assigned index.
 pub fn ChunkedVector.push<T>(mut v: ChunkedVector<T>, move value: T) -> u64 fails { ChunkedVectorError } {
     if v.len == 0xFFFF_FFFF_FFFF_FFFF {
-        fail ChunkedVectorError.Full
+        fail .Full
     }
     let idx = v.len
     let chunk_idx = idx / v.chunk_size
     if chunk_idx >= v.max_chunks {
-        fail ChunkedVectorError.Full
+        fail .Full
     }
     while v.chunks.len() <= chunk_idx {
         v.chunks.push(Vec.with_capacity<T>(v.chunk_size))
@@ -113,7 +113,7 @@ pub fn ChunkedVector.add<T: std.Clone>(
 /// Returns a clone of the element at `idx` (checked port of `operator[]`).
 pub fn ChunkedVector.get<T: std.Clone>(v: ChunkedVector<T>, idx: u64) -> T fails { ChunkedVectorError } {
     if idx >= v.len {
-        fail ChunkedVectorError.IndexOutOfBounds
+        fail .IndexOutOfBounds
     }
     let chunk_idx = idx / v.chunk_size
     let offset = idx % v.chunk_size

@@ -1,0 +1,78 @@
+name: blood-release-watch
+
+on:
+  schedule:
+    # 03:30 UTC == 09:00 Asia/Kolkata
+    - cron: "30 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check-blood-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Read pinned Blood version from ci.yml
+        id: pin
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import pathlib, re
+          text = pathlib.Path(".github/workflows/ci.yml").read_text(encoding="utf-8")
+          m = re.search(r"^\s*BLOOD_VERSION:\s*(\S+)", text, re.M)
+          assert m, "missing BLOOD_VERSION in .github/workflows/ci.yml"
+          print(f"version={m.group(1)}")
+          PY
+
+      - name: Compare against latest anomalyco/blood release
+        id: upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PINNED: ${{ steps.pin.outputs.version }}
+        run: |
+          set -euo pipefail
+          LATEST="$(gh api repos/anomalyco/blood/releases/latest --jq '.tag_name')"
+          URL="$(gh api repos/anomalyco/blood/releases/latest --jq '.html_url')"
+          echo "pinned=$PINNED latest=$LATEST"
+          echo "tag=$LATEST" >> "$GITHUB_OUTPUT"
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+          if [[ "$LATEST" != "$PINNED" ]]; then
+            echo "update=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "update=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Open deduplicated tracking issue for new Blood release
+        if: steps.upstream.outputs.update == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PINNED: ${{ steps.pin.outputs.version }}
+          LATEST: ${{ steps.upstream.outputs.tag }}
+          RELEASE_URL: ${{ steps.upstream.outputs.url }}
+        run: |
+          set -euo pipefail
+          TITLE="chore: upgrade Blood toolchain to ${LATEST}"
+          EXISTING="$(gh issue list --state all --search "\"${TITLE}\" in:title" --json title --jq "[.[] | select(.title == \"${TITLE}\")] | length")"
+          if [[ "$EXISTING" -gt 0 ]]; then
+            echo "issue already exists for ${LATEST}; skipping"
+            exit 0
+          fi
+          BODY="$(cat <<EOF
+          A newer \`anomalyco/blood\` release is available: **${LATEST}** (repo currently pinned at **${PINNED}**).
+
+          - Release: ${RELEASE_URL}
+          - Workflow: run \`/blood-upgrade\` in a dedicated worktree on \`upgrade/blood-${LATEST#v}\` (never push directly to \`main\`).
+
+          ## Upgrade checklist
+          - [ ] Read every release note between \`${PINNED}\` and \`${LATEST}\`, plus \`UPGRADE.md\` and \`api-diff.txt\`.
+          - [ ] Update \`BLOOD_VERSION\`, \`BLOOD_ARCHIVE\`, \`BLOOD_SHA256\` in \`.github/workflows/ci.yml\` and \`package.lock\`.
+          - [ ] Keep crypto/TLS frozen (no unaudited \`pkg/tls\`, \`pkg/crypto\`, \`pkg/jwt\` swaps without approval).
+          - [ ] Run \`./scripts/check.sh --sanitizers\`, \`./scripts/bootstrap_check.sh\`, and \`./scripts/test_qemu.sh\`.
+          - [ ] Open a PR with a walkthrough artifact (ask before merging or releasing).
+          EOF
+          )"
+          gh issue create --title "$TITLE" --body "$BODY"

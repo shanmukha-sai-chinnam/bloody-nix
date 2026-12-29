@@ -47,17 +47,17 @@ test "InterruptState flag, check_interrupt, scoped check, and token callbacks" {
 
 test "std.sys.Signals.Test watcher receives injected signals and classifies them" {
     provide { std.sys.Signals.Test } {
-        let watcher = open_watcher([std.sys.Signal.Int, std.sys.Signal.Term])?
-        let watching = std.sys.Signals.Test.is_watching(std.sys.Signal.Int)
+        let watcher = open_watcher([.Int, .Term])?
+        let watching = std.sys.Signals.Test.is_watching(.Int)
         let first: Result<Option<std.sys.Signal>, SignalError> = try { .Ok(try_recv_signal(watcher)?) } catch { e => .Err(e) }
-        std.sys.Signals.Test.inject(std.sys.Signal.Term)
+        std.sys.Signals.Test.inject(.Term)
         let second: Result<Option<std.sys.Signal>, SignalError> = try { .Ok(try_recv_signal(watcher)?) } catch { e => .Err(e) }
         watcher.close()?
 
         assert watching
         assert first == .Ok(.None)
-        assert second == .Ok(.Some(std.sys.Signal.Term))
-        assert classify_signal(std.sys.Signal.Term) == .Some(.Int)
-        assert classify_signal(std.sys.Signal.Usr1).is_none()
+        assert second == .Ok(.Some(.Term))
+        assert classify_signal(.Term) == .Some(.Int)
+        assert classify_signal(.Usr1).is_none()
     }
 }

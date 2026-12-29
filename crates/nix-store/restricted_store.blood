@@ -34,7 +34,7 @@ pub fn RestrictedStoreError.message(err: RestrictedStoreError) -> str {
     match err {
         .InvalidPath { msg } => msg.clone()
         .Unsupported { op } => "operation '${op}' is not supported by restricted store"
-        .UnsupportedBuildMode { .. } => "unsupported build mode"
+        .UnsupportedBuildMode => "unsupported build mode"
         .StoreDb { err: e } => e.message()
     }
 }

@@ -55,7 +55,7 @@ pub fn create_listening_socket(
     nix_util.file_system.unlink_if_exists(path) catch {
         err => {
             match err {
-                nix_util.file_system.FsError.Io { err: io, .. } => {
+                .Io { err: io, .. } => {
                     fail .Io { op: "unlinking stale socket", err: io }
                 }
                 _ => {

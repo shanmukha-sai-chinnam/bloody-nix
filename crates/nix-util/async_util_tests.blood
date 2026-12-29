@@ -15,10 +15,10 @@ test "is_cancellation_error and is_interruption_error match async/util.cc semant
     assert is_interruption_error(.Cancelled)
     assert !is_interruption_error(.Other)
 
-    assert classify_signal_error(nix_util.signals.SignalError.Interrupted { message: "stop" }) == .Interrupted
-    assert classify_signal_error(nix_util.signals.SignalError.Cancelled { message: "cancel" }) == .Cancelled
+    assert classify_signal_error(.Interrupted { message: "stop" }) == .Interrupted
+    assert classify_signal_error(.Cancelled { message: "cancel" }) == .Cancelled
     assert classify_signal_error(
-        nix_util.signals.SignalError.Io {
+        .Io {
             err: std.sys.IoError { kind: .BrokenPipe, path: "" },
         },
     ) == .Other

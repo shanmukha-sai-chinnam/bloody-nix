@@ -15,21 +15,21 @@ test "scan_bytes, scan_nar, and scan_deep locate store path hash references per 
         entries: [
             nix_util.nar.NarEntry {
                 name: "bin",
-                node: nix_util.nar.NarNode.Regular {
+                node: .Regular {
                     executable: true,
                     contents: std.bytes.of_str("uses /nix/store/11111111111111111111111111111111-depa"),
                 },
             },
             nix_util.nar.NarEntry {
                 name: "clean",
-                node: nix_util.nar.NarNode.Regular {
+                node: .Regular {
                     executable: false,
                     contents: std.bytes.of_str("no refs here"),
                 },
             },
             nix_util.nar.NarEntry {
                 name: "link",
-                node: nix_util.nar.NarNode.Symlink {
+                node: .Symlink {
                     target: "/nix/store/22222222222222222222222222222222-depb/lib",
                 },
             },

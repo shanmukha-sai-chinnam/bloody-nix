@@ -92,7 +92,7 @@ pub fn new<R>(max: u64) -> Pool<R> {
 /// (ports `Pool::incCapacity`).
 pub fn Pool.inc_capacity<R>(mut p: Pool<R>) fails { PoolError } {
     if p.max == 0xFFFF_FFFF_FFFF_FFFF {
-        fail PoolError.CapacityOverflow
+        fail .CapacityOverflow
     }
     p.max = p.max + 1
 }
@@ -101,7 +101,7 @@ pub fn Pool.inc_capacity<R>(mut p: Pool<R>) fails { PoolError } {
 /// (ports `Pool::decCapacity`).
 pub fn Pool.dec_capacity<R>(mut p: Pool<R>) fails { PoolError } {
     if p.max == 0 {
-        fail PoolError.CapacityUnderflow
+        fail .CapacityUnderflow
     }
     p.max = p.max - 1
 }
@@ -143,7 +143,7 @@ pub fn Pool.get<R: std.Storable>(
     validator: R -> bool,
 ) -> PoolHandle<R> fails { PoolError } {
     if p.idle.len() == 0 && p.in_use >= p.max {
-        fail PoolError.Exhausted
+        fail .Exhausted
     }
     while p.idle.len() > 0 {
         let candidate = p.idle.pop() catch {
@@ -152,17 +152,17 @@ pub fn Pool.get<R: std.Storable>(
         if validator(candidate) {
             if p.in_use == 0xFFFF_FFFF_FFFF_FFFF {
                 p.idle.push(move candidate)
-                fail PoolError.CapacityOverflow
+                fail .CapacityOverflow
             }
             p.in_use = p.in_use + 1
             return PoolHandle { value: .Some(move candidate), bad: false }
         }
     }
     if p.in_use >= p.max {
-        fail PoolError.Exhausted
+        fail .Exhausted
     }
     if p.in_use == 0xFFFF_FFFF_FFFF_FFFF {
-        fail PoolError.CapacityOverflow
+        fail .CapacityOverflow
     }
     p.in_use = p.in_use + 1
     let created = factory()
