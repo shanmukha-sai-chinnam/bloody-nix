@@ -326,10 +326,10 @@ Goal: complete only the minimal components required for a self-contained, blazin
   - **Tests & CI:** unit test for `format_reload_wire` + live `bloody-switch rebuild --reload` ↔ `bloody-init --ctl-serve` integration test inside `tests/os/run.sh` (runs in `os-e2e` CI).
   - **Benchmark:** live rebuild + control-socket reload latency recorded in `docs/benchmarks.md`.
 - [ ] **J.2 Writable Blood-native `nix-daemon` RPC ops (`worker_protocol 1.38`)**:
-  - **J.2a `Op.AddTextToStore` (`8`) *(done)* & `Op.AddToStoreNar` (`39`) *(pending)*:** `AddTextToStore` writes validated files into store + registers rows in `sqlite_store` (rejects traversal, NUL, bad refs; Unix-pair tested). `AddToStoreNar` deferred until framed-source wire decoder is verified against upstream `daemon.cc`.
+  - **J.2a `Op.AddTextToStore` (`8`) & `Op.AddToStoreNar` (`39`) *(done)*:** writes validated files and framed NAR streams (`proto >= 1.23`, `FramedSource` drained on error, SHA-256 + size verified before disk/DB, atomic sibling staging, untrusted `ultimate`/`repair` guards, trusted `repair` rollback) into store + registers rows in `sqlite_store`.
   - **J.2b `Op.VerifyStore` (`35`) & `Op.OptimiseStore` (`34`) *(done)*:** verifies `ValidPaths` existence/NAR hash + reuses `nix_store_os.optimise_store` (clean, tampered, missing, and hard-link dedup Unix-pair tested).
   - **J.2c `Op.CollectGarbage` (`20`) & `Op.FindRoots` (`14`) *(done)*:** combines temp roots, `<store_dir>/gcroots`, and `local_gc.find_runtime_roots`; deletes referrers-before-references via `store_db` reachability + `posix_fs_canonicalise.make_writable_tree` + `delete_path` with trailing `obsolete: u64` wire parity (`daemon.cc:831`) and path/liveness safety guards.
-  - **J.2d `Op.BuildDerivation` (`36`):** wire `nix_builder.local_builder` / `sandbox_runner` for on-host hermetic builds without C++ `nix`.
+  - **J.2d `Op.BuildDerivation` (`36`) *(deferred — crate cycle)*:** `nix_builder` depends on `nix_store_os` solely for `posix_fs_canonicalise`, blocking `nix_store_os -> nix_builder`. Next step: move `posix_fs_canonicalise` to `nix_util_os` (or inject a builder callback) and wire `sandbox_runner` + binary `BasicDerivation`/`BuildResult` codecs.
   - **Tests & CI:** Unix-pair unit tests in `daemon_server_tests.blood` + live C++ `nix 2.35.6` interop in `tests/integration/run.sh` (`verify` CI).
   - **Benchmark:** `nix store add` / `verify` vs `bloody-nix-store` RPC latency.
 - [x] **J.3 Stdin pipelines & POSIX flags in `bloody-coreutils`** *(zero C FFI)*:

@@ -23,8 +23,8 @@
 
 ## Highlights
 
-- **176 modules · 412 / 412 library tests** (`432 / 432` total workspace tests) across 7 library crates (`nix_util`, `nix_util_os`, `nix_store`, `nix_store_os`, `nix_expr`, `nix_builder`, `nix_fetchers`), `78` builtins, and zero C FFI in the pure crates.
-- **Verified parity** vs `nix 2.35.6` — Blood-native `nix-daemon` RPC (`worker_protocol 1.38`), pure-Blood `bsqlite` DBs, `gzip`/`zstd`/`brotli`/`xz` compression, exact NAR/SRI hashes, and `diff_fuzz.py` parity.
+- **176 modules · 413 / 413 library tests** (`433 / 433` total workspace tests) across 7 library crates (`nix_util`, `nix_util_os`, `nix_store`, `nix_store_os`, `nix_expr`, `nix_builder`, `nix_fetchers`), `78` builtins, and zero C FFI in the pure crates.
+- **Verified parity** vs `nix 2.35.6` — 19-op Blood-native `nix-daemon` RPC (`worker_protocol 1.38`), pure-Blood `bsqlite` DBs, `gzip`/`zstd`/`brotli`/`xz` compression, exact NAR/SRI hashes, and `diff_fuzz.py` parity.
 - **Vanilla BloodyOS** — only the Nix, minimal `nixpkgs`, and NixOS layers needed to boot a declarative, reproducible base OS in Blood (`20M` WSL2 tarball, QEMU Linux `6.18.68` in `~3s`, stdin-pipelined zero-FFI `bloody-coreutils`, kernel `unshare`+`pivot_root` sandbox builder, `bloody-init` live control socket, **6/6 bit-for-bit** double-bootstrap on Blood `0.0.26`).
 
 ## Benchmarks (Blood `0.0.26` vs C++ / GNU)
