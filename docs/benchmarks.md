@@ -31,7 +31,8 @@ Measured via standalone Blood `0.0.26` scratch harness (single `--release` run; 
 | Workload | Baseline | Blood `0.0.26` `std` | Ratio / Decision |
 |---|---:|---:|---|
 | `base64` encode (`200 × 4 KiB`, `200` allocs) | 1.06 ms *(hand-rolled)* | **0.05 ms** *(`std.enc.base64_str`)* | **20.9× faster — adopted** |
-| `4,096` `[u8; 32]` index (`10k` lookups) | 6.14 ms *(linear scan)* | **0.17 ms** *(`std.MmapTable`, `264 ns` open, `197 KB`)* | **35.3× faster — candidate for store cache index** |
+| `4,096` `[u8; 32]` index (`10k` lookups) | 6.14 ms *(linear scan)* | **0.17 ms** *(`std.MmapTable`, `264 ns` open, `197 KB`)* | **35.3× faster — adopted (`nix_store_os.mmap_index`)** |
+| `1,024` `[u8; 32]` index (`2k` lookups) | — | **34.5 µs** *(`std.MmapTable`, `191 ns` open, `50,248 B`, `17 ns/op`)* | **Adopted in `nix_store_os.mmap_index`** |
 | `1 MiB` Nix32 ref scan (`12,336` hits, `0` allocs) | **0.53 ms** *(right-to-left skip)* | 3.60 ms *(`std.bytes.ByteSet.find_first_not`)* | **6.8× slower — kept scalar** |
 | `50k` alloc + read | **13.6 µs** *(`Vec`)* | 15.1 µs *(`std.arena.Arena`)* | **Tied — kept `Vec` arenas** |
 
