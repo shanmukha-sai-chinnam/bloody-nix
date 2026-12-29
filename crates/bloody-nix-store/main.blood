@@ -10,12 +10,13 @@ namespace bloody_nix_store
 //   bloody-nix-store query-valid-paths [--substitute] <store-path>...
 //   bloody-nix-store nar-hash [--type md5|sha1|sha256|sha512|blake3] <store-path>
 //   bloody-nix-store fetch-cache [--store DIR] [--trusted-key NAME:BASE64]... [--no-check-sigs] <cache-dir> <hash-part>
+//   bloody-nix-store daemon --socket <path> --db <path> [--store DIR] [--max-clients N]
 //   bloody-nix-store --version | --help
 
 pub const VERSION: str = "bloody-nix-store 0.1.0 (Blood 0.0.26, worker_protocol 1.38)"
 
 priv fn usage() -> str {
-    "usage:\n  bloody-nix-store ping\n  bloody-nix-store is-valid <store-path>\n  bloody-nix-store path-info [--json] <store-path>\n  bloody-nix-store query-valid-paths [--substitute] <store-path>...\n  bloody-nix-store nar-hash [--type md5|sha1|sha256|sha512|blake3] <store-path>\n  bloody-nix-store fetch-cache [--store DIR] [--trusted-key NAME:BASE64]... [--no-check-sigs] <cache-dir> <hash-part>\n  bloody-nix-store --version | --help"
+    "usage:\n  bloody-nix-store ping\n  bloody-nix-store is-valid <store-path>\n  bloody-nix-store path-info [--json] <store-path>\n  bloody-nix-store query-valid-paths [--substitute] <store-path>...\n  bloody-nix-store nar-hash [--type md5|sha1|sha256|sha512|blake3] <store-path>\n  bloody-nix-store fetch-cache [--store DIR] [--trusted-key NAME:BASE64]... [--no-check-sigs] <cache-dir> <hash-part>\n  bloody-nix-store daemon --socket <path> --db <path> [--store DIR] [--max-clients N]\n  bloody-nix-store --version | --help"
 }
 
 priv fn json_escape(s: str) -> str fails { std.Malformed } {
@@ -384,6 +385,55 @@ fn main() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio, std
         let sp_str = cfg.print_store_path(res.store_path)
         let sri = res.nar_hash.to_str(.SRI, true)
         std.sys.Stdio.write_out("fetched ${sp_str} -> ${res.unpacked_path} (narSize=${res.nar_size}, narHash=${sri})\n")?
+        return 0u8
+    }
+
+    if cmd == "daemon" {
+        let sock_path: Option<str> = .None
+        let db_path: Option<str> = .None
+        let store_dir = cfg.store_dir.clone()
+        let max_clients: u64 = 0u64
+        let di: u64 = 1u64
+        while di < args.len() {
+            let a = args[di]
+            if a == "--socket" && di + 1u64 < args.len() {
+                sock_path = .Some(args[di + 1u64].clone())
+                di += 2u64
+            } else if a == "--db" && di + 1u64 < args.len() {
+                db_path = .Some(args[di + 1u64].clone())
+                di += 2u64
+            } else if a == "--store" && di + 1u64 < args.len() {
+                store_dir = args[di + 1u64].clone()
+                di += 2u64
+            } else if a == "--max-clients" && di + 1u64 < args.len() {
+                let .Some(n) = nix_util.util.string_to_u64(args[di + 1u64]) else {
+                    std.sys.Stdio.eprintln("error: invalid --max-clients value '${args[di + 1u64]}'")
+                    return 1u8
+                }
+                max_clients = n
+                di += 2u64
+            } else {
+                std.sys.Stdio.eprintln("error: unexpected argument '${a}'")
+                return 1u8
+            }
+        }
+        let .Some(sp) = sock_path else {
+            std.sys.Stdio.eprintln("error: daemon requires --socket <path>")
+            return 1u8
+        }
+        let .Some(dp) = db_path else {
+            std.sys.Stdio.eprintln("error: daemon requires --db <path>")
+            return 1u8
+        }
+        let s_cfg = nix_store.store_dir_config.StoreDirConfig { store_dir: store_dir }
+        let d_cfg = nix_store_os.daemon_server.default_config(s_cfg)
+        let served = nix_store_os.daemon_server.serve_daemon(sp, dp, d_cfg, max_clients) catch {
+            err => {
+                std.sys.Stdio.eprintln("error: ${err.message()}")
+                return 1u8
+            }
+        }
+        std.sys.Stdio.write_out("served ${served} client(s)\n")?
         return 0u8
     }
 

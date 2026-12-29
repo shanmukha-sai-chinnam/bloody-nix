@@ -88,7 +88,7 @@ pub fn DaemonConn.close(move c: DaemonConn) needs { std.sys.Fs } fails { DaemonE
     }
 }
 
-priv fn read_u64_le_fd(fd: std.os.Fd) -> u64 needs { std.os.Libc } fails { DaemonError } {
+pub fn read_u64_le_fd(fd: std.os.Fd) -> u64 needs { std.os.Libc } fails { DaemonError } {
     let raw = nix_util_os.stream_descriptor.read_exact_fd(fd, 8u64) catch {
         err => { fail .Stream { err: err } }
     }
@@ -98,7 +98,7 @@ priv fn read_u64_le_fd(fd: std.os.Fd) -> u64 needs { std.os.Libc } fails { Daemo
     }
 }
 
-priv fn read_string_fd(fd: std.os.Fd, field: str) -> str needs { std.os.Libc } fails { DaemonError } {
+pub fn read_string_fd(fd: std.os.Fd, field: str) -> str needs { std.os.Libc } fails { DaemonError } {
     let len = read_u64_le_fd(fd)?
     if len > MAX_DAEMON_FIELD_LEN {
         fail .FieldTooLarge { len: len }
@@ -117,7 +117,7 @@ priv fn read_string_fd(fd: std.os.Fd, field: str) -> str needs { std.os.Libc } f
     }
 }
 
-priv fn read_strings_fd(fd: std.os.Fd, field: str) -> Vec<str> needs { std.os.Libc } fails { DaemonError } {
+pub fn read_strings_fd(fd: std.os.Fd, field: str) -> Vec<str> needs { std.os.Libc } fails { DaemonError } {
     let count = read_u64_le_fd(fd)?
     if count > MAX_DAEMON_FIELD_LEN {
         fail .FieldTooLarge { len: count }

@@ -1,0 +1,113 @@
+namespace nix_store_os.daemon_server
+
+// Tests for Blood-native `nix-daemon` worker server (`worker_protocol 1.38`).
+
+test "daemon_server handshake, IsValidPath, QueryPathInfo, and QueryValidPaths over Unix pair" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.Unix.Live } {
+        let store_cfg = nix_store.store_dir_config.default_config()
+        let srv_cfg = default_config(store_cfg)
+        let db = nix_store_os.sqlite_store.open_memory_rw()?
+        defer nix_store_os.sqlite_store.SqliteStore.close(move db)
+        db.init_schema(true)?
+
+        let sp = store_cfg.parse_store_path("/nix/store/00000000000000000000000000000000-bloody-test")?
+        let missing = store_cfg.parse_store_path("/nix/store/11111111111111111111111111111111-missing")?
+        let nar_h = nix_util.hash.hash_bytes(.SHA256, std.bytes.of_str("bloody").view_of())
+        let info = nix_store.path_info.ValidPathInfo {
+            path: sp.clone(),
+            deriver: .None,
+            nar_hash: nar_h.clone(),
+            references: [],
+            registration_time: 100u64,
+            nar_size: 6u64,
+            ultimate: true,
+            sigs: [],
+            ca: .None,
+        }
+        let _ = db.register_path(store_cfg, info)?
+
+        let (client_fd, server_fd) = std.sys.Unix.pair()?
+        defer std.sys.Fs.close_quiet(move client_fd)
+        defer std.sys.Fs.close_quiet(move server_fd)
+        let proto_c = nix_store.worker_protocol.PROTOCOL_VERSION
+
+        // Real handshake: client sends greeting + features + post, server runs serve_handshake_fd.
+        let c_greet = nix_store.worker_protocol.encode_client_greeting(proto_c)
+        nix_util_os.stream_descriptor.write_all_fd(client_fd, c_greet.view_of())?
+        let empty = Vec.new<str>()
+        let c_feats = nix_store.worker_protocol.encode_client_features(empty.view_of())
+        nix_util_os.stream_descriptor.write_all_fd(client_fd, c_feats.view_of())?
+        let c_post = nix_store.worker_protocol.encode_post_handshake(proto_c)
+        nix_util_os.stream_descriptor.write_all_fd(client_fd, c_post.view_of())?
+        let negotiated = serve_handshake_fd(server_fd, srv_cfg)?
+        assert negotiated == proto_c
+        let s_greet = nix_util_os.stream_descriptor.read_exact_fd(client_fd, 16u64)?
+        assert nix_store.worker_protocol.decode_daemon_greeting(s_greet.view_of())? == proto_c
+        let _s_feats = nix_store_os.uds_remote_store.read_strings_fd(client_fd, "daemon_features")?
+        let s_ver = nix_store_os.uds_remote_store.read_string_fd(client_fd, "daemon_nix_version")?
+        assert s_ver == "bloody-nix-0.3.0"
+        assert nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)? == 1u64
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+
+        // Exercise serve_one_op for IsValidPath (valid + missing), QueryPathInfo, QueryValidPaths, AddTempRoot.
+        let r1 = nix_store.worker_protocol.encode_is_valid_path_request(store_cfg, sp)
+        nix_util_os.stream_descriptor.write_all_fd(client_fd, r1.view_of())?
+        assert serve_one_op(server_fd, proto_c, mut db, srv_cfg)?
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+        assert nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)? == 1u64
+
+        let r2 = nix_store.worker_protocol.encode_is_valid_path_request(store_cfg, missing)
+        nix_util_os.stream_descriptor.write_all_fd(client_fd, r2.view_of())?
+        assert serve_one_op(server_fd, proto_c, mut db, srv_cfg)?
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+        assert nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)? == 0u64
+
+        let r3 = nix_store.worker_protocol.encode_query_path_info_request(store_cfg, sp)
+        nix_util_os.stream_descriptor.write_all_fd(client_fd, r3.view_of())?
+        assert serve_one_op(server_fd, proto_c, mut db, srv_cfg)?
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+        assert nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)? == 1u64
+        let _deriver = nix_store_os.uds_remote_store.read_string_fd(client_fd, "deriver")?
+        let got_hash = nix_store_os.uds_remote_store.read_string_fd(client_fd, "nar_hash")?
+        assert got_hash == nar_h.to_str(.Base16, false)
+        let _refs = nix_store_os.uds_remote_store.read_strings_fd(client_fd, "refs")?
+        assert nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)? == 100u64
+        assert nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)? == 6u64
+        assert nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)? == 1u64
+        let _sigs = nix_store_os.uds_remote_store.read_strings_fd(client_fd, "sigs")?
+        let _ca = nix_store_os.uds_remote_store.read_string_fd(client_fd, "ca")?
+
+        let qpaths: [nix_store.store_path.StorePath; 2] = [sp.clone(), missing.clone()]
+        let r4 = nix_store.worker_protocol_connection.encode_query_valid_paths_req(store_cfg, proto_c, qpaths, false)?
+        nix_util_os.stream_descriptor.write_all_fd(client_fd, r4.view_of())?
+        assert serve_one_op(server_fd, proto_c, mut db, srv_cfg)?
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+        let got_valid = nix_store_os.uds_remote_store.read_strings_fd(client_fd, "valid")?
+        assert got_valid.len() == 1u64
+        assert got_valid[0] == store_cfg.print_store_path(sp)
+
+        let r5 = nix_store.worker_protocol_connection.encode_add_temp_root_req(store_cfg, sp)
+        nix_util_os.stream_descriptor.write_all_fd(client_fd, r5.view_of())?
+        assert serve_one_op(server_fd, proto_c, mut db, srv_cfg)?
+        nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+        assert nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)? == 1u64
+
+        // Unsupported op returns structured STDERR_ERROR instead of crashing.
+        let bad_w = nix_util.serialise.writer_with_capacity(8u64)
+        bad_w.write_u64_le(9999u64)
+        let bad_req = bad_w.into_vec()
+        nix_util_os.stream_descriptor.write_all_fd(client_fd, bad_req.view_of())?
+        assert serve_one_op(server_fd, proto_c, mut db, srv_cfg)?
+        let got_err = try {
+            nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
+            false
+        } catch {
+            nix_store_os.uds_remote_store.DaemonError.RemoteError { message } => message.contains("unsupported op 9999")
+            err => {
+                assert false
+                false
+            }
+        }
+        assert got_err
+    }
+}

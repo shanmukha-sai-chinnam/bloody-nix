@@ -1,0 +1,449 @@
+namespace nix_store_os.daemon_server
+
+// Blood-native `nix-daemon` worker server (Phase H.3).
+//
+// Speaks `worker_protocol` v1.38 over Unix domain sockets backed directly by
+// `nix_store_os.sqlite_store.SqliteStore` and `nix_util.fs_nar.dump_fs_path`.
+//
+// Supported ops:
+// - `Op.SetOptions` (`19`)
+// - `Op.IsValidPath` (`1`)
+// - `Op.QueryPathInfo` (`26`)
+// - `Op.QueryValidPaths` (`31`)
+// - `Op.AddTempRoot` (`11`)
+// - `Op.NarFromPath` (`38`)
+//
+// Reuses:
+// - `nix_store.worker_protocol_connection.{encode_server_greeting, decode_client_greeting}`
+// - `nix_store.worker_protocol.{op_from_wire, protocol_minor, STDERR_LAST, STDERR_ERROR}`
+// - `nix_store_os.uds_remote_store.{read_u64_le_fd, read_string_fd, read_strings_fd}`
+// - `nix_util_os.stream_descriptor.write_all_fd`
+// - `nix_store_os.sqlite_store.SqliteStore`
+
+/// Server configuration for the Blood-native `nix-daemon`.
+@derive(Eq, Show)
+pub struct DaemonServerConfig {
+    pub nix_version: str
+    pub proto_version: u64
+    pub trusted: Option<bool>
+    pub store_cfg: nix_store.store_dir_config.StoreDirConfig
+}
+
+/// Returns the default `DaemonServerConfig` speaking `worker_protocol 1.38`.
+pub fn default_config(store_cfg: nix_store.store_dir_config.StoreDirConfig) -> DaemonServerConfig {
+    DaemonServerConfig {
+        nix_version: "bloody-nix-0.3.0",
+        proto_version: nix_store.worker_protocol.PROTOCOL_VERSION,
+        trusted: .Some(true),
+        store_cfg: store_cfg.clone(),
+    }
+}
+
+/// Errors raised while running the Blood-native daemon server.
+@derive(Eq, Show)
+pub enum DaemonServerError {
+    Io { op: str, err: std.sys.IoError }
+    Stream { err: nix_util_os.stream_descriptor.StreamFdError }
+    Daemon { err: nix_store_os.uds_remote_store.DaemonError }
+    Conn { err: nix_store.worker_protocol_connection.WorkerConnError }
+    Db { err: nix_store_os.sqlite_store.SqliteStoreError }
+    Nar { err: nix_util.fs_nar.FsNarError }
+    BadStorePath { path: str, reason: str }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn DaemonServerError.message(err: DaemonServerError) -> str {
+    match err {
+        .Io { op, err: io } => "${op} (${nix_util.error.io_kind_label(io.kind)}): ${io.path}"
+        .Stream { err: s } => s.message()
+        .Daemon { err: d } => d.message()
+        .Conn { err: c } => c.message()
+        .Db { err: db } => db.message()
+        .Nar { err: n } => n.message()
+        .BadStorePath { path, reason } => "invalid store path '${path}': ${reason}"
+    }
+}
+
+priv fn write_bytes(fd: std.os.Fd, data: [u8]) needs { std.sys.Fs } fails { DaemonServerError } {
+    nix_util_os.stream_descriptor.write_all_fd(fd, data) catch {
+        err => { fail .Stream { err: err } }
+    }
+}
+
+priv fn write_u64_fd(fd: std.os.Fd, v: u64) needs { std.sys.Fs } fails { DaemonServerError } {
+    let w = nix_util.serialise.writer_with_capacity(8u64)
+    w.write_u64_le(v)
+    let buf = w.into_vec()
+    write_bytes(fd, buf.view_of())?
+}
+
+priv fn write_str_fd(fd: std.os.Fd, s: str) needs { std.sys.Fs } fails { DaemonServerError } {
+    let w = nix_util.serialise.writer()
+    w.write_str(s)
+    let buf = w.into_vec()
+    write_bytes(fd, buf.view_of())?
+}
+
+priv fn write_strs_fd(fd: std.os.Fd, xs: [str]) needs { std.sys.Fs } fails { DaemonServerError } {
+    let w = nix_util.serialise.writer()
+    w.write_strings(xs)
+    let buf = w.into_vec()
+    write_bytes(fd, buf.view_of())?
+}
+
+priv fn write_stderr_last(fd: std.os.Fd) needs { std.sys.Fs } fails { DaemonServerError } {
+    write_u64_fd(fd, nix_store.worker_protocol.STDERR_LAST)?
+}
+
+priv fn write_stderr_error(
+    fd: std.os.Fd,
+    proto: u64,
+    msg: str,
+) needs { std.sys.Fs } fails { DaemonServerError } {
+    let w = nix_util.serialise.writer()
+    w.write_u64_le(nix_store.worker_protocol.STDERR_ERROR)
+    if nix_store.worker_protocol.protocol_minor(proto) >= 26u64 {
+        w.write_error(0u64, msg, [])
+    } else {
+        w.write_str(msg)
+        w.write_u64_le(1u64)
+    }
+    let buf = w.into_vec()
+    write_bytes(fd, buf.view_of())?
+}
+
+/// Performs the server half of the `worker_protocol` handshake over `fd`
+/// and returns the negotiated protocol version.
+pub fn serve_handshake_fd(
+    fd: std.os.Fd,
+    cfg: DaemonServerConfig,
+) -> u64 needs { std.os.Libc, std.sys.Fs } fails { DaemonServerError } {
+    let greet = nix_util_os.stream_descriptor.read_exact_fd(fd, 16u64) catch {
+        err => { fail .Stream { err: err } }
+    }
+    let proto = nix_store.worker_protocol_connection.decode_client_greeting(
+        greet.view_of(),
+        cfg.proto_version,
+    ) catch {
+        err => { fail .Conn { err: err } }
+    }
+    let reply = nix_store.worker_protocol_connection.encode_server_greeting(cfg.proto_version)
+    write_bytes(fd, reply.view_of())?
+    let minor = nix_store.worker_protocol.protocol_minor(proto)
+    if minor >= 38u64 {
+        let _client_feats = nix_store_os.uds_remote_store.read_strings_fd(fd, "client_features") catch {
+            err => { fail .Daemon { err: err } }
+        }
+        let empty = Vec.new<str>()
+        write_strs_fd(fd, empty.view_of())?
+    }
+    if minor >= 14u64 {
+        let obey_cpu = nix_store_os.uds_remote_store.read_u64_le_fd(fd) catch {
+            err => { fail .Daemon { err: err } }
+        }
+        if obey_cpu != 0u64 {
+            let _cpu = nix_store_os.uds_remote_store.read_u64_le_fd(fd) catch {
+                err => { fail .Daemon { err: err } }
+            }
+        }
+    }
+    if minor >= 11u64 {
+        let _reserve = nix_store_os.uds_remote_store.read_u64_le_fd(fd) catch {
+            err => { fail .Daemon { err: err } }
+        }
+    }
+    if minor >= 33u64 {
+        write_str_fd(fd, cfg.nix_version)?
+    }
+    if minor >= 35u64 {
+        let raw_trust: u64 = match cfg.trusted {
+            .None => 0u64
+            .Some(true) => 1u64
+            .Some(false) => 2u64
+        }
+        write_u64_fd(fd, raw_trust)?
+    }
+    write_stderr_last(fd)?
+    proto
+}
+
+priv fn write_path_info_body(
+    fd: std.os.Fd,
+    proto: u64,
+    cfg: nix_store.store_dir_config.StoreDirConfig,
+    info: nix_store.path_info.ValidPathInfo,
+) needs { std.sys.Fs } fails { DaemonServerError } {
+    let w = nix_util.serialise.writer()
+    let minor = nix_store.worker_protocol.protocol_minor(proto)
+    if minor >= 17u64 {
+        w.write_u64_le(1u64)
+    }
+    let deriver_str = match info.deriver {
+        .Some(d) => cfg.print_store_path(d)
+        .None => ""
+    }
+    w.write_str(deriver_str)
+    w.write_str(info.nar_hash.to_str(.Base16, false))
+    let ref_strs = Vec.with_capacity<str>(info.references.len())
+    for i in 0..info.references.len() {
+        ref_strs.push(cfg.print_store_path(info.references[i]))
+    }
+    w.write_strings(ref_strs.view_of())
+    w.write_u64_le(info.registration_time)
+    w.write_u64_le(info.nar_size)
+    if minor >= 16u64 {
+        w.write_u64_le(if info.ultimate { 1u64 } else { 0u64 })
+        let sig_strs = Vec.with_capacity<str>(info.sigs.len())
+        for j in 0..info.sigs.len() {
+            sig_strs.push(info.sigs[j].format())
+        }
+        w.write_strings(sig_strs.view_of())
+        let ca_str = match info.ca {
+            .Some(c) => c.render()
+            .None => ""
+        }
+        w.write_str(ca_str)
+    }
+    let buf = w.into_vec()
+    write_bytes(fd, buf.view_of())?
+}
+
+/// Handles a single worker opcode on `fd` using `db`. Returns `true` to keep
+/// serving, or `false` on clean client EOF.
+pub fn serve_one_op(
+    fd: std.os.Fd,
+    proto: u64,
+    mut db: nix_store_os.sqlite_store.SqliteStore,
+    cfg: DaemonServerConfig,
+) -> bool needs { std.os.Libc, std.sys.Fs } fails { DaemonServerError } {
+    let op_raw_opt: Option<u64> = try {
+        let v = nix_store_os.uds_remote_store.read_u64_le_fd(fd) catch {
+            err => { fail .Daemon { err: err } }
+        }
+        .Some(v)
+    } catch {
+        DaemonServerError.Daemon { err: nix_store_os.uds_remote_store.DaemonError.Stream { err: nix_util_os.stream_descriptor.StreamFdError.UnexpectedEof { .. } } } => .None
+        err => { fail err }
+    }
+    let .Some(op_raw) = op_raw_opt else {
+        return false
+    }
+    let op = nix_store.worker_protocol.op_from_wire(op_raw) catch {
+        _ => {
+            write_stderr_error(fd, proto, "unsupported op ${op_raw}")?
+            return true
+        }
+    }
+    let minor = nix_store.worker_protocol.protocol_minor(proto)
+    if op == .SetOptions {
+        for _ in 0u64..12u64 {
+            let _opt = nix_store_os.uds_remote_store.read_u64_le_fd(fd) catch {
+                err => { fail .Daemon { err: err } }
+            }
+        }
+        let n_overrides = nix_store_os.uds_remote_store.read_u64_le_fd(fd) catch {
+            err => { fail .Daemon { err: err } }
+        }
+        if n_overrides > 65536u64 {
+            write_stderr_error(fd, proto, "SetOptions overrides count ${n_overrides} exceeds limit")?
+            return true
+        }
+        for _ in 0u64..n_overrides {
+            let _k = nix_store_os.uds_remote_store.read_string_fd(fd, "override_name") catch {
+                err => { fail .Daemon { err: err } }
+            }
+            let _v = nix_store_os.uds_remote_store.read_string_fd(fd, "override_value") catch {
+                err => { fail .Daemon { err: err } }
+            }
+        }
+        write_stderr_last(fd)?
+        return true
+    }
+    if op == .IsValidPath {
+        let p_str = nix_store_os.uds_remote_store.read_string_fd(fd, "store_path") catch {
+            err => { fail .Daemon { err: err } }
+        }
+        let sp = cfg.store_cfg.parse_store_path(p_str) catch {
+            err => {
+                write_stderr_error(fd, proto, err.message())?
+                return true
+            }
+        }
+        let ok = db.is_valid(cfg.store_cfg, sp) catch {
+            err => { fail .Db { err: err } }
+        }
+        write_stderr_last(fd)?
+        write_u64_fd(fd, if ok { 1u64 } else { 0u64 })?
+        return true
+    }
+    if op == .QueryPathInfo {
+        let p_str = nix_store_os.uds_remote_store.read_string_fd(fd, "store_path") catch {
+            err => { fail .Daemon { err: err } }
+        }
+        let sp = cfg.store_cfg.parse_store_path(p_str) catch {
+            err => {
+                write_stderr_error(fd, proto, err.message())?
+                return true
+            }
+        }
+        let info_opt = db.query_path_info(cfg.store_cfg, sp) catch {
+            err => { fail .Db { err: err } }
+        }
+        match info_opt {
+            .None => {
+                if minor >= 17u64 {
+                    write_stderr_last(fd)?
+                    write_u64_fd(fd, 0u64)?
+                } else {
+                    write_stderr_error(fd, proto, "path '${p_str}' is not valid")?
+                }
+            }
+            .Some(info) => {
+                write_stderr_last(fd)?
+                write_path_info_body(fd, proto, cfg.store_cfg, info)?
+            }
+        }
+        return true
+    }
+    if op == .QueryValidPaths {
+        let raw_paths = nix_store_os.uds_remote_store.read_strings_fd(fd, "paths") catch {
+            err => { fail .Daemon { err: err } }
+        }
+        if minor >= 27u64 {
+            let _sub = nix_store_os.uds_remote_store.read_u64_le_fd(fd) catch {
+                err => { fail .Daemon { err: err } }
+            }
+        }
+        let valid = Vec.new<str>()
+        for i in 0..raw_paths.len() {
+            let sp = cfg.store_cfg.parse_store_path(raw_paths[i]) catch {
+                err => {
+                    write_stderr_error(fd, proto, err.message())?
+                    return true
+                }
+            }
+            let ok = db.is_valid(cfg.store_cfg, sp) catch {
+                err => { fail .Db { err: err } }
+            }
+            if ok {
+                valid.push(cfg.store_cfg.print_store_path(sp))
+            }
+        }
+        write_stderr_last(fd)?
+        write_strs_fd(fd, valid.view_of())?
+        return true
+    }
+    if op == .AddTempRoot {
+        let _p_str = nix_store_os.uds_remote_store.read_string_fd(fd, "store_path") catch {
+            err => { fail .Daemon { err: err } }
+        }
+        write_stderr_last(fd)?
+        write_u64_fd(fd, 1u64)?
+        return true
+    }
+    if op == .NarFromPath {
+        let p_str = nix_store_os.uds_remote_store.read_string_fd(fd, "store_path") catch {
+            err => { fail .Daemon { err: err } }
+        }
+        let sp = cfg.store_cfg.parse_store_path(p_str) catch {
+            err => {
+                write_stderr_error(fd, proto, err.message())?
+                return true
+            }
+        }
+        let ok = db.is_valid(cfg.store_cfg, sp) catch {
+            err => { fail .Db { err: err } }
+        }
+        if !ok {
+            write_stderr_error(fd, proto, "path '${p_str}' is not valid")?
+            return true
+        }
+        let nar = nix_util.fs_nar.dump_fs_path(cfg.store_cfg.print_store_path(sp)) catch {
+            err => {
+                write_stderr_error(fd, proto, err.message())?
+                return true
+            }
+        }
+        write_stderr_last(fd)?
+        write_bytes(fd, nar.view_of())?
+        return true
+    }
+    write_stderr_error(fd, proto, "unsupported op ${op_raw}")?
+    true
+}
+
+/// Runs the handshake and serves requests on `fd` until client EOF.
+pub fn serve_client_fd(
+    fd: std.os.Fd,
+    mut db: nix_store_os.sqlite_store.SqliteStore,
+    cfg: DaemonServerConfig,
+) -> u64 needs { std.os.Libc, std.sys.Fs } fails { DaemonServerError } {
+    let proto = serve_handshake_fd(fd, cfg)?
+    let ops: u64 = 0u64
+    while serve_one_op(fd, proto, mut db, cfg)? {
+        ops += 1u64
+    }
+    ops
+}
+
+/// Binds `socket_path` (`0o660`), opens `db_path`, and serves up to
+/// `max_clients` connections (`0` = run forever). Returns total served clients.
+pub fn serve_daemon(
+    socket_path: str,
+    db_path: str,
+    cfg: DaemonServerConfig,
+    max_clients: u64,
+) -> u64 needs { std.os.Libc, std.sys.Fs, std.sys.Unix, std.sys.Stdio } fails { DaemonServerError } {
+    let db = nix_store_os.sqlite_store.open_rw(db_path) catch {
+        err => { fail .Db { err: err } }
+    }
+    let init_err: Option<DaemonServerError> = try {
+        db.init_schema(true)?
+        .None
+    } catch {
+        err => .Some { value: .Db { err: err } }
+    }
+    match init_err {
+        .Some { value: err } => {
+            nix_store_os.sqlite_store.SqliteStore.close(move db)
+            fail err
+        }
+        .None => {}
+    }
+    // Remove stale socket file if present.
+    std.sys.Fs.remove(socket_path) catch {
+        err => {
+            if err.kind != .NotFound {
+                nix_store_os.sqlite_store.SqliteStore.close(move db)
+                fail .Io { op: "removing stale daemon socket", err: err }
+            }
+        }
+    }
+    let listener = std.sys.Unix.listen_with_mode(socket_path, 16i32, 0o660u32) catch {
+        err => {
+            nix_store_os.sqlite_store.SqliteStore.close(move db)
+            fail .Io { op: "listening on daemon socket", err: err }
+        }
+    }
+    let served: u64 = 0u64
+    while max_clients == 0u64 || served < max_clients {
+        let client = std.sys.Unix.accept(listener) catch {
+            err => {
+                std.sys.Fs.close_quiet(move listener)
+                nix_store_os.sqlite_store.SqliteStore.close(move db)
+                fail .Io { op: "accepting daemon client", err: err }
+            }
+        }
+        let _ops = serve_client_fd(client, mut db, cfg) catch {
+            err => {
+                std.sys.Stdio.eprintln("warn: daemon client failed: ${err.message()}")
+                0u64
+            }
+        }
+        std.sys.Fs.close_quiet(move client)
+        served += 1u64
+    }
+    std.sys.Fs.close_quiet(move listener)
+    nix_store_os.sqlite_store.SqliteStore.close(move db)
+    served
+}

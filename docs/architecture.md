@@ -175,6 +175,7 @@ bloody-nix/
     │   ├── sqlite_helpers.blood
     │   ├── sqlite_store.blood
     │   ├── uds_remote_store.blood
+    │   ├── daemon_server.blood
     │   └── *_tests.blood
     ├── nix-util-os/
     │   ├── package.blood

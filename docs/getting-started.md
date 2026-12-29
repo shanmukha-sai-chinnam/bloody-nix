@@ -36,7 +36,7 @@ blood build bloody_nix_hash.main --release -o dist/bloody-nix-hash
 | `nix_fetchers` | Zero-FFI fetchers (`lockfile`, `cache_fetcher`, `nar_bridge`, `castore`) | included in suite |
 | `bloody_nix_hash` | Standalone CLI (`file`, `path`, `convert`; zero C FFI) | 13 / 13 vs `nix 2.35.6` |
 | `bloody_nix_eval` | Standalone CLI (`--expr`, `--file`, `--json`; zero C FFI) | `250/250` diff fuzz vs `nix eval` |
-| `bloody_nix_store` | Standalone CLI (`ping`, `is-valid`, `path-info`, `query-valid-paths`, `nar-hash`, `fetch-cache`) | Exact match vs `nix 2.35.6` + signed cache pull |
+| `bloody_nix_store` | Standalone CLI (`ping`, `is-valid`, `path-info`, `query-valid-paths`, `nar-hash`, `fetch-cache`, `daemon`) | Exact match vs `nix 2.35.6` + Blood daemon & cache pull |
 | `bloody_switch` | Declarative OS manager (`init-etc`, `rebuild`, `switch`, `boot`, `rollback`, `list-generations`, `gc`) | Live WSL2 eval → switch → rollback |
 | `bloody_init` | Minimal PID 1 supervisor (`--boot`, `--plan`, `--check`, `--run`) | Verified in WSL2 & QEMU Linux `6.18.68` |
 
