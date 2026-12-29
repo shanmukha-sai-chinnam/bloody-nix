@@ -1456,6 +1456,49 @@ priv fn apply_primop(
         }
         return .List { items: out }
     }
+    if name == "trace" || name == "traceVerbose" || name == "warn" {
+        let _ = force_whnf(mut vm, args[0])?
+        return force_whnf(mut vm, args[1])?
+    }
+    if name == "break" {
+        return force_whnf(mut vm, args[0])?
+    }
+    if name == "toPath" {
+        let pv = force_whnf(mut vm, args[0])?
+        let (s, _) = coerce_str_with_ctx(pv, span)?
+        return .Path { value: s }
+    }
+    if name == "convertHash" {
+        let av = force_whnf(mut vm, args[0])?
+        let .Attrs { entries } = av else {
+            fail .TypeError { expected: "set", got: av.type_name(), line: span.line, col: span.col }
+        }
+        let .Some(hash_tid) = entries.get_cloned("hash") else {
+            fail .AttrMissing { name: "hash", line: span.line, col: span.col }
+        }
+        let .Some(fmt_tid) = entries.get_cloned("toHashFormat") else {
+            fail .AttrMissing { name: "toHashFormat", line: span.line, col: span.col }
+        }
+        let (hash_s, _) = coerce_str_with_ctx(force_whnf(mut vm, hash_tid)?, span)?
+        let (fmt_s, _) = coerce_str_with_ctx(force_whnf(mut vm, fmt_tid)?, span)?
+        let opt_algo: Option<nix_util.hash.HashAlgorithm> = match entries.get_cloned("hashAlgo") {
+            .Some(algo_tid) => {
+                let (algo_s, _) = coerce_str_with_ctx(force_whnf(mut vm, algo_tid)?, span)?
+                .Some(nix_util.hash.parse_hash_algo(algo_s) catch {
+                    err => { fail .Thrown { message: "convertHash: ${err}" } }
+                })
+            }
+            .None => .None
+        }
+        let to_fmt = nix_util.hash.parse_hash_format(fmt_s) catch {
+            err => { fail .Thrown { message: "convertHash: ${err}" } }
+        }
+        let parsed = nix_util.hash.parse_any(hash_s, opt_algo) catch {
+            err => { fail .Thrown { message: "convertHash: ${err}" } }
+        }
+        let include_algo = to_fmt == .SRI
+        return mk_str_plain(parsed.to_str(to_fmt, include_algo))
+    }
     if name == "hashString" {
         let av = force_whnf(mut vm, args[0])?
         let sv = force_whnf(mut vm, args[1])?
@@ -2909,6 +2952,12 @@ pub fn new_vm_with_lookup(
     register_primop(mut vm, mut builtins, "parseDrvName", 1u64)
     register_primop(mut vm, mut builtins, "splitVersion", 1u64)
     register_primop(mut vm, mut builtins, "hashString", 2u64)
+    register_primop(mut vm, mut builtins, "convertHash", 1u64)
+    register_primop(mut vm, mut builtins, "toPath", 1u64)
+    register_primop(mut vm, mut builtins, "trace", 2u64)
+    register_primop(mut vm, mut builtins, "traceVerbose", 2u64)
+    register_primop(mut vm, mut builtins, "warn", 2u64)
+    register_primop(mut vm, mut builtins, "break", 1u64)
     register_primop(mut vm, mut builtins, "hashFile", 2u64)
     register_primop(mut vm, mut builtins, "findFile", 2u64)
     register_primop(mut vm, mut builtins, "genericClosure", 1u64)
@@ -2928,9 +2977,17 @@ pub fn new_vm_with_lookup(
     register_primop(mut vm, mut builtins, "readDir", 1u64)
     register_primop(mut vm, mut builtins, "import", 1u64)
     let _ = builtins.insert("storeDir", alloc_val(mut vm, mk_str_plain("/nix/store")))
+    let _ = builtins.insert("langVersion", alloc_val(mut vm, .Int { value: 6i64 }))
+    let _ = builtins.insert("nixVersion", alloc_val(mut vm, mk_str_plain("2.35.6")))
+    let _ = builtins.insert("true", alloc_val(mut vm, .Bool { value: true }))
+    let _ = builtins.insert("false", alloc_val(mut vm, .Bool { value: false }))
+    let _ = builtins.insert("null", alloc_val(mut vm, .Null))
+
+    let b_tid = alloc_val(mut vm, .Null)
+    let _ = builtins.insert("builtins", b_tid)
+    vm.thunks[b_tid.id.to_u64()] = .Evaluated { val: .Attrs { entries: builtins } }
 
     let root_map = std.BTreeMap.new<str, ThunkId>()
-    let b_tid = alloc_val(mut vm, .Attrs { entries: builtins })
     let _ = root_map.insert("builtins", b_tid)
     register_primop(mut vm, mut root_map, "throw", 1u64)
     register_primop(mut vm, mut root_map, "abort", 1u64)

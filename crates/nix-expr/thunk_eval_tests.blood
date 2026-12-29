@@ -749,3 +749,26 @@ test "thunk_eval: unsafeGetAttrPos (present, missing, nested, inherit, lazy, fil
         }
     }
 }
+
+test "thunk_eval: M1 final constants and pure builtins (convertHash, toPath, trace, warn, break)" {
+    provide { std.sys.SystemFs } {
+        assert eval_str_lazy("builtins.langVersion")? == .Int { value: 6i64 }
+        assert eval_str_lazy("builtins.nixVersion")? == .Str { value: "2.35.6" }
+        assert eval_str_lazy("builtins.true")? == .Bool { value: true }
+        assert eval_str_lazy("builtins.false")? == .Bool { value: false }
+        assert eval_str_lazy("builtins.null")? == .Null
+        assert eval_str_lazy("builtins.builtins.isBool builtins.true")? == .Bool { value: true }
+        assert eval_str_lazy("builtins.trace \"msg\" 42")? == .Int { value: 42i64 }
+        assert eval_str_lazy("builtins.traceVerbose \"msg\" 43")? == .Int { value: 43i64 }
+        assert eval_str_lazy("builtins.warn \"w\" 7")? == .Int { value: 7i64 }
+        assert eval_str_lazy("builtins.break 9")? == .Int { value: 9i64 }
+        assert eval_str_lazy("toString (builtins.toPath \"/a/b\")")? == .Str { value: "/a/b" }
+        assert eval_str_lazy("builtins.convertHash { hash = \"0000000000000000000000000000000000000000000000000000000000000000\"; hashAlgo = \"sha256\"; toHashFormat = \"sri\"; }")? == .Str {
+            value: "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        }
+        assert eval_str_lazy("builtins.convertHash { hash = \"sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=\"; toHashFormat = \"base16\"; }")? == .Str {
+            value: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        }
+        assert is_thrown("builtins.convertHash { hash = \"nope\"; hashAlgo = \"sha256\"; toHashFormat = \"sri\"; }")
+    }
+}
