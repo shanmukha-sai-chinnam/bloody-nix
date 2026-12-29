@@ -18,7 +18,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase D | Fetchers, lockfiles & signed binary cache client (`crates/nix-fetchers`, `nar-bridge`, `castore`) | Complete (zero C FFI; TCP/TLS wrapper optional) |
 | Phase E | Declarative OS modules & atomic generations (`crates/bloody-switch`, `os/modules/`) | Complete |
 | Phase F | Minimal bootable OS (`crates/bloody-init`, `os/pkgs/`, `os/targets/`, `scripts/build_rootfs.sh`) | Complete (WSL2 tarball + QEMU rootfs/initramfs) |
-| Phase G | Double-bootstrap self-hosting & chaos/sandbox test matrix (`tests/os/run.sh`) | WSL2 & QEMU booted (double-bootstrap pending) |
+| Phase G | Double-bootstrap self-hosting & chaos/sandbox test matrix (`tests/os/run.sh`) | Complete (WSL2, QEMU & 5/5 bit-for-bit self-hosting) |
 
 ## Easy — Pure Logic (18 / 18 files · 3,136 C++ lines)
 
@@ -294,12 +294,12 @@ Goal: a NixOS-feature-complete OS whose control plane runs **100% in Blood** ins
 - **F.2 Package manifest & targets:** `os/pkgs/default.nix` (`19` minimal BloodyOS packages), `os/targets/qemu-x86_64/config.nix` (`qcow2`), and `os/targets/wsl-x86_64/config.nix` (`tar.gz`), all evaluated natively by `bloody-nix-eval` vs `nix 2.35.6`.
 - **F.3 Deterministic rootfs & image assembler:** `scripts/build_rootfs.sh` builds all 5 control-plane binaries (`bloody-nix-{hash,eval,store}`, `bloody-switch`, `bloody-init`), self-builds generation 1 `/etc` via `bloody-switch rebuild` from `os/targets/$TARGET/config.nix` (incl. `fstab`, `nsswitch.conf`, `profile` with `SSL_CERT_FILE`, and `generateResolvConf = true`), bundles static `busybox` `/bin/sh`, readable `mount`, GNU `coreutils`, `grep`/`sed`/`awk`/`find`/`xargs`/`tar`/`gzip`, `curl`, `ip`, TLS CA bundle, glibc NSS DNS modules, and ELF runtime libraries, sets `/tmp` to `1777`, rewrites staging symlinks to rootfs-relative targets, validates `services.tsv` via `bloody-init --check`, and outputs deterministic `bloodyos-wsl-x86_64.tar.gz` / `bloodyos-qemu-x86_64.tar.gz` + `qemu.args` (+ `bloodyos-initramfs.cpio.gz` when `cpio` is installed) with verified `SHA256SUMS`.
 
-### Phase G — Self-Hosting & Hardening *(in progress)*
+### Phase G — Self-Hosting & Hardening *(complete)*
 - [x] `tests/os/run.sh` (double-build `wsl-x86_64` SHA-256 determinism, symlink/mode audit, extracted `bloody-nix-eval` vs `nix 2.35.6`, rapid `switch`/`rollback`/`boot`/`gc` chaos cycle, negative/escape checks, isolated `unshare -rU chroot` self-containment test).
 - [x] Windows-host `wsl --import BloodyOS` live boot verified (`busybox ash` as default user `bloody`, HTTPS `curl`, `ip`, self-built gen 1, mutation `rebuild -> rollback`).
 - [x] External Linux `6.18.68` `bzImage` QEMU boot smoke test verified (`-cpu max`, `rdinit=/sbin/bloody-stage1`, `control-plane: with exit code 0 -> ServiceState.Stopped`, `BloodyOS init ready (PID 1)`, live `# ` serial shell in `2.97s`).
 - [x] Blood `0.0.23` CLI & build/RSS benchmarks updated vs `nix 2.35.6` in [docs/benchmarks.md](benchmarks.md) (`eval` `0.69` vs `17.90 ms`, `hash path` `0.63` vs `17.04 ms`, `store ping` `3.76` vs `22.37 ms`).
-- [ ] Double-bootstrap self-hosting (build `bloody-nix-*` inside BloodyOS and verify identical hashes).
+- [x] Double-bootstrap self-hosting verified via `scripts/bootstrap_check.sh` (all 5 binaries rebuilt inside isolated BloodyOS chroot on Blood `0.0.26` with **5/5 bit-for-bit identical SHA-256s** vs Stage 1).
 
 ### Deferred
 - Non-Linux platform backends (`darwin/` `140`, `freebsd/` `125`, `windows/` `1,805`).

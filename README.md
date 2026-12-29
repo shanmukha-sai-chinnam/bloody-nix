@@ -34,7 +34,7 @@
 | Phase 1–5 | `libutil` foundations, CI, SHA-256/NAR, benchmarks, `bloody-nix-hash` | Complete |
 | Phase 6 | 6.1–6.6 `nix_util` (`80`) · `nix_util_os` (`11`) · `nix_store` (`44`) · `nix_store_os` (`8`) · `nix_expr` (`23`) · `nix_builder` (`4`) · `nix_fetchers` (`4`) · `bloody-nix-eval` | 174 modules · 405 / 405 tests |
 | Phase A–F | Store/DBs/daemon RPC, lazy eval, builder, fetchers, `bloody-switch`, `bloody-init`, `build_rootfs.sh` | Complete |
-| Phase G | `tests/os/run.sh`, live WSL2 + QEMU Linux `6.18.68` boot | WSL2 & QEMU booted (double-bootstrap pending) |
+| Phase G | `tests/os/run.sh`, WSL2 + QEMU Linux `6.18.68` boot, `scripts/bootstrap_check.sh` | Complete (5/5 bit-for-bit self-hosting) |
 
 ## Quick Start
 

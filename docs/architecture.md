@@ -23,6 +23,7 @@ bloody-nix/
 │   ├── check.sh
 │   ├── test_suite.sh
 │   ├── test_qemu.sh
+│   ├── bootstrap_check.sh
 │   ├── test_hooks.py
 │   ├── build_rootfs.sh
 │   ├── release_artifacts.sh
