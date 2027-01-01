@@ -878,3 +878,185 @@ pub fn apply_sed_text(input: str, cmds: [SedCmd], suppress_print: bool) -> str f
     let joined = nix_util.strings.concat_sep("\n", out.view_of())
     if has_trailing_nl { "${joined}\n" } else { joined }
 }
+
+/// Options parsed for `cmp`.
+@derive(Copy, Eq, Show)
+pub struct CmpOptions {
+    pub silent: bool
+    pub list_bytes: bool
+    pub max_bytes: Option<u64>
+}
+
+/// Outcome of comparing two byte streams with `cmp`.
+@derive(Eq, Show)
+pub enum CmpOutcome {
+    Equal
+    Differ { byte_pos: u64, line_no: u64, detail: str }
+    Eof { shorter: str, after_bytes: u64, after_lines: u64 }
+}
+
+/// Parses `cmp` flags (`-s`, `-l`, `-n N`) and returns `(opts, files)`.
+pub fn parse_cmp_flags(args: [str]) -> (CmpOptions, Vec<str>) fails { bloody_coreutils.ops.CoreError } {
+    let silent = false
+    let list_bytes = false
+    let max_bytes: Option<u64> = .None
+    let files = Vec.new<str>()
+    let i: u64 = 0u64
+    let end_flags = false
+    while i < args.len() {
+        let a = args[i]
+        if !end_flags && a == "--" {
+            end_flags = true
+            i += 1u64
+            continue
+        }
+        if !end_flags && a == "-s" {
+            silent = true
+            i += 1u64
+            continue
+        }
+        if !end_flags && a == "-l" {
+            list_bytes = true
+            i += 1u64
+            continue
+        }
+        if !end_flags && a == "-n" {
+            if i + 1u64 >= args.len() {
+                fail invalid_arg("cmp: -n requires a byte count")
+            }
+            let .Some(n) = nix_util.util.string_to_u64(args[i + 1u64]) else {
+                fail invalid_arg("cmp: invalid byte count '${args[i + 1u64]}'")
+            }
+            max_bytes = .Some(n)
+            i += 2u64
+            continue
+        }
+        if !end_flags && (a == "-sl" || a == "-ls") {
+            silent = true
+            list_bytes = true
+            i += 1u64
+            continue
+        }
+        files.push(a.clone())
+        i += 1u64
+    }
+    if files.len() < 1u64 || files.len() > 2u64 {
+        fail invalid_arg("cmp: expected 1 or 2 file operands")
+    }
+    (CmpOptions { silent: silent, list_bytes: list_bytes, max_bytes: max_bytes }, files)
+}
+
+priv fn fmt_octal3(b: u8) -> str {
+    let v = b.to_u64()
+    let d0 = (v / 64u64) % 8u64
+    let d1 = (v / 8u64) % 8u64
+    let d2 = v % 8u64
+    "${d0}${d1}${d2}"
+}
+
+/// Compares two byte slices according to `opts`.
+pub fn compare_bytes(a: [u8], b: [u8], name_a: str, name_b: str, opts: CmpOptions) -> CmpOutcome {
+    let limit = match opts.max_bytes {
+        .Some(n) => n
+        .None => if a.len() > b.len() { a.len() } else { b.len() }
+    }
+    let min_len = if a.len() < b.len() { a.len() } else { b.len() }
+    let cmp_len = if min_len < limit { min_len } else { limit }
+    let line_no: u64 = 1u64
+    let lines = Vec.new<str>()
+    let first_byte: u64 = 0u64
+    let first_line: u64 = 1u64
+    let differed = false
+    for i in 0u64..cmp_len {
+        let ba = a[i]
+        let bb = b[i]
+        if ba != bb {
+            if !differed {
+                differed = true
+                first_byte = i + 1u64
+                first_line = line_no
+            }
+            if opts.silent && !opts.list_bytes {
+                return .Differ { byte_pos: first_byte, line_no: first_line, detail: "" }
+            }
+            if opts.list_bytes {
+                lines.push("${i + 1u64} ${fmt_octal3(ba)} ${fmt_octal3(bb)}\n")
+            } else {
+                let msg = "${name_a} ${name_b} differ: byte ${i + 1u64}, line ${line_no}\n"
+                return .Differ { byte_pos: i + 1u64, line_no: line_no, detail: msg }
+            }
+        }
+        if ba == 10u8 {
+            line_no += 1u64
+        }
+    }
+    if a.len() != b.len() && min_len < limit {
+        let shorter = if a.len() < b.len() { name_a.clone() } else { name_b.clone() }
+        if opts.list_bytes && differed {
+            let body = nix_util.strings.concat_sep("", lines.view_of())
+            return .Differ { byte_pos: first_byte, line_no: first_line, detail: body }
+        }
+        return .Eof { shorter: shorter, after_bytes: min_len, after_lines: line_no - 1u64 }
+    }
+    if differed {
+        let body = nix_util.strings.concat_sep("", lines.view_of())
+        return .Differ { byte_pos: first_byte, line_no: first_line, detail: body }
+    }
+    .Equal
+}
+
+/// Splits `xargs` input into argument tokens (NUL-delimited when `nul_sep` is true,
+/// otherwise whitespace-delimited with single/double quote and backslash support).
+pub fn split_xargs_tokens(input: [u8], nul_sep: bool) -> Vec<str> {
+    let out = Vec.new<str>()
+    if nul_sep {
+        let cur = std.bytes.Bytes.new()
+        for i in 0u64..input.len() {
+            let b = input[i]
+            if b == 0u8 {
+                if cur.len() > 0u64 {
+                    out.push(cur.into_str_lossy())
+                    cur = std.bytes.Bytes.new()
+                }
+            } else {
+                cur.push_byte(b)
+            }
+        }
+        if cur.len() > 0u64 {
+            out.push(cur.into_str_lossy())
+        }
+        return out
+    }
+    let i: u64 = 0u64
+    while i < input.len() {
+        while i < input.len() && (input[i] == 32u8 || input[i] == 9u8 || input[i] == 10u8 || input[i] == 13u8) {
+            i += 1u64
+        }
+        if i >= input.len() {
+            break
+        }
+        let cur = std.bytes.Bytes.new()
+        while i < input.len() && input[i] != 32u8 && input[i] != 9u8 && input[i] != 10u8 && input[i] != 13u8 {
+            let b = input[i]
+            if b == 39u8 || b == 34u8 {
+                let q = b
+                i += 1u64
+                while i < input.len() && input[i] != q {
+                    cur.push_byte(input[i])
+                    i += 1u64
+                }
+                if i < input.len() {
+                    i += 1u64
+                }
+            } else if b == 92u8 && i + 1u64 < input.len() {
+                cur.push_byte(input[i + 1u64])
+                i += 2u64
+            } else {
+                cur.push_byte(b)
+                i += 1u64
+            }
+        }
+        out.push(cur.into_str_lossy())
+    }
+    out
+}

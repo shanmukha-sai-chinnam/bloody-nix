@@ -224,12 +224,12 @@ test "parse_gzip_flags, gzip/gunzip round-trip, suffixes, and invalid data error
     }
     assert bad_flag
 
-    assert gzip_output_path("notes.txt") == "notes.txt.gz"
-    assert gunzip_output_path("notes.txt.gz")? == "notes.txt"
-    assert gunzip_output_path("pkg.tgz")? == "pkg.tar"
+    assert compress_output_path(.Gzip, "notes.txt") == "notes.txt.gz"
+    assert decompress_output_path(.Gzip, "notes.txt.gz")? == "notes.txt"
+    assert decompress_output_path(.Gzip, "pkg.tgz")? == "pkg.tar"
 
     let bad_suffix = try {
-        let _ = gunzip_output_path("notes.txt")?
+        let _ = decompress_output_path(.Gzip, "notes.txt")?
         false
     } catch {
         bloody_coreutils.ops.CoreError.InvalidArg { .. } => true
@@ -239,13 +239,13 @@ test "parse_gzip_flags, gzip/gunzip round-trip, suffixes, and invalid data error
     assert bad_suffix
 
     let payload = std.bytes.of_str("gzip round-trip gzip round-trip gzip round-trip 12345")
-    let compressed = gzip_bytes(payload.view_of())?
-    let restored = gunzip_bytes(compressed.view_of())?
+    let compressed = compress_bytes(.Gzip, payload.view_of())?
+    let restored = decompress_bytes(.Gzip, compressed.view_of())?
     assert std.text.from_utf8_slice(restored.view_of())? == "gzip round-trip gzip round-trip gzip round-trip 12345"
 
     let corrupt: [u8] = [31u8, 139u8, 8u8, 0u8, 255u8, 255u8, 0u8]
     let bad_gz = try {
-        let _ = gunzip_bytes(corrupt)?
+        let _ = decompress_bytes(.Gzip, corrupt)?
         false
     } catch {
         bloody_coreutils.ops.CoreError.InvalidArg { .. } => true
@@ -253,4 +253,17 @@ test "parse_gzip_flags, gzip/gunzip round-trip, suffixes, and invalid data error
         bloody_coreutils.ops.CoreError.Utf8 { .. } => false
     }
     assert bad_gz
+
+    let xzb = compress_bytes(.Xz, payload.view_of())?
+    assert std.text.from_utf8_slice(decompress_bytes(.Xz, xzb.view_of())?.view_of())? == "gzip round-trip gzip round-trip gzip round-trip 12345"
+    assert compress_output_path(.Xz, "a.txt") == "a.txt.xz"
+    assert decompress_output_path(.Xz, "a.txt.xz")? == "a.txt"
+    assert decompress_output_path(.Xz, "a.txz")? == "a.tar"
+
+    let zsb = compress_bytes(.Zstd, payload.view_of())?
+    assert std.text.from_utf8_slice(decompress_bytes(.Zstd, zsb.view_of())?.view_of())? == "gzip round-trip gzip round-trip gzip round-trip 12345"
+    assert compress_output_path(.Zstd, "a.txt") == "a.txt.zst"
+    assert decompress_output_path(.Zstd, "a.txt.zst")? == "a.txt"
+    assert decompress_output_path(.Zstd, "a.zstd")? == "a"
+    assert decompress_output_path(.Zstd, "a.tzst")? == "a.tar"
 }

@@ -159,7 +159,7 @@ if command -v unshare >/dev/null 2>&1 && command -v chroot >/dev/null 2>&1 && un
       run_chroot_probe "$tool --version" unshare -rU chroot "$EX" "/bin/$tool" --version
     fi
   done
-  for applet in tar gzip gunzip zcat echo true false pwd cat ls mkdir rm cp mv ln touch stat basename dirname head tail wc sha256sum readlink grep printenv env which hostname uname id sort uniq seq cut tee tr diff find sed; do
+  for applet in tar gzip gunzip zcat xz unxz xzcat zstd unzstd zstdcat echo true false pwd cat ls mkdir rmdir rm cp mv ln chmod touch stat basename dirname head tail wc sha256sum readlink realpath grep printenv env which hostname uname id sort uniq seq cut tee tr yes diff cmp find sed xargs; do
     test -L "$EX/bin/$applet" || { echo "FAIL: /bin/$applet is not a symlink" >&2; exit 1; }
     test "$(readlink "$EX/bin/$applet")" = "bloody-coreutils" || { echo "FAIL: /bin/$applet does not point to bloody-coreutils" >&2; exit 1; }
   done
@@ -176,11 +176,23 @@ if command -v unshare >/dev/null 2>&1 && command -v chroot >/dev/null 2>&1 && un
     /bin/gzip -c /tmp/cu-arch-src/hello.txt > /tmp/cu-hello.txt.gz
     test "$(/bin/gunzip -c /tmp/cu-hello.txt.gz)" = "bloody-tar-payload"
     test "$(/bin/zcat /tmp/cu-hello.txt.gz)" = "bloody-tar-payload"
+    /bin/xz -c /tmp/cu-arch-src/hello.txt > /tmp/cu-hello.txt.xz
+    test "$(/bin/xzcat /tmp/cu-hello.txt.xz)" = "bloody-tar-payload"
+    /bin/zstd -c /tmp/cu-arch-src/hello.txt > /tmp/cu-hello.txt.zst
+    test "$(/bin/zstdcat /tmp/cu-hello.txt.zst)" = "bloody-tar-payload"
     /bin/find /tmp/cu-arch-src -type f -name "*.txt" | grep -q "nested\.txt$"
     /bin/diff -u /tmp/cu-arch-src/hello.txt /tmp/cu-arch-dst/hello.txt
     ! /bin/diff -q /tmp/cu-arch-src/hello.txt /tmp/cu-arch-src/sub/nested.txt >/dev/null
     test "$(/bin/sed "s/payload/blood/" /tmp/cu-arch-src/hello.txt)" = "bloody-tar-blood"
-    rm -rf /tmp/cu-arch-src /tmp/cu-arch-dst /tmp/cu-arch.tar.gz /tmp/cu-hello.txt.gz
+    /bin/cmp -s /tmp/cu-arch-src/hello.txt /tmp/cu-arch-dst/hello.txt
+    ! /bin/cmp -s /tmp/cu-arch-src/hello.txt /tmp/cu-arch-src/sub/nested.txt
+    test "$(printf "alpha beta\n" | /bin/xargs -n 1 /bin/echo)" = "alpha
+beta"
+    /bin/mkdir -p /tmp/cu-rd/a/b
+    (cd /tmp && /bin/rmdir -p cu-rd/a/b)
+    test ! -e /tmp/cu-rd
+    test "$(/bin/realpath /etc/hostname)" = "$(/bin/readlink /etc/hostname)"
+    rm -rf /tmp/cu-arch-src /tmp/cu-arch-dst /tmp/cu-arch.tar.gz /tmp/cu-hello.txt.gz /tmp/cu-hello.txt.xz /tmp/cu-hello.txt.zst
   '
   if [[ -x "$EX/bin/awk" ]]; then
     run_chroot_probe "awk" unshare -rU chroot "$EX" /bin/awk 'BEGIN { exit 0 }'

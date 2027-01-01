@@ -702,17 +702,23 @@ pub fn extract_tar_to_dir(
     extracted
 }
 
-/// Compresses raw bytes using gzip (`nix_util.compression.compress`).
-pub fn gzip_bytes(data: [u8]) -> Vec<u8> fails { bloody_coreutils.ops.CoreError } {
-    nix_util.compression.compress(.Gzip, data) catch {
+/// Compresses raw bytes using `algo` (`nix_util.compression.compress`).
+pub fn compress_bytes(
+    algo: nix_util.compression_algo.CompressionAlgo,
+    data: [u8],
+) -> Vec<u8> fails { bloody_coreutils.ops.CoreError } {
+    nix_util.compression.compress(algo, data) catch {
         err => { fail invalid_arg(err.message()) }
     }
 }
 
-/// Decompresses gzip bytes with `nix_util.compression.DEFAULT_MAX_OUT` cap.
-pub fn gunzip_bytes(data: [u8]) -> Vec<u8> fails { bloody_coreutils.ops.CoreError } {
+/// Decompresses bytes using `algo` with `nix_util.compression.DEFAULT_MAX_OUT` cap.
+pub fn decompress_bytes(
+    algo: nix_util.compression_algo.CompressionAlgo,
+    data: [u8],
+) -> Vec<u8> fails { bloody_coreutils.ops.CoreError } {
     nix_util.compression.decompress_with_limit(
-        .Gzip,
+        algo,
         data,
         nix_util.compression.DEFAULT_MAX_OUT,
     ) catch {
@@ -720,18 +726,64 @@ pub fn gunzip_bytes(data: [u8]) -> Vec<u8> fails { bloody_coreutils.ops.CoreErro
     }
 }
 
-/// Computes the output filename for `gzip <path>`.
-pub fn gzip_output_path(path: str) -> str {
-    "${path}.gz"
+/// Computes the output filename for compressing `path` with `algo`.
+pub fn compress_output_path(
+    algo: nix_util.compression_algo.CompressionAlgo,
+    path: str,
+) -> str {
+    match algo {
+        .Xz => "${path}.xz"
+        .Zstd => "${path}.zst"
+        .Brotli => "${path}.br"
+        .Gzip => "${path}.gz"
+        .None => path.clone()
+        _ => path.clone()
+    }
 }
 
-/// Computes the output filename for `gunzip <path>`.
-pub fn gunzip_output_path(path: str) -> str fails { bloody_coreutils.ops.CoreError } {
-    if path.ends_with(".gz") && path.len() > 3u64 {
-        return path[0u64..(path.len() - 3u64)].clone()
+/// Computes the output filename for decompressing `path` with `algo`.
+pub fn decompress_output_path(
+    algo: nix_util.compression_algo.CompressionAlgo,
+    path: str,
+) -> str fails { bloody_coreutils.ops.CoreError } {
+    match algo {
+        .Gzip => {
+            if path.ends_with(".gz") && path.len() > 3u64 {
+                return path[0u64..(path.len() - 3u64)].clone()
+            }
+            if path.ends_with(".tgz") && path.len() > 4u64 {
+                return "${path[0u64..(path.len() - 4u64)]}.tar"
+            }
+            fail invalid_arg("'${path}': unknown suffix -- ignored")
+        }
+        .Xz => {
+            if path.ends_with(".xz") && path.len() > 3u64 {
+                return path[0u64..(path.len() - 3u64)].clone()
+            }
+            if path.ends_with(".txz") && path.len() > 4u64 {
+                return "${path[0u64..(path.len() - 4u64)]}.tar"
+            }
+            fail invalid_arg("'${path}': unknown suffix -- ignored")
+        }
+        .Zstd => {
+            if path.ends_with(".zst") && path.len() > 4u64 {
+                return path[0u64..(path.len() - 4u64)].clone()
+            }
+            if path.ends_with(".zstd") && path.len() > 5u64 {
+                return path[0u64..(path.len() - 5u64)].clone()
+            }
+            if path.ends_with(".tzst") && path.len() > 5u64 {
+                return "${path[0u64..(path.len() - 5u64)]}.tar"
+            }
+            fail invalid_arg("'${path}': unknown suffix -- ignored")
+        }
+        .Brotli => {
+            if path.ends_with(".br") && path.len() > 3u64 {
+                return path[0u64..(path.len() - 3u64)].clone()
+            }
+            fail invalid_arg("'${path}': unknown suffix -- ignored")
+        }
+        .None => path.clone()
+        _ => path.clone()
     }
-    if path.ends_with(".tgz") && path.len() > 4u64 {
-        return "${path[0u64..(path.len() - 4u64)]}.tar"
-    }
-    fail invalid_arg("'${path}': unknown suffix -- ignored")
 }

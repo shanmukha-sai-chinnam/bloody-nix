@@ -71,6 +71,23 @@ pub fn wc_counts(raw: [u8]) -> (u64, u64) {
     (lines, raw.len())
 }
 
+/// Counts whitespace-delimited words in `raw` bytes (matching POSIX `wc -w`).
+pub fn wc_words(raw: [u8]) -> u64 {
+    let words: u64 = 0u64
+    let in_word = false
+    for i in 0u64..raw.len() {
+        let b = raw[i]
+        let ws = b == 32u8 || b == 9u8 || b == 10u8 || b == 11u8 || b == 12u8 || b == 13u8
+        if ws {
+            in_word = false
+        } else if !in_word {
+            words += 1u64
+            in_word = true
+        }
+    }
+    words
+}
+
 /// Returns lines in `text` containing literal substring `pattern`.
 pub fn grep_literal(text: str, pattern: str) -> Vec<str> {
     let out = Vec.new<str>()
@@ -360,6 +377,88 @@ pub fn parse_octal_mode(s: str) -> u32 fails { CoreError } {
         fail .InvalidArg { msg: "mode out of range '${s}'" }
     }
     acc
+}
+
+/// Applies either an octal mode (`0755`) or comma-separated POSIX symbolic
+/// mode clauses (`+x`, `u+rw,go-w`, `a=rX`) to `cur_mode`.
+pub fn apply_mode_spec(spec: str, cur_mode: u32, is_dir: bool) -> u32 fails { CoreError } {
+    if spec.is_empty() {
+        fail .InvalidArg { msg: "invalid mode ''" }
+    }
+    let first = std.bytes.of_str(spec).view_of()[0]
+    if first >= 48u8 && first <= 55u8 {
+        return parse_octal_mode(spec)?
+    }
+    let mode = cur_mode & 4095u32
+    let clauses = std.text.split(spec, ",")
+    for ci in 0u64..clauses.len() {
+        let clause = clauses[ci]
+        let bv = std.bytes.of_str(clause).view_of()
+        if bv.is_empty() {
+            fail .InvalidArg { msg: "invalid mode '${spec}'" }
+        }
+        let i: u64 = 0u64
+        let who: u32 = 0u32
+        while i < bv.len() {
+            let b = bv[i]
+            if b == 'u' { who = who | 1u32; i += 1u64 }
+            else if b == 'g' { who = who | 2u32; i += 1u64 }
+            else if b == 'o' { who = who | 4u32; i += 1u64 }
+            else if b == 'a' { who = who | 7u32; i += 1u64 }
+            else { break }
+        }
+        if who == 0u32 {
+            who = 7u32
+        }
+        if i >= bv.len() {
+            fail .InvalidArg { msg: "invalid mode '${spec}'" }
+        }
+        while i < bv.len() {
+            let op = bv[i]
+            if op != '+' && op != '-' && op != '=' {
+                fail .InvalidArg { msg: "invalid mode '${spec}'" }
+            }
+            i += 1u64
+            let perm: u32 = 0u32
+            let special: u32 = 0u32
+            while i < bv.len() && bv[i] != '+' && bv[i] != '-' && bv[i] != '=' {
+                let pb = bv[i]
+                if pb == 'r' { perm = perm | 4u32 }
+                else if pb == 'w' { perm = perm | 2u32 }
+                else if pb == 'x' { perm = perm | 1u32 }
+                else if pb == 'X' {
+                    if is_dir || (cur_mode & 73u32) != 0u32 {
+                        perm = perm | 1u32
+                    }
+                } else if pb == 's' {
+                    if (who & 1u32) != 0u32 { special = special | 2048u32 }
+                    if (who & 2u32) != 0u32 { special = special | 1024u32 }
+                } else if pb == 't' {
+                    special = special | 512u32
+                } else {
+                    fail .InvalidArg { msg: "invalid mode '${spec}'" }
+                }
+                i += 1u64
+            }
+            let mask: u32 = 0u32
+            let bits: u32 = special
+            if (who & 1u32) != 0u32 { mask = mask | 448u32; bits = bits | (perm << 6u32) }
+            if (who & 2u32) != 0u32 { mask = mask | 56u32; bits = bits | (perm << 3u32) }
+            if (who & 4u32) != 0u32 { mask = mask | 7u32; bits = bits | perm }
+            if op == '=' {
+                let smask: u32 = 0u32
+                if (who & 1u32) != 0u32 { smask = smask | 2048u32 }
+                if (who & 2u32) != 0u32 { smask = smask | 1024u32 }
+                if who == 7u32 { smask = smask | 512u32 }
+                mode = (mode & (4095u32 ^ (mask | smask))) | bits
+            } else if op == '+' {
+                mode = mode | bits
+            } else {
+                mode = mode & (4095u32 ^ bits)
+            }
+        }
+    }
+    mode
 }
 
 /// Copies a directory tree `src` onto `dst`, merging when `dst` already exists as a directory.
@@ -680,8 +779,86 @@ pub fn sort_lines(text: str, opts: SortOptions) -> str {
     "${nix_util.strings.concat_sep("\n", out.view_of())}\n"
 }
 
+priv fn sort_numeric_key(line: str) -> i64 {
+    let trimmed = nix_util.util.trim(line, " \t")
+    let bv = std.bytes.of_str(trimmed).view_of()
+    if bv.is_empty() {
+        return 0i64
+    }
+    let i: u64 = 0u64
+    let neg = false
+    if bv[0] == '-' {
+        neg = true
+        i = 1u64
+    } else if bv[0] == '+' {
+        i = 1u64
+    }
+    let start = i
+    while i < bv.len() && bv[i] >= 48u8 && bv[i] <= 57u8 {
+        i += 1u64
+    }
+    if i == start {
+        return 0i64
+    }
+    let .Some(mag) = nix_util.util.string_to_u64(trimmed[start..i]) else {
+        return if neg { -9223372036854775807i64 - 1i64 } else { 9223372036854775807i64 }
+    }
+    if neg {
+        if mag >= 9223372036854775808u64 { -9223372036854775807i64 - 1i64 } else { 0i64 - mag.to_i64() }
+    } else {
+        if mag >= 9223372036854775807u64 { 9223372036854775807i64 } else { mag.to_i64() }
+    }
+}
+
+/// Sorts lines numerically by leading decimal integer (matching `sort -n`),
+/// breaking ties lexicographically.
+pub fn sort_lines_numeric(text: str, opts: SortOptions) -> str {
+    if text.is_empty() {
+        return ""
+    }
+    let lines = split_lines(text)
+    lines.sort_by { (a: str, b: str) -> std.Ordering =>
+        let ka = sort_numeric_key(a)
+        let kb = sort_numeric_key(b)
+        if ka < kb { .Less }
+        else if ka > kb { .Greater }
+        else { a.cmp(b) }
+    }
+    if opts.reverse {
+        let rev = Vec.with_capacity<str>(lines.len())
+        let i = lines.len()
+        while i > 0u64 {
+            i -= 1u64
+            rev.push(lines[i].clone())
+        }
+        lines = rev
+    }
+    let out = Vec.new<str>()
+    for j in 0u64..lines.len() {
+        if opts.unique && out.len() > 0u64 && out[out.len() - 1u64] == lines[j] {
+            continue
+        }
+        out.push(lines[j].clone())
+    }
+    "${nix_util.strings.concat_sep("\n", out.view_of())}\n"
+}
+
+/// Options controlling `uniq_lines_filtered`.
+@derive(Copy, Eq, Show)
+pub struct UniqOptions {
+    pub show_count: bool
+    pub only_dup: bool
+    pub only_uniq: bool
+}
+
 /// Collapses adjacent duplicate lines in `text` (optionally prefixing counts).
 pub fn uniq_lines(text: str, show_count: bool) -> str {
+    uniq_lines_filtered(text, UniqOptions { show_count: show_count, only_dup: false, only_uniq: false })
+}
+
+/// Collapses adjacent duplicate lines with `-c` (count), `-d` (repeated only),
+/// and `-u` (unique only) filters.
+pub fn uniq_lines_filtered(text: str, opts: UniqOptions) -> str {
     if text.is_empty() {
         return ""
     }
@@ -694,12 +871,21 @@ pub fn uniq_lines(text: str, show_count: bool) -> str {
         while i + count < lines.len() && lines[i + count] == cur {
             count += 1u64
         }
-        if show_count {
-            out.push("${count} ${cur}")
-        } else {
-            out.push(cur.clone())
+        let keep = if opts.only_dup && opts.only_uniq { false }
+            else if opts.only_dup { count > 1u64 }
+            else if opts.only_uniq { count == 1u64 }
+            else { true }
+        if keep {
+            if opts.show_count {
+                out.push("${count} ${cur}")
+            } else {
+                out.push(cur.clone())
+            }
         }
         i += count
+    }
+    if out.is_empty() {
+        return ""
     }
     "${nix_util.strings.concat_sep("\n", out.view_of())}\n"
 }
