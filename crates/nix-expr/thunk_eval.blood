@@ -43,6 +43,7 @@ pub enum LazyEvalError {
     EmptyList
     DepthExceeded
     InvalidRegex { err: nix_util.regex_util.RegexError }
+    EvalFailed { message: str }
 }
 
 /// Formats a human-readable diagnostic message for `err`.
@@ -64,6 +65,7 @@ pub fn LazyEvalError.message(err: LazyEvalError) -> str {
         .EmptyList => "list is empty"
         .DepthExceeded => "maximum evaluation depth exceeded"
         .InvalidRegex { err: r } => r.message()
+        .EvalFailed { message } => "error: ${message}"
     }
 }
 
@@ -1639,7 +1641,7 @@ priv fn apply_primop(
         let sv = force_whnf(mut vm, args[0])?
         let (s, _) = coerce_str_with_ctx(sv, span)?
         let parsed = nix_expr.json_value.from_json_str(s) catch {
-            err => { fail .Thrown { message: "${err}" } }
+            err => { fail .EvalFailed { message: "${err}" } }
         }
         return lazy_from_strict(mut vm, parsed)
     }
@@ -1647,7 +1649,7 @@ priv fn apply_primop(
         let sv = force_whnf(mut vm, args[0])?
         let (s, _) = coerce_str_with_ctx(sv, span)?
         let parsed = toml.parse_with(s, .V1_0) catch {
-            err => { fail .Thrown { message: "while parsing TOML: ${err.msg} (line ${err.line}, col ${err.col})" } }
+            err => { fail .EvalFailed { message: "while parsing TOML: ${err.msg} (line ${err.line}, col ${err.col})" } }
         }
         return lazy_from_toml(mut vm, parsed)?
     }
@@ -1665,6 +1667,10 @@ priv fn apply_primop(
             return .Null
         }
         let file_name = vm.ast_files[pos_ast_id.to_u64()].clone()
+        // Matches C++ Nix EvalState::mkPos: non-file (<string>) origins yield null.
+        if file_name == "<string>" {
+            return .Null
+        }
         let out = std.BTreeMap.new<str, ThunkId>()
         let _ = out.insert("column", alloc_val(mut vm, .Int { value: pos_span.col.to_i64() }))
         let _ = out.insert("file", alloc_val(mut vm, mk_str_plain(file_name)))
@@ -2791,7 +2797,7 @@ priv fn lazy_from_strict(mut vm: Vm, v: nix_expr.value.Value) -> LazyVal {
 priv fn check_toml_no_nul(s: str) fails { LazyEvalError } {
     let bytes = std.bytes.of_str(s)
     if nix_util.strings.contains_byte(bytes.view_of(), 0u8) {
-        fail .Thrown { message: "while parsing TOML: string must not contain a NUL byte" }
+        fail .EvalFailed { message: "while parsing TOML: string must not contain a NUL byte" }
     }
 }
 
@@ -2804,7 +2810,7 @@ priv fn lazy_from_toml(mut vm: Vm, v: toml.Value) -> LazyVal fails { LazyEvalErr
         .Int { v: n } => .Int { value: n }
         .Float { v: x } => {
             if std.f64.is_nan(x) || std.f64.is_infinite(x) {
-                fail .Thrown { message: "while parsing TOML: non-finite float values are not supported" }
+                fail .EvalFailed { message: "while parsing TOML: non-finite float values are not supported" }
             }
             let raw: str = ""
             std.text.push_f64_shortest(mut raw, x)
@@ -2812,7 +2818,7 @@ priv fn lazy_from_toml(mut vm: Vm, v: toml.Value) -> LazyVal fails { LazyEvalErr
         }
         .Bool { v: b } => .Bool { value: b }
         .DateTime { raw, .. } => {
-            fail .Thrown { message: "while parsing TOML: dates and times are not supported (got '${raw}')" }
+            fail .EvalFailed { message: "while parsing TOML: dates and times are not supported (got '${raw}')" }
         }
         .Array { items } => {
             let out = Vec.with_capacity<ThunkId>(items.len())
