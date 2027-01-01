@@ -145,7 +145,7 @@ if command -v unshare >/dev/null 2>&1 && command -v chroot >/dev/null 2>&1 && un
       run_chroot_probe "$tool --version" unshare -rU chroot "$EX" "/bin/$tool" --version
     fi
   done
-  for applet in tar gzip gunzip zcat; do
+  for applet in tar gzip gunzip zcat echo true false pwd cat ls mkdir rm cp mv ln touch stat basename dirname head tail wc sha256sum readlink grep printenv env which hostname uname id sort uniq seq cut tee tr diff find sed; do
     test -L "$EX/bin/$applet" || { echo "FAIL: /bin/$applet is not a symlink" >&2; exit 1; }
     test "$(readlink "$EX/bin/$applet")" = "bloody-coreutils" || { echo "FAIL: /bin/$applet does not point to bloody-coreutils" >&2; exit 1; }
   done
@@ -162,6 +162,10 @@ if command -v unshare >/dev/null 2>&1 && command -v chroot >/dev/null 2>&1 && un
     /bin/gzip -c /tmp/cu-arch-src/hello.txt > /tmp/cu-hello.txt.gz
     test "$(/bin/gunzip -c /tmp/cu-hello.txt.gz)" = "bloody-tar-payload"
     test "$(/bin/zcat /tmp/cu-hello.txt.gz)" = "bloody-tar-payload"
+    /bin/find /tmp/cu-arch-src -type f -name "*.txt" | grep -q "nested\.txt$"
+    /bin/diff -u /tmp/cu-arch-src/hello.txt /tmp/cu-arch-dst/hello.txt
+    ! /bin/diff -q /tmp/cu-arch-src/hello.txt /tmp/cu-arch-src/sub/nested.txt >/dev/null
+    test "$(/bin/sed "s/payload/blood/" /tmp/cu-arch-src/hello.txt)" = "bloody-tar-blood"
     rm -rf /tmp/cu-arch-src /tmp/cu-arch-dst /tmp/cu-arch.tar.gz /tmp/cu-hello.txt.gz
   '
   if [[ -x "$EX/bin/awk" ]]; then

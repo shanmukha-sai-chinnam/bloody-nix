@@ -176,10 +176,14 @@ if CHOSEN_MOUNT="$(pick_mount)"; then
 fi
 
 # Symlink Blood-native argv[0]-dispatched applets to bloody-coreutils.
-# Currently only tar, gzip, gunzip, and zcat implement argv[0] dispatch in
-# crates/bloody-coreutils/main.blood; the remaining 34 commands stay on GNU
-# coreutils (or standalone tools like which) until argv[0] dispatch lands.
-for applet in tar gzip gunzip zcat; do
+# All 40 POSIX-compatible applets run pure Blood; `chmod` remains on GNU
+# coreutils until symbolic mode parsing (`+x`, `-R`) is added.
+for applet in \
+  tar gzip gunzip zcat \
+  echo true false pwd cat ls mkdir rm cp mv ln touch stat \
+  basename dirname head tail wc sha256sum readlink grep \
+  printenv env which hostname uname id sort uniq seq cut tee tr \
+  diff find sed; do
   ln -sfn bloody-coreutils "$BIN_DIR/$applet"
 done
 
