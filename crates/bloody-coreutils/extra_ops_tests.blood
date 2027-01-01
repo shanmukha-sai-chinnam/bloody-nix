@@ -109,3 +109,41 @@ test "sed parses and applies s///, -n p, d, addresses, backrefs, and global flag
     let c6 = parse_sed_scripts(["s/[0-9]+/[&]/g"], true)?
     assert apply_sed_text("a1 b22\n", c6.view_of(), false)? == "a[1] b[22]\n"
 }
+
+test "cmp compares byte slices with -s, -l, -n, and EOF detection" {
+    let (opts, files) = parse_cmp_flags(["-n", "4", "a.bin", "b.bin"])?
+    assert opts.max_bytes == .Some(4u64) && files == ["a.bin", "b.bin"]
+
+    let a = std.bytes.of_str("abcd\nxyz").view_of()
+    let b = std.bytes.of_str("abcd\nxYz").view_of()
+    assert compare_bytes(a, b, "a", "b", opts) == .Equal
+
+    let def = CmpOptions { silent: false, list_bytes: false, max_bytes: .None }
+    assert compare_bytes(a, b, "a", "b", def) == .Differ {
+        byte_pos: 7u64,
+        line_no: 2u64,
+        detail: "a b differ: byte 7, line 2\n",
+    }
+    let short_b = std.bytes.of_str("ab").view_of()
+    assert compare_bytes(a, short_b, "a", "b", def) == .Eof {
+        shorter: "b",
+        after_bytes: 2u64,
+        after_lines: 0u64,
+    }
+    let list_opts = CmpOptions { silent: false, list_bytes: true, max_bytes: .None }
+    assert compare_bytes(
+        std.bytes.of_str("a").view_of(),
+        std.bytes.of_str("b").view_of(),
+        "a",
+        "b",
+        list_opts,
+    ) == .Differ { byte_pos: 1u64, line_no: 1u64, detail: "1 141 142\n" }
+}
+
+test "split_xargs_tokens handles whitespace, quotes, escapes, and NUL" {
+    assert split_xargs_tokens(std.bytes.of_str("  one\ttwo\n\"three four\" five\\ six '7'").view_of(), false)
+        == ["one", "two", "three four", "five six", "7"]
+    assert split_xargs_tokens(std.bytes.of_str("a b\0c\0\0d").view_of(), true)
+        == ["a b", "c", "d"]
+    assert split_xargs_tokens(std.bytes.of_str("   \n\t").view_of(), false).is_empty()
+}
