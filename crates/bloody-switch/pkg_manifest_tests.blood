@@ -6,7 +6,7 @@ test "default_os_packages matches evaluated os/pkgs/default.nix (19 packages)" {
         assert pkgs.len() == 19u64
         validate_manifest(pkgs.view_of())?
 
-        let val = nix_expr.thunk_eval.eval_file_lazy("os/pkgs/default.nix")?
+        let val = nix_expr.thunk_eval.eval_file_lazy("tests/os/fixtures/pkgs/default.nix")?
         let doc = nix_expr.json_value.to_json(val)
         let ver = nix_util.json_utils.get_string(nix_util.json_utils.value_at(doc, "version")?)?
         assert ver == MANIFEST_VERSION

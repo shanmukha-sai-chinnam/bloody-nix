@@ -51,7 +51,7 @@ Single-pass recursive-descent parser producing an arena-indexed `Ast` (`ExprId =
   - Strings, paths & contexts: `toString`, `toPath`, `stringLength`, `substring`, `concatStringsSep`, `replaceStrings`, `match`, `split`, `baseNameOf`, `dirOf`, `compareVersions`, `parseDrvName`, `splitVersion`, `hashString`, `hashFile`, `convertHash`, `placeholder`, `hasContext`, `getContext`, `appendContext`, `unsafeDiscardStringContext`, `storeDir`.
   - Serialization, evaluation & derivations: `toJSON`, `fromJSON`, `fromTOML`, `toXML`, `toFile`, `derivation` (multi-output + transitive `inputMaskDerivation` + `__structuredAttrs`), `derivationStrict`, `unsafeGetAttrPos`, `seq`, `deepSeq`, `tryEval`, `addErrorContext`, `trace`, `traceVerbose`, `warn`, `break`, `throw`, `abort`.
   - Filesystem (enabled via `eval_str_lazy_fs` / `eval_file_lazy`, disabled in pure `eval_str_lazy`): `import` (incl. `default.nix` + caching), `findFile` (`NIX_PATH` `<name>` lookup via `nix_expr.search_path`), `readFile`, `readFileType`, `pathExists`, `readDir`.
-- **`lib/*.nix`:** `lib/trivial.nix`, `lib/lists.nix`, and `lib/attrsets.nix` all evaluate natively via `bloody-nix-eval --file`.
+- **`tests/lib/*.nix`:** `tests/lib/trivial.nix`, `tests/lib/lists.nix`, and `tests/lib/attrsets.nix` all evaluate natively via `bloody-nix-eval --file`.
 
 ## 4. Remaining / Deferred
 

@@ -40,7 +40,7 @@ tar -xzpf "$WORK/stage1-out/bloodyos-wsl-x86_64.tar.gz" -C "$STAGE1"
 echo "==> 2. Stage clean sources + read-only toolchain mounts for Stage 2"
 mkdir -p "$STAGE1/src" "$STAGE1/opt/blood" "$STAGE1/opt/clang-bin" "$STAGE1/tmp/bhome/.cache" "$STAGE1/tmp/stage2"
 # Copy tracked workspace inputs (no dist/, no upstream/, no .git/).
-for item in workspace.blood package.lock crates os spec lib tests scripts; do
+for item in workspace.blood package.lock crates os spec tests scripts; do
   cp -a "$ROOT_DIR/$item" "$STAGE1/src/$item"
 done
 mkdir -p "$STAGE1/tmp/bhome/.cache/blood"

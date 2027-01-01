@@ -6,7 +6,7 @@ test "native wsl config matches evaluated os/targets/wsl-x86_64/config.nix bit-f
         validate_system_config(native_cfg)?
         let native_files = bloody_switch.etc_builder.render_etc_files(native_cfg)?
 
-        let val = nix_expr.thunk_eval.eval_file_lazy("os/targets/wsl-x86_64/config.nix")?
+        let val = nix_expr.thunk_eval.eval_file_lazy("tests/os/fixtures/targets/wsl-x86_64/config.nix")?
         let doc = nix_expr.json_value.to_json(val)
         let nix_cfg = bloody_switch.etc_builder.config_to_system(doc)?
         let nix_files = bloody_switch.etc_builder.render_etc_files(nix_cfg)?
@@ -22,7 +22,7 @@ test "native qemu config matches evaluated os/targets/qemu-x86_64/config.nix bit
         validate_system_config(native_cfg)?
         let native_files = bloody_switch.etc_builder.render_etc_files(native_cfg)?
 
-        let val = nix_expr.thunk_eval.eval_file_lazy("os/targets/qemu-x86_64/config.nix")?
+        let val = nix_expr.thunk_eval.eval_file_lazy("tests/os/fixtures/targets/qemu-x86_64/config.nix")?
         let doc = nix_expr.json_value.to_json(val)
         let nix_cfg = bloody_switch.etc_builder.config_to_system(doc)?
         let nix_files = bloody_switch.etc_builder.render_etc_files(nix_cfg)?

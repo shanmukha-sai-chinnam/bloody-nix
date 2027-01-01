@@ -106,7 +106,13 @@ priv fn fetch_path_result(
     max_unpacked: u64,
 ) -> Result<GitFetchResult, GitFetchError> needs { std.sys.Fs } {
     try {
-        .Ok(fetch_git_to_path(repo_path, rev_spec, dest_dir, expected_nar_hash_sri, max_unpacked)?)
+        .Ok(fetch_git_to_path(GitFetchRequest {
+            repo_path: repo_path.clone(),
+            rev_spec: rev_spec.clone(),
+            dest_dir: dest_dir.clone(),
+            expected_nar_hash_sri: expected_nar_hash_sri.clone(),
+            max_unpacked: max_unpacked,
+        })?)
     } catch {
         err => .Err(err)
     }
@@ -232,7 +238,13 @@ test "git_fetcher resolves HEAD, branch ref, and full OID with exact NAR hash an
 
         // 3. Unpack HEAD to disk with exact expected SRI narHash.
         let dest = tmp.join("out-head")?
-        let disk_res = fetch_git_to_path(repo_root, "HEAD", dest, expected_sri2, DEFAULT_MAX_UNPACKED)?
+        let disk_res = fetch_git_to_path(GitFetchRequest {
+            repo_path: repo_root.clone(),
+            rev_spec: "HEAD",
+            dest_dir: dest.clone(),
+            expected_nar_hash_sri: expected_sri2.clone(),
+            max_unpacked: DEFAULT_MAX_UNPACKED,
+        })?
         assert disk_res.rev_hex == commit2_hex
         assert disk_res.out_path == dest
         assert disk_res.nar_hash == expected_nar2.hash
@@ -255,7 +267,13 @@ test "git_fetcher resolves HEAD, branch ref, and full OID with exact NAR hash an
 
         // 4. Unpack v1 without expected hash (empty string skips hash check).
         let dest_v1 = tmp.join("out-v1")?
-        let disk_v1 = fetch_git_to_path(repo_root, commit1_hex, dest_v1, "", DEFAULT_MAX_UNPACKED)?
+        let disk_v1 = fetch_git_to_path(GitFetchRequest {
+            repo_path: repo_root.clone(),
+            rev_spec: commit1_hex.clone(),
+            dest_dir: dest_v1.clone(),
+            expected_nar_hash_sri: "",
+            max_unpacked: DEFAULT_MAX_UNPACKED,
+        })?
         assert disk_v1.rev_hex == commit1_hex
         assert std.sys.Fs.read_text("${dest_v1}/hello.txt")? == "hello v1\n"
         assert std.sys.Fs.read_link("${dest_v1}/link")? == "hello.txt"

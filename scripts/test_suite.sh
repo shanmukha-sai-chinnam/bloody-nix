@@ -139,8 +139,8 @@ if [[ "$HAS_NIX" -eq 1 ]]; then
     pass_count=$((pass_count + 1))
   done
 
-  echo "==> lib/*.nix parse/eval validation via nix 2.35.6"
-  for lf in lib/*.nix; do
+  echo "==> tests/lib/*.nix parse/eval validation via nix 2.35.6"
+  for lf in tests/lib/*.nix; do
     nix eval --impure --expr "let x = import $ROOT/$lf; in builtins.length (builtins.attrNames x)" >/dev/null
     pass_count=$((pass_count + 1))
   done
