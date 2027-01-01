@@ -53,6 +53,7 @@ priv fn format_zip_error(err: zip.Error) -> str {
             .UnsupportedFlags { bits } => "unsupported zip flags 0x${bits}"
             .SplitArchive => "split multi-disk zip archives are unsupported"
             .CompressionMethod { method } => "unsupported zip compression method ${method}"
+            .Symlink => "zip symlink entry rejected"
         }
         .TooManyEntries { count, limit } => "zip has ${count} entries, exceeding limit ${limit}"
         .ArchiveTooLarge { size, limit } => "zip archive size ${size} exceeds limit ${limit}"
@@ -237,6 +238,7 @@ priv fn zip_read_options(max_unpacked: u64) -> zip.Options {
         max_entry_bytes: max_unpacked,
         max_inflated_bytes: max_unpacked,
         max_inflate_bytes: max_unpacked,
+        validate_paths: false,
     }
 }
 

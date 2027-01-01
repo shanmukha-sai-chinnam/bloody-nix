@@ -39,7 +39,7 @@ test "encode/decode_child_error_pipe round-trips errno and handles empty/truncat
 }
 
 test "create_pipe_cloexec returns distinct non-negative descriptors" {
-    provide { std.sys.ProcSys, std.sys.SystemFs } {
+    provide { std.os.Libc, std.sys.ProcSys, std.sys.SystemFs } {
         let (rfd, wfd) = create_pipe_cloexec()?
         assert rfd >= 0i32
         assert wfd >= 0i32
