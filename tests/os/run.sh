@@ -198,6 +198,8 @@ if command -v unshare >/dev/null 2>&1 && command -v chroot >/dev/null 2>&1 && un
   unshare -rU chroot "$EX" /bin/bloody-coreutils cut -d : -f 1 /etc/passwd | grep -q '^bloody$' || { echo "FAIL: bloody-coreutils cut" >&2; exit 1; }
   unshare -rU chroot "$EX" /bin/bloody-switch list-generations --profile /nix/var/nix/profiles/system | grep -q '^1 (current) -> ' || { echo "FAIL: bloody-switch list-generations" >&2; exit 1; }
   run_chroot_probe "bloody-init --check" unshare -rU chroot "$EX" /sbin/bloody-init --check /etc/bloody/services.tsv
+  unshare -rU chroot "$EX" /sbin/bloody-init --stage1 --dry-run | grep -q '^/bin/mount -t proc -o nosuid,nodev,noexec proc /proc$' || { echo "FAIL: bloody-init --stage1 --dry-run proc mount" >&2; exit 1; }
+  unshare -rU chroot "$EX" /sbin/bloody-init --stage1 --dry-run | grep -q '^exec /bin/sh -i$' || { echo "FAIL: bloody-init --stage1 --dry-run handoff" >&2; exit 1; }
   touch "$EX/dev/null"
   if [[ -x "$EX/bin/ssh" ]]; then
     run_chroot_probe "ssh -V" unshare -rmU bash -c "mount --bind /dev/null '$EX/dev/null' && chroot '$EX' /bin/ssh -V"

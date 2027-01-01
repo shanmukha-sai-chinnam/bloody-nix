@@ -1,0 +1,145 @@
+namespace bloody_init.stage1
+
+// Pure-Blood QEMU initramfs Stage 1 handoff (M3.4).
+//
+// Replaces the legacy `#!/bin/sh` `/sbin/bloody-stage1` shim with a compiled
+// Blood mode inside `bloody-init` (dispatched via `argv[0] == "bloody-stage1"`
+// or `--stage1`). Reuses `bloody_init.supervisor.early_boot_mounts()` and
+// `nix_util_os.linux_namespaces` mount bitflags (zero raw C `extern` symbols).
+
+/// Canonical handoff shell path inside the BloodyOS initramfs rootfs.
+pub const DEFAULT_HANDOFF_SHELL: str = "/bin/sh"
+/// Canonical mount binary path inside the BloodyOS initramfs rootfs.
+pub const DEFAULT_MOUNT_BIN: str = "/bin/mount"
+/// Canonical default `PATH` when PID 1 starts with an empty environment.
+pub const DEFAULT_STAGE1_PATH: str = "/bin:/sbin"
+
+/// Translates `nix_util_os.linux_namespaces` `MS_*` bitflags into a
+/// comma-separated `mount -o` option string.
+pub fn format_mount_opts(flags: u64) -> str {
+    let opts = Vec.new<str>()
+    if (flags & nix_util_os.linux_namespaces.MS_RDONLY) != 0u64 {
+        opts.push("ro")
+    }
+    if (flags & nix_util_os.linux_namespaces.MS_NOSUID) != 0u64 {
+        opts.push("nosuid")
+    }
+    if (flags & nix_util_os.linux_namespaces.MS_NODEV) != 0u64 {
+        opts.push("nodev")
+    }
+    if (flags & nix_util_os.linux_namespaces.MS_NOEXEC) != 0u64 {
+        opts.push("noexec")
+    }
+    if (flags & nix_util_os.linux_namespaces.MS_SYNCHRONOUS) != 0u64 {
+        opts.push("sync")
+    }
+    if (flags & nix_util_os.linux_namespaces.MS_NOATIME) != 0u64 {
+        opts.push("noatime")
+    }
+    if (flags & nix_util_os.linux_namespaces.MS_NODIRATIME) != 0u64 {
+        opts.push("nodiratime")
+    }
+    if (flags & nix_util_os.linux_namespaces.MS_RELATIME) != 0u64 {
+        opts.push("relatime")
+    }
+    if (flags & nix_util_os.linux_namespaces.MS_NOSYMFOLLOW) != 0u64 {
+        opts.push("nosymfollow")
+    }
+    nix_util.strings.concat_sep(",", opts.view_of())
+}
+
+/// Builds the argument list passed to `/bin/mount` for `m`.
+pub fn mount_args_for(m: bloody_init.supervisor.EarlyMount) -> Vec<str> {
+    let args = Vec.new<str>()
+    args.push("-t")
+    args.push(m.fs_type.clone())
+    let opt_str = format_mount_opts(m.flags)
+    if !opt_str.is_empty() {
+        args.push("-o")
+        args.push(opt_str)
+    }
+    args.push(m.source.clone())
+    args.push(m.target.clone())
+    args
+}
+
+/// Formats `mount` commands for dry-run inspection and tests.
+pub fn format_stage1_plan(mounts: [bloody_init.supervisor.EarlyMount]) -> Vec<str> {
+    let lines = Vec.with_capacity<str>(mounts.len() + 1u64)
+    for i in 0u64..mounts.len() {
+        let m = mounts[i]
+        let args = mount_args_for(m)
+        lines.push("${DEFAULT_MOUNT_BIN} ${nix_util.strings.concat_sep(" ", args.view_of())}")
+    }
+    lines.push("exec ${DEFAULT_HANDOFF_SHELL} -i")
+    lines
+}
+
+/// Returns a safe environment list for the Stage 1 handoff shell, preserving
+/// inherited entries and guaranteeing `PATH` is populated.
+pub fn build_handoff_env(base: [(str, str)]) -> Vec<str> {
+    let out = Vec.with_capacity<str>(base.len() + 1u64)
+    let has_path = false
+    for i in 0u64..base.len() {
+        let (k, v) = base[i]
+        if k == "PATH" && !v.is_empty() {
+            has_path = true
+        }
+        out.push("${k}=${v}")
+    }
+    if !has_path {
+        out.push("PATH=${DEFAULT_STAGE1_PATH}")
+    }
+    out
+}
+
+/// Ensures `m.target` exists and attempts to mount `m` via `mount_bin`.
+/// Already-mounted virtual filesystems (non-zero `mount` exit) are tolerated
+/// since kernels may pre-mount `devtmpfs` before `rdinit`.
+pub fn apply_early_mount(
+    mount_bin: str,
+    m: bloody_init.supervisor.EarlyMount,
+) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    std.sys.Fs.make_dir_all(m.target) catch {
+        err => {
+            if err.kind != .Exists {
+                std.sys.Stdio.eprintln("warn: stage1 mkdir '${m.target}' (${nix_util.error.io_kind_label(err.kind)})")
+            }
+        }
+    }
+    let args = mount_args_for(m)
+    let cmd = std.sys.command(mount_bin)
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    for i in 0u64..args.len() {
+        std.sys.arg(mut cmd, args[i])
+    }
+    let res = std.sys.Process.run_status(cmd) catch {
+        err => {
+            std.sys.Stdio.eprintln("warn: stage1 mount spawn '${mount_bin}' (${nix_util.error.io_kind_label(err.kind)})")
+            return ()
+        }
+    }
+    let _ = res
+}
+
+/// Checks whether `argv0` selects Stage 1 mode (`bloody-stage1`).
+pub fn is_stage1_argv0(argv0: str) -> bool {
+    let base = nix_util.file_system.base_name_of(argv0)
+    base == "bloody-stage1"
+}
+
+/// Replaces the current process (PID 1 in QEMU initramfs) with `/bin/sh -i`.
+pub fn exec_handoff_shell(shell_path: str) -> u8 needs { std.sys.Env, std.sys.ProcSys, std.sys.Stdio } {
+    let envp = build_handoff_env(nix_util.environment_variables.get_all_env().view_of())
+    let argv = Vec.with_capacity<str>(2u64)
+    argv.push(shell_path.clone())
+    argv.push("-i")
+    let _ = std.sys.ProcSys.execve(shell_path, argv, envp) catch {
+        errno => {
+            std.sys.Stdio.eprintln("error: stage1 execve '${shell_path}' failed (errno=${errno.code})")
+            return 127u8
+        }
+    }
+    0u8
+}
