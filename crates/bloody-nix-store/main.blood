@@ -13,13 +13,14 @@ namespace bloody_nix_store
 //   bloody-nix-store fetch-archive [--strip-root] [--nar-hash SRI] <archive-path> <dest-dir>
 //   bloody-nix-store fetch-git [--rev REV] [--nar-hash SRI] <repo-path> <dest-dir>
 //   bloody-nix-store build [--store DIR] [--db PATH] [--no-sandbox] <file.nix | file.drv>
+//   bloody-nix-store shell [--store DIR] [--db PATH] [--no-sandbox] [--pure] [--dry-run] [--keep VAR]... [--command CMD] <file.nix|file.drv>...
 //   bloody-nix-store daemon --socket <path> --db <path> [--store DIR] [--max-clients N]
 //   bloody-nix-store --version | --help
 
 pub const VERSION: str = "bloody-nix-store 0.1.0 (Blood 0.0.26, worker_protocol 1.38)"
 
 priv fn usage() -> str {
-    "usage:\n  bloody-nix-store ping\n  bloody-nix-store is-valid <store-path>\n  bloody-nix-store path-info [--json] <store-path>\n  bloody-nix-store query-valid-paths [--substitute] <store-path>...\n  bloody-nix-store nar-hash [--type md5|sha1|sha256|sha512|blake3] <store-path>\n  bloody-nix-store fetch-cache [--store DIR] [--trusted-key NAME:BASE64]... [--no-check-sigs] <cache-dir> <hash-part>\n  bloody-nix-store fetch-archive [--strip-root] [--nar-hash SRI] <archive-path> <dest-dir>\n  bloody-nix-store fetch-git [--rev REV] [--nar-hash SRI] <repo-path> <dest-dir>\n  bloody-nix-store build [--store DIR] [--db PATH] [--no-sandbox] <file.nix | file.drv>\n  bloody-nix-store daemon --socket <path> --db <path> [--store DIR] [--max-clients N]\n  bloody-nix-store --version | --help"
+    "usage:\n  bloody-nix-store ping\n  bloody-nix-store is-valid <store-path>\n  bloody-nix-store path-info [--json] <store-path>\n  bloody-nix-store query-valid-paths [--substitute] <store-path>...\n  bloody-nix-store nar-hash [--type md5|sha1|sha256|sha512|blake3] <store-path>\n  bloody-nix-store fetch-cache [--store DIR] [--trusted-key NAME:BASE64]... [--no-check-sigs] <cache-dir> <hash-part>\n  bloody-nix-store fetch-archive [--strip-root] [--nar-hash SRI] <archive-path> <dest-dir>\n  bloody-nix-store fetch-git [--rev REV] [--nar-hash SRI] <repo-path> <dest-dir>\n  bloody-nix-store build [--store DIR] [--db PATH] [--no-sandbox] <file.nix | file.drv>\n  bloody-nix-store shell [--store DIR] [--db PATH] [--no-sandbox] [--pure] [--dry-run] [--keep VAR]... [--command CMD] <file.nix|file.drv>...\n  bloody-nix-store daemon --socket <path> --db <path> [--store DIR] [--max-clients N]\n  bloody-nix-store --version | --help"
 }
 
 priv fn json_escape(s: str) -> str fails { std.Malformed } {
@@ -501,6 +502,26 @@ fn main() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, s
         }
         std.sys.Stdio.write_out("${out_path}\n")?
         return 0u8
+    }
+
+    if cmd == "shell" {
+        let rest = Vec.with_capacity<str>(args.len() - 1u64)
+        for si in 1u64..args.len() {
+            rest.push(args[si].clone())
+        }
+        let parsed = shell_cmd.parse_shell_args(rest.view_of(), cfg.store_dir) catch {
+            err => {
+                std.sys.Stdio.eprintln("error: ${err.message()}")
+                return 1u8
+            }
+        }
+        let code = shell_cmd.run_shell(parsed) catch {
+            err => {
+                std.sys.Stdio.eprintln("error: ${err.message()}")
+                return 1u8
+            }
+        }
+        return code
     }
 
     if cmd == "daemon" {

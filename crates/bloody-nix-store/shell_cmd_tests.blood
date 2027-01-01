@@ -1,0 +1,65 @@
+namespace bloody_nix_store.shell_cmd
+
+test "parse_shell_args handles flags, -p inputs, --command, and missing input" {
+    let parsed = parse_shell_args(
+        ["--store", "/tmp/s", "--db", "/tmp/d.sqlite", "--no-sandbox", "--pure", "--dry-run", "--keep", "SSL_CERT_FILE", "--command", "echo ok", "-p", "a.nix", "b.drv"],
+        "/nix/store",
+    )?
+    assert parsed.store_dir == "/tmp/s"
+    assert parsed.db_path == .Some("/tmp/d.sqlite")
+    assert parsed.no_sandbox && parsed.pure_env && parsed.dry_run
+    assert parsed.keep_vars == ["SSL_CERT_FILE"]
+    assert parsed.command == .Some("echo ok")
+    assert parsed.inputs == ["a.nix", "b.drv"]
+
+    let missing = try {
+        let _ = parse_shell_args(["--dry-run"], "/nix/store")?
+        false
+    } catch {
+        ShellCmdError.Usage { .. } => true
+        ShellCmdError.Build { .. } => false
+        ShellCmdError.Exec { .. } => false
+    }
+    assert missing
+}
+
+test "build_shell_env prepends store bin dirs and honors --pure and --keep" {
+    let base = [("HOME", "/home/u"), ("SECRET", "nope"), ("KEEP_ME", "yes"), ("PATH", "/usr/local/bin:/bin")]
+    let impure = build_shell_env(base, ["/nix/store/aaa-tool/bin"], false, [])
+    assert impure.contains("SECRET=nope")
+    assert impure.contains("PATH=/nix/store/aaa-tool/bin:/usr/local/bin:/bin")
+    assert impure.contains("IN_BLOODY_SHELL=1")
+
+    let pure_e = build_shell_env(base, ["/nix/store/aaa-tool/bin"], true, ["KEEP_ME"])
+    assert pure_e.contains("HOME=/home/u")
+    assert pure_e.contains("KEEP_ME=yes")
+    assert !pure_e.contains("SECRET=nope")
+    assert pure_e.contains("PATH=/nix/store/aaa-tool/bin:/bin:/usr/bin")
+    assert pure_e.contains("IN_BLOODY_SHELL=1")
+}
+
+test "run_shell realizes a derivation and runs --command and --dry-run" {
+    provide { std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio } {
+        let tmp = std.r#test.TempDir.with_prefix("bnix-shell-")?
+        defer tmp.close_quiet()
+        let store_dir = tmp.join("store")?
+        let db_path = tmp.join("store.sqlite")?
+        let nix_file = tmp.join("tool.nix")?
+        let marker = tmp.join("ran.txt")?
+        let expr = "derivation {\n  name = \"sh-tool\";\n  system = \"x86_64-linux\";\n  builder = \"/bin/sh\";\n  args = [ \"-c\" \"mkdir -p $$out/bin && printf '#!/bin/sh\\necho from-bloody-shell\\n' > $$out/bin/hello-sh && chmod +x $$out/bin/hello-sh\" ];\n}\n"
+        std.sys.Fs.write(nix_file, std.bytes.of_str(expr))?
+
+        let dry = parse_shell_args(
+            ["--store", store_dir.clone(), "--db", db_path.clone(), "--no-sandbox", "--dry-run", "--command", "hello-sh", nix_file.clone()],
+            "/nix/store",
+        )?
+        assert run_shell(dry)? == 0u8
+
+        let exec_args = parse_shell_args(
+            ["--store", store_dir, "--db", db_path, "--no-sandbox", "--command", "hello-sh > ${marker}", nix_file],
+            "/nix/store",
+        )?
+        assert run_shell(exec_args)? == 0u8
+        assert std.sys.Fs.read_text(marker)? == "from-bloody-shell\n"
+    }
+}

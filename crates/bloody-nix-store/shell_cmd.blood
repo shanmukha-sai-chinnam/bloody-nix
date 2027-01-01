@@ -1,0 +1,241 @@
+namespace bloody_nix_store.shell_cmd
+
+// Pure-Blood `bloody-nix-store shell` subcommand (Stage 3 developer UX).
+//
+// Realizes one or more `.nix` / `.drv` derivations by reusing
+// `bloody_nix_store.build_cmd`, prepends each output's `bin/` directory to
+// `PATH`, and launches `--command` (via `/bin/sh -c`) or an interactive shell.
+//
+// Usage:
+//   bloody-nix-store shell [--store DIR] [--db PATH] [--no-sandbox] [--pure] [--dry-run] [--keep VAR]... [--command CMD] <file.nix|file.drv>...
+
+/// Parsed CLI options for `bloody-nix-store shell`.
+@derive(Eq, Show)
+pub struct ShellArgs {
+    pub store_dir: str
+    pub db_path: Option<str>
+    pub no_sandbox: bool
+    pub pure_env: bool
+    pub dry_run: bool
+    pub keep_vars: Vec<str>
+    pub command: Option<str>
+    pub inputs: Vec<str>
+}
+
+/// Errors raised by `bloody-nix-store shell`.
+@derive(Eq, Show)
+pub enum ShellCmdError {
+    Usage { message: str }
+    Build { err: bloody_nix_store.build_cmd.BuildCmdError }
+    Exec { message: str }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn ShellCmdError.message(err: ShellCmdError) -> str {
+    match err {
+        .Usage { message } => message.clone()
+        .Build { err: b } => b.message()
+        .Exec { message } => message.clone()
+    }
+}
+
+/// Parses arguments following the `shell` subcommand name.
+pub fn parse_shell_args(args: [str], default_store_dir: str) -> ShellArgs fails { ShellCmdError } {
+    let store_dir = default_store_dir.clone()
+    let db_path: Option<str> = .None
+    let no_sandbox = false
+    let pure_env = false
+    let dry_run = false
+    let keep_vars = Vec.new<str>()
+    let command: Option<str> = .None
+    let inputs = Vec.new<str>()
+
+    let i: u64 = 0u64
+    let after_ddash = false
+    while i < args.len() {
+        let a = args[i]
+        if after_ddash {
+            inputs.push(a.clone())
+            i += 1u64
+            continue
+        }
+        if a == "--" {
+            after_ddash = true
+            i += 1u64
+        } else if a == "--store" {
+            i += 1u64
+            if i >= args.len() { fail .Usage { message: "--store requires a directory" } }
+            store_dir = args[i].clone()
+            i += 1u64
+        } else if a == "--db" {
+            i += 1u64
+            if i >= args.len() { fail .Usage { message: "--db requires a database path" } }
+            db_path = .Some(args[i].clone())
+            i += 1u64
+        } else if a == "--no-sandbox" {
+            no_sandbox = true
+            i += 1u64
+        } else if a == "--pure" {
+            pure_env = true
+            i += 1u64
+        } else if a == "--dry-run" {
+            dry_run = true
+            i += 1u64
+        } else if a == "--keep" {
+            i += 1u64
+            if i >= args.len() { fail .Usage { message: "--keep requires an environment variable name" } }
+            keep_vars.push(args[i].clone())
+            i += 1u64
+        } else if a == "--command" || a == "-c" {
+            i += 1u64
+            if i >= args.len() { fail .Usage { message: "--command requires a shell command" } }
+            command = .Some(args[i].clone())
+            i += 1u64
+        } else if a == "-p" {
+            i += 1u64
+            if i >= args.len() { fail .Usage { message: "-p requires a .nix or .drv path" } }
+            inputs.push(args[i].clone())
+            i += 1u64
+        } else if a.starts_with("-") {
+            fail .Usage { message: "unknown flag '${a}'" }
+        } else {
+            inputs.push(a.clone())
+            i += 1u64
+        }
+    }
+    if inputs.is_empty() {
+        fail .Usage { message: "shell requires at least one <file.nix|file.drv> input" }
+    }
+    ShellArgs {
+        store_dir: store_dir,
+        db_path: db_path,
+        no_sandbox: no_sandbox,
+        pure_env: pure_env,
+        dry_run: dry_run,
+        keep_vars: keep_vars,
+        command: command,
+        inputs: inputs,
+    }
+}
+
+priv fn should_keep_var(key: str, keep_vars: [str]) -> bool {
+    if key == "HOME" || key == "TERM" || key == "USER" || key == "LOGNAME" || key == "TZ" {
+        return true
+    }
+    for i in 0u64..keep_vars.len() {
+        if keep_vars[i] == key {
+            return true
+        }
+    }
+    false
+}
+
+/// Builds the environment vector for the shell session with `bin_dirs` prepended to `PATH`.
+pub fn build_shell_env(
+    base: [(str, str)],
+    bin_dirs: [str],
+    pure_env: bool,
+    keep_vars: [str],
+) -> Vec<str> {
+    let out = Vec.new<str>()
+    let base_path = ""
+    for i in 0u64..base.len() {
+        let (k, v) = base[i]
+        if k == "PATH" {
+            base_path = v.clone()
+            continue
+        }
+        if k == "IN_BLOODY_SHELL" {
+            continue
+        }
+        if !pure_env || should_keep_var(k, keep_vars) {
+            out.push("${k}=${v}")
+        }
+    }
+    let path_parts = Vec.new<str>()
+    for j in 0u64..bin_dirs.len() {
+        path_parts.push(bin_dirs[j].clone())
+    }
+    if !pure_env && !base_path.is_empty() {
+        path_parts.push(base_path)
+    } else if pure_env {
+        path_parts.push("/bin:/usr/bin")
+    }
+    out.push("PATH=${nix_util.strings.concat_sep(":", path_parts.view_of())}")
+    out.push("IN_BLOODY_SHELL=1")
+    out
+}
+
+/// Realizes all inputs, constructs the shell environment, and either prints the
+/// resolved plan (`--dry-run`) or executes the command/shell.
+pub fn run_shell(parsed: ShellArgs) -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { ShellCmdError } {
+    let bin_dirs = Vec.with_capacity<str>(parsed.inputs.len())
+    for i in 0u64..parsed.inputs.len() {
+        let bargs = bloody_nix_store.build_cmd.BuildArgs {
+            store_dir: parsed.store_dir.clone(),
+            db_path: parsed.db_path.clone(),
+            no_sandbox: parsed.no_sandbox,
+            file_path: parsed.inputs[i].clone(),
+        }
+        let out_path = bloody_nix_store.build_cmd.run_build(bargs) catch {
+            err => { fail .Build { err: err } }
+        }
+        let bin_cand = "${out_path}/bin"
+        let has_bin = std.sys.Fs.exists(bin_cand) catch {
+            std.sys.IoError { .. } => false
+        }
+        if has_bin {
+            bin_dirs.push(bin_cand)
+        } else {
+            bin_dirs.push(out_path)
+        }
+    }
+    let base_env = nix_util.environment_variables.get_all_env()
+    let env_vec = build_shell_env(
+        base_env.view_of(),
+        bin_dirs.view_of(),
+        parsed.pure_env,
+        parsed.keep_vars.view_of(),
+    )
+    let shell_bin = match std.sys.Env.var("SHELL") {
+        .Some(s) => if !parsed.pure_env && !s.is_empty() { s } else { "/bin/sh" }
+        .None => "/bin/sh"
+    }
+    if parsed.dry_run {
+        let path_line = for k in 0u64..env_vec.len() {
+            if env_vec[k].starts_with("PATH=") {
+                break env_vec[k].clone()
+            }
+        } else {
+            "PATH="
+        }
+        let cmd_desc = match parsed.command {
+            .Some(c) => "/bin/sh -c ${c}"
+            .None => shell_bin.clone()
+        }
+        std.sys.Stdio.write_out("${path_line}\nexec ${cmd_desc}\n") catch {
+            err => { fail .Exec { message: "write dry-run output: ${err.path}" } }
+        }
+        return 0u8
+    }
+    let cmd = match parsed.command {
+        .Some(cstr) => {
+            let c = std.sys.command("/bin/sh")
+            std.sys.arg(mut c, "-c")
+            std.sys.arg(mut c, cstr)
+            c
+        }
+        .None => std.sys.command(shell_bin)
+    }
+    cmd.env = .Some(env_vec)
+    cmd.stdout = .Inherit
+    cmd.stderr = .Inherit
+    let res = std.sys.Process.run_status(cmd) catch {
+        err => { fail .Exec { message: "failed to spawn shell '${err.path}': ${nix_util.error.io_kind_label(err.kind)}" } }
+    }
+    match res.status {
+        .Code { code } => code
+        .Signal { number } => 128u8 + number
+        .Unknown => 1u8
+    }
+}
