@@ -8,15 +8,24 @@ set -euo pipefail
 #            bloody-init) from clean sources and verify exact SHA-256 parity
 #            against Stage 1 plus live Stage 2 execution inside BloodyOS.
 #
-# Usage: ./scripts/bootstrap_check.sh [--keep-workdir]
+# Usage: ./scripts/bootstrap_check.sh [--keep-workdir] [--prebuilt-dir DIR]
 
+CALLER_PWD="$PWD"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
 KEEP=0
-if [[ "${1:-}" == "--keep-workdir" ]]; then
-  KEEP=1
-fi
+PREBUILT_DIR=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --keep-workdir) KEEP=1; shift ;;
+    --prebuilt-dir)
+      if [[ "$2" == /* ]]; then PREBUILT_DIR="$2"; else PREBUILT_DIR="$CALLER_PWD/$2"; fi
+      shift 2
+      ;;
+    *) echo "error: unknown flag '$1'" >&2; exit 1 ;;
+  esac
+done
 
 command -v blood >/dev/null 2>&1 || { echo "error: blood not found on PATH" >&2; exit 1; }
 command -v unshare >/dev/null 2>&1 || { echo "error: unshare not found" >&2; exit 1; }
@@ -31,7 +40,11 @@ else
 fi
 
 echo "==> 1. Build Stage 1 BloodyOS rootfs"
-./scripts/build_rootfs.sh --target wsl-x86_64 --out "$WORK/stage1-out" >/dev/null
+if [[ -n "$PREBUILT_DIR" ]]; then
+  ./scripts/build_rootfs.sh --target wsl-x86_64 --prebuilt-dir "$PREBUILT_DIR" --out "$WORK/stage1-out" >/dev/null
+else
+  ./scripts/build_rootfs.sh --target wsl-x86_64 --out "$WORK/stage1-out" >/dev/null
+fi
 
 STAGE1="$WORK/stage1-root"
 mkdir -p "$STAGE1"

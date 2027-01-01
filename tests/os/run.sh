@@ -8,23 +8,37 @@ set -euo pipefail
 #   4. Rapid switch -> switch -> rollback -> boot -> gc chaos cycle
 #   5. Negative/escape checks across bloody-switch, bloody-init, bloody-nix-{eval,hash}
 #
-# Usage: ./tests/os/run.sh [--skip-rebuild]
+# Usage: ./tests/os/run.sh [--skip-rebuild] [--prebuilt-dir DIR]
 
+CALLER_PWD="$PWD"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT_DIR"
 
 SKIP_REBUILD=0
-if [[ "${1:-}" == "--skip-rebuild" ]]; then
-  SKIP_REBUILD=1
-fi
+PREBUILT_DIR=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --skip-rebuild) SKIP_REBUILD=1; shift ;;
+    --prebuilt-dir)
+      if [[ "$2" == /* ]]; then PREBUILT_DIR="$2"; else PREBUILT_DIR="$CALLER_PWD/$2"; fi
+      shift 2
+      ;;
+    *) echo "error: unknown flag '$1'" >&2; exit 1 ;;
+  esac
+done
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/bnix-os-e2e-XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
 if [[ "$SKIP_REBUILD" -eq 0 ]]; then
   echo "==> 1. Double-build determinism check (wsl-x86_64)"
-  ./scripts/build_rootfs.sh --target wsl-x86_64 --out "$WORK/out1" >/dev/null
-  ./scripts/build_rootfs.sh --target wsl-x86_64 --out "$WORK/out2" >/dev/null
+  if [[ -n "$PREBUILT_DIR" ]]; then
+    ./scripts/build_rootfs.sh --target wsl-x86_64 --prebuilt-dir "$PREBUILT_DIR" --out "$WORK/out1" >/dev/null
+    ./scripts/build_rootfs.sh --target wsl-x86_64 --prebuilt-dir "$PREBUILT_DIR" --out "$WORK/out2" >/dev/null
+  else
+    ./scripts/build_rootfs.sh --target wsl-x86_64 --out "$WORK/out1" >/dev/null
+    ./scripts/build_rootfs.sh --target wsl-x86_64 --out "$WORK/out2" >/dev/null
+  fi
   H1="$(awk '{print $1}' "$WORK/out1/SHA256SUMS.wsl")"
   H2="$(awk '{print $1}' "$WORK/out2/SHA256SUMS.wsl")"
   test "$H1" = "$H2" || { echo "FAIL: non-deterministic rootfs tarball: $H1 vs $H2" >&2; exit 1; }
