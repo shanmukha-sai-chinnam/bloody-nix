@@ -1,0 +1,116 @@
+namespace nix_util.roundtrip
+
+// Deterministic round-trip property tests (Stage 2.4):
+//   - base64 encode <-> decode (lengths 0..128, arbitrary bytes)
+//   - base_nix32 encode <-> decode (lengths 0..64, arbitrary bytes)
+//   - nar.dump_node_archive <-> nar.parse_dump (nested dirs, exec bits, symlinks, binary bytes)
+//   - tar_writer.create_tar_bytes <-> tarfile.unpack_tar_to_memory (nested trees, exec bits, symlinks)
+//   - zipfile.create_zip_bytes <-> zipfile.unpack_zip_to_memory (stored & deflated, exec bits, symlinks)
+
+priv fn next_lcg(mut state: u64) -> u64 {
+    state = state ^ (state << 13u64)
+    state = state ^ (state >> 7u64)
+    state = state ^ (state << 17u64)
+    state
+}
+
+priv fn gen_bytes(mut state: u64, len: u64) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(len)
+    for _ in 0u64..len {
+        let v = next_lcg(mut state)
+        out.push(((v >> 33u64) & 0xffu64).to_u8())
+    }
+    out
+}
+
+test "roundtrip: base64 encode/decode across lengths 0..128" {
+    let seed: u64 = 0x51a7c0de12345678u64
+    for len in 0u64..129u64 {
+        let raw = gen_bytes(mut seed, len)
+        let enc = nix_util.base64.encode(raw.view_of())
+        assert enc.len() == nix_util.base64.encoded_len(len)
+        let dec = nix_util.base64.decode(enc)?
+        assert dec == raw
+    }
+}
+
+test "roundtrip: base_nix32 encode/decode across lengths 0..64" {
+    let seed: u64 = 0xdeadbeefcafebabeu64
+    for len in 0u64..65u64 {
+        let raw = gen_bytes(mut seed, len)
+        let enc = nix_util.base_nix32.encode(raw.view_of())
+        assert enc.len() == nix_util.base_nix32.encoded_len(len)
+        let dec = nix_util.base_nix32.decode(enc)?
+        assert dec == raw
+    }
+}
+
+test "roundtrip: nar dump_node_archive/parse_dump preserves nested trees, exec bits, and symlinks" {
+    let seed: u64 = 0x13579bdf2468ace0u64
+    let blob_a = gen_bytes(mut seed, 0u64)
+    let blob_b = gen_bytes(mut seed, 17u64)
+    let blob_c = gen_bytes(mut seed, 513u64)
+
+    let sub: Vec<nix_util.nar.NarEntry> = [
+        nix_util.nar.NarEntry { name: "bin.sh", node: .Regular { contents: blob_b.clone(), executable: true } },
+        nix_util.nar.NarEntry { name: "link", node: .Symlink { target: "../empty" } },
+    ]
+    let empty_dir: Vec<nix_util.nar.NarEntry> = []
+    let root_entries: Vec<nix_util.nar.NarEntry> = [
+        nix_util.nar.NarEntry { name: "empty", node: .Regular { contents: blob_a.clone(), executable: false } },
+        nix_util.nar.NarEntry { name: "empty-dir", node: .Directory { entries: empty_dir } },
+        nix_util.nar.NarEntry { name: "payload.bin", node: .Regular { contents: blob_c.clone(), executable: false } },
+        nix_util.nar.NarEntry { name: "sub", node: .Directory { entries: sub } },
+    ]
+
+    let node = nix_util.nar.NarNode.Directory { entries: root_entries }
+    let archive = nix_util.nar.dump_node_archive(node)?
+    let parsed = nix_util.nar.parse_dump(archive.view_of())?
+    assert parsed == node
+}
+
+test "roundtrip: tar_writer <-> tarfile preserves regular, exec, dir, symlink, and binary payloads" {
+    let seed: u64 = 0x9e3779b97f4a7c15u64
+    let data1 = gen_bytes(mut seed, 37u64)
+    let data2 = gen_bytes(mut seed, 1025u64)
+
+    let entries = [
+        nix_util.tar_writer.TarOutEntry.dir("pkg"),
+        nix_util.tar_writer.TarOutEntry.file("pkg/data.bin", data1.view_of()),
+        nix_util.tar_writer.TarOutEntry.exec("pkg/run.sh", data2.view_of()),
+        nix_util.tar_writer.TarOutEntry.symlink("pkg/latest", "data.bin"),
+    ]
+    let tar_bytes = nix_util.tar_writer.create_tar_bytes(entries)?
+    let (acc, _mtime) = nix_util.tarfile.unpack_tar_to_memory(tar_bytes.view_of())?
+
+    let p_data = nix_util.canon_path.parse("/pkg/data.bin")?
+    let p_run = nix_util.canon_path.parse("/pkg/run.sh")?
+    let p_link = nix_util.canon_path.parse("/pkg/latest")?
+    assert acc.read_file(p_data)? == data1
+    assert acc.read_file(p_run)? == data2
+    assert acc.lstat(p_run)?.is_executable
+    assert acc.read_link(p_link)? == "data.bin"
+}
+
+test "roundtrip: zipfile create_zip_bytes <-> unpack_zip_to_memory (stored and deflated)" {
+    let seed: u64 = 0xfeedface01234567u64
+    let stored_data = gen_bytes(mut seed, 259u64)
+    let deflate_data = std.bytes.of_str("bloody-nix zip round-trip payload repeated bloody-nix zip round-trip payload repeated!")
+
+    let entries = [
+        nix_util.zipfile.ZipOutEntry.dir("pkg"),
+        nix_util.zipfile.ZipOutEntry.file("pkg/stored.bin", stored_data.view_of(), false),
+        nix_util.zipfile.ZipOutEntry.exec("pkg/deflated.txt", deflate_data.view_of(), true),
+        nix_util.zipfile.ZipOutEntry.symlink("pkg/sym", "stored.bin"),
+    ]
+    let zip_bytes = nix_util.zipfile.create_zip_bytes(entries)?
+    let acc = nix_util.zipfile.unpack_zip_to_memory(zip_bytes.view_of())?
+
+    let p_stored = nix_util.canon_path.parse("/pkg/stored.bin")?
+    let p_deflated = nix_util.canon_path.parse("/pkg/deflated.txt")?
+    let p_sym = nix_util.canon_path.parse("/pkg/sym")?
+    assert acc.read_file(p_stored)? == stored_data
+    assert acc.read_file(p_deflated)? == deflate_data
+    assert acc.lstat(p_deflated)?.is_executable
+    assert acc.read_link(p_sym)? == "stored.bin"
+}

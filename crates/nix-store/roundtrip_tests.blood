@@ -1,0 +1,30 @@
+namespace nix_store.roundtrip
+
+// Deterministic round-trip property tests for `store_path` (Stage 2.4).
+
+priv fn next_lcg(mut state: u64) -> u64 {
+    state = state ^ (state << 13u64)
+    state = state ^ (state >> 7u64)
+    state = state ^ (state << 17u64)
+    state
+}
+
+test "roundtrip: store_path parse <-> print_store_path across 40 deterministic hashes" {
+    let cfg = nix_store.store_dir_config.default_config()
+    let seed: u64 = 0xabcdef0123456789u64
+    let names = ["hello-1.0", "bloody.drv", "a_b+c=d", "pkg-0.1.2-dev", "x"]
+    for i in 0u64..40u64 {
+        let raw = Vec.with_capacity<u8>(32u64)
+        for _ in 0u64..32u64 {
+            let v = next_lcg(mut seed)
+            raw.push(((v >> 33u64) & 0xffu64).to_u8())
+        }
+        let h = nix_util.hash.compress_hash(nix_util.hash.hash_bytes(.SHA256, raw.view_of()), 20u64)
+        let name = names[i % names.len()]
+        let sp = nix_store.store_path.from_hash(h, name)?
+        let full = cfg.print_store_path(sp)
+        let parsed = cfg.parse_store_path(full)?
+        assert parsed == sp
+        assert parsed.to_str() == sp.to_str()
+    }
+}
