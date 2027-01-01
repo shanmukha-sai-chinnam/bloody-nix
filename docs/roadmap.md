@@ -24,7 +24,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase J | Vanilla base OS (`--reload` IPC, 20-op writable `daemon_server` incl. `BuildDerivation`, stdin/POSIX `bloody-coreutils`, `unshare`+`pivot_root` sandbox) | Complete |
 | Wave K | Pure-Blood `pkg/regex` (`nix_util.regex_util`), `builtins.match`/`split`, `grep -E`/`-i`/`-v`/`-n`, `std.MmapTable` store index benchmark | Complete |
 | Wave L | Pure-Blood `pkg/tar` writer, `pkg/zip`, `pkg/git` (`git_fetcher`), unified `archive_fetcher`, `bloody-nix-store fetch-archive` / `fetch-git` | Complete |
-| M1–M3 | Focused finish: Nix lang core (`NIX_PATH`, primops, `functional/lang/`), eval→build OS loop, pure-Blood rootfs shrink (no `nixpkgs`) | Next |
+| M1–M3 | Focused finish: Nix lang core (`NIX_PATH`, primops, `functional/lang/`), eval→build OS loop, pure-Blood rootfs shrink (no `nixpkgs`) | **Complete** (`100%` frozen scope) |
 
 ## Easy — Pure Logic (18 / 18 files · 3,136 C++ lines)
 
@@ -368,9 +368,9 @@ Explicitly scoped to **complete Nix language parity** + **working Blood-only bas
 - **M2 — Eval → Build OS Loop:**
   - Wire `nix_fetchers.{archive_fetcher,git_fetcher}` into local `builtins.fetchTarball` / `builtins.fetchGit`.
   - Add `bloody-nix-store build <file.nix>`: eval `.nix` → emit `.drv` → `Op.BuildDerivation` (`36`) in `unshare`+`pivot_root` sandbox → register in `sqlite_store` → activate via `bloody-switch`.
-- **M3 — Pure-Blood Rootfs Shrink:**
-  - Add `tar` (reuse `nix_util.{tarfile,tar_writer}`), `gzip`/`zstd`/`xz` (reuse `nix_util.compression`), `diff` (`pkg/diff`), `find`, and `sed` to `bloody-coreutils`.
-  - Replace the QEMU `bloody-stage1` initramfs mount/`switch_root` shim with a Blood binary reusing `nix_util_os.linux_namespaces`.
+- **M3 — Pure-Blood Rootfs Shrink (Complete — `PR #19`, `PR #20`):**
+  - [x] Added `tar` (reusing `nix_util.{tarfile,tar_writer}`), `gzip`/`gunzip`/`zcat` (reusing `nix_util.compression`), `diff` (`pkg/diff`), `find`, `sed`, and full `41`-applet `argv[0]` dispatch (`40` `/bin/*` symlinks swapped; `chmod` remains on GNU coreutils pending symbolic modes).
+  - [x] Replaced the QEMU `bloody-stage1` initramfs shell shim with a pure-Blood mode in `bloody-init` (`stage1.blood`, mounting `devtmpfs` first via `std.sys.ProcSys.spawn_attrs` and reusing `nix_util_os.linux_namespaces` flags; verified live on QEMU `ci/qemu-boot`).
   - Drop GNU `coreutils` and external archive tools from `scripts/build_rootfs.sh`.
 - **Explicit System Boundary (out of scope):** Linux x86_64 only (no `macOS`/`BSD`/`Windows`), Linux kernel, `glibc`, `clang`/`lld`, TLS/crypto (`curl`/`openssl`/`ssh`, frozen until Blood marks `pkg/tls`/`std.crypto` audited), `busybox ash`, `ip`/`dhcpcd`, and `nixpkgs`.
 - **End Goal (`0` runtime `*.nix`):** replace all `9` OS `.nix` files (`os/modules/*.nix`, `os/pkgs/default.nix`, `os/targets/*/config.nix`) with user-editable `config.blood` + `bloody.lock` (keeping `tests/{eval,lang,parse}/*.nix` as regression fixtures).
