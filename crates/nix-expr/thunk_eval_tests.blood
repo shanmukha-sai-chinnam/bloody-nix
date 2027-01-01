@@ -811,3 +811,16 @@ test "thunk_eval: getEnv, nixPath, storePath, addDrvOutputDependencies, unsafeDi
         assert is_thrown_with_nix_path("builtins.storePath \"/etc/passwd\"", "/tmp", "")
     }
 }
+
+test "thunk_eval: builtins.scopedImport injects custom scope into imported file" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bnix-scoped-")?
+        defer tmp.close_quiet()
+        let mod_nix = tmp.join("mod.nix")?
+        std.sys.Fs.write(mod_nix, std.bytes.of_str("x + y"))?
+        assert eval_str_lazy_with_nix_path("builtins.scopedImport { x = 10; y = 32; } ./mod.nix", tmp.path(), "")? == .Int { value: 42i64 }
+        assert eval_str_lazy_with_nix_path("builtins.scopedImport { x = 1; y = 2; } ./mod.nix", tmp.path(), "")? == .Int { value: 3i64 }
+        assert is_type_error("builtins.scopedImport 42 \"./mod.nix\"")
+        assert is_thrown("builtins.scopedImport { x = 1; } \"./mod.nix\"")
+    }
+}

@@ -2070,6 +2070,43 @@ priv fn apply_primop(
         }
         return .Attrs { entries: out }
     }
+    if name == "scopedImport" {
+        let sv = force_whnf(mut vm, args[0])?
+        let .Attrs { entries: scope_entries } = sv else {
+            fail .TypeError { expected: "set", got: sv.type_name(), line: span.line, col: span.col }
+        }
+        if !vm.fs_enabled {
+            fail .Thrown { message: "filesystem access disabled in pure eval_str_lazy" }
+        }
+        let pv = force_whnf(mut vm, args[1])?
+        let (raw_p, _) = coerce_str_with_ctx(pv, span)?
+        let target_p = raw_p.clone()
+        let st = std.sys.Fs.stat(target_p) catch {
+            err => { fail .Thrown { message: "cannot import '${target_p}': ${err}" } }
+        }
+        if st.kind == .Dir {
+            target_p = if target_p.ends_with("/") {
+                "${target_p}default.nix"
+            } else {
+                "${target_p}/default.nix"
+            }
+        }
+        let src = std.sys.Fs.read_text(target_p) catch {
+            std.sys.IoError { .. } => { fail .Thrown { message: "cannot read imported file '${target_p}'" } }
+            std.Malformed { .. } => { fail .Thrown { message: "invalid UTF-8 in imported file '${target_p}'" } }
+        }
+        let child_ast = nix_expr.parser.parse_str(src) catch {
+            err => { fail .Parse { err: err } }
+        }
+        let child_root = child_ast.root
+        let child_id = vm.asts.len().to_u32()
+        vm.asts.push(child_ast)
+        vm.ast_dirs.push(path_parent_dir(target_p))
+        vm.ast_files.push(target_p)
+        let scope_env = EnvId { id: vm.envs.len().to_u32() }
+        vm.envs.push(EnvFrame { parent: .Some(vm.root_env), bindings: scope_entries.clone(), with_thunk: .None })
+        return eval_expr(mut vm, child_id, child_root, scope_env)?
+    }
     if name == "import" {
         if !vm.fs_enabled {
             fail .Thrown { message: "filesystem access disabled in pure eval_str_lazy" }
@@ -3033,6 +3070,7 @@ pub fn new_vm_with_lookup(
     register_primop(mut vm, mut builtins, "readFileType", 1u64)
     register_primop(mut vm, mut builtins, "readDir", 1u64)
     register_primop(mut vm, mut builtins, "import", 1u64)
+    register_primop(mut vm, mut builtins, "scopedImport", 2u64)
     let _ = builtins.insert("storeDir", alloc_val(mut vm, mk_str_plain("/nix/store")))
     let np_items = Vec.with_capacity<ThunkId>(vm.lookup_path.elements.len())
     for npi in 0u64..vm.lookup_path.elements.len() {
