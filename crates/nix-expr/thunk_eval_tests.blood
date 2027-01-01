@@ -824,3 +824,54 @@ test "thunk_eval: builtins.scopedImport injects custom scope into imported file"
         assert is_thrown("builtins.scopedImport { x = 1; } \"./mod.nix\"")
     }
 }
+
+test "thunk_eval: builtins.filterSource and builtins.path match Nix 2.35.6 store paths" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let base = "tests"
+        // Exact store paths verified against live `nix eval --impure`.
+        let filtered = eval_str_lazy_with_nix_path(
+            "builtins.toString (builtins.filterSource (p: t: builtins.baseNameOf p != \"bloody-test.drv\") ./store)",
+            base,
+            "",
+        )?
+        assert filtered == .Str { value: "/nix/store/d0p1nia6ykwdkryss996qg4r261hb3l9-store" }
+
+        let flat = eval_str_lazy_with_nix_path(
+            "builtins.toString (builtins.path { path = ./store/bloody-test.drv; name = \"custom-name\"; recursive = false; })",
+            base,
+            "",
+        )?
+        assert flat == .Str { value: "/nix/store/28wd7z580yh7cf62hbzz8a40cn30hw3f-custom-name" }
+
+        let nar = eval_str_lazy_with_nix_path(
+            "builtins.toString (builtins.path { path = ./store/bloody-test.drv; name = \"nar-name\"; })",
+            base,
+            "",
+        )?
+        assert nar == .Str { value: "/nix/store/bi6wqwhzj8sv2xmhq28fy1xs7l07fjla-nar-name" }
+
+        // Context carries the computed opaque store path.
+        let ctx = eval_str_lazy_with_nix_path(
+            "builtins.getContext (builtins.path { path = ./store/bloody-test.drv; name = \"nar-name\"; })",
+            base,
+            "",
+        )?
+        assert ctx == .Attrs {
+            entries: [("/nix/store/bi6wqwhzj8sv2xmhq28fy1xs7l07fjla-nar-name", .Attrs { entries: [("path", .Bool { value: true })] })],
+        }
+
+        // Validation: wrong sha256, unknown attr, missing path, pure-mode guard.
+        assert is_thrown_with_nix_path(
+            "builtins.path { path = ./store/bloody-test.drv; name = \"nar-name\"; sha256 = \"0000000000000000000000000000000000000000000000000000000000000000\"; }",
+            base,
+            "",
+        )
+        assert is_thrown_with_nix_path(
+            "builtins.path { path = ./store/bloody-test.drv; bogus = 1; }",
+            base,
+            "",
+        )
+        assert is_thrown("builtins.filterSource (p: t: true) \"/tmp\"")
+        assert is_thrown("builtins.path { path = \"/tmp\"; }")
+    }
+}
