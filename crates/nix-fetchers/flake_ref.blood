@@ -1,0 +1,203 @@
+namespace nix_fetchers.flake_ref
+
+// Zero-C-FFI flake reference parser and formatter matching Nix 2.35.6
+// `builtins.parseFlakeRef` / `builtins.flakeRefToString`.
+//
+// Supports `github:`, `gitlab:`, `sourcehut:`, `path:`, `git+<scheme>://`,
+// `tarball+<url>`, `http(s)://` / `file://` tarballs, bare absolute paths, and
+// query parameters (`ref`, `rev`, `dir`, `narHash`, `shallow`, `submodules`,
+// `host`, `allRefs`).
+
+/// Errors raised when parsing or formatting a flake reference.
+@derive(Eq, Show)
+pub enum FlakeRefError {
+    InvalidRef { raw: str, reason: str }
+    MissingField { field: str }
+    UnsupportedScheme { scheme: str }
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn FlakeRefError.message(err: FlakeRefError) -> str {
+    match err {
+        .InvalidRef { raw, reason } => "invalid flake reference '${raw}': ${reason}"
+        .MissingField { field } => "flake reference missing required field '${field}'"
+        .UnsupportedScheme { scheme } => "unsupported flake reference scheme '${scheme}'"
+    }
+}
+
+/// Parsed Nix flake reference attribute map (`type`, `owner`, `repo`, `url`, `path`, ...).
+@derive(Eq, Show)
+pub struct FlakeRef {
+    pub attrs: std.BTreeMap<str, str>
+}
+
+priv fn split_first_char(s: str, ch: u8) -> Option<(str, str)> {
+    let bv = std.bytes.of_str(s).view_of()
+    for i in 0u64..bv.len() {
+        if bv[i] == ch {
+            return .Some((s[0u64..i].clone(), s[i + 1u64..bv.len()].clone()))
+        }
+    }
+    .None
+}
+
+priv fn is_hex40(s: str) -> bool {
+    let bv = std.bytes.of_str(s).view_of()
+    if bv.len() != 40u64 {
+        return false
+    }
+    for i in 0u64..bv.len() {
+        let b = bv[i]
+        let ok = (b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8) || (b >= 65u8 && b <= 70u8)
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+priv fn apply_query_params(mut attrs: std.BTreeMap<str, str>, query: str, raw: str) fails { FlakeRefError } {
+    if query.is_empty() {
+        return ()
+    }
+    let pairs = std.text.split(query, "&")
+    for i in 0u64..pairs.len() {
+        let pair = pairs[i]
+        if pair.is_empty() { continue }
+        let .Some((k, v)) = split_first_char(pair, '=') else {
+            fail .InvalidRef { raw: raw.clone(), reason: "query parameter '${pair}' missing '='" }
+        }
+        if k.is_empty() {
+            fail .InvalidRef { raw: raw.clone(), reason: "empty query key" }
+        }
+        let _ = attrs.insert(k, v)
+    }
+}
+
+priv fn parse_forge_ref(scheme: str, body: str, raw: str, mut attrs: std.BTreeMap<str, str>) fails { FlakeRefError } {
+    let parts = std.text.split(body, "/")
+    if parts.len() < 2u64 || parts[0].is_empty() || parts[1].is_empty() {
+        fail .InvalidRef { raw: raw.clone(), reason: "expected ${scheme}:<owner>/<repo>[/<ref-or-rev>]" }
+    }
+    let _ = attrs.insert("type", scheme.clone())
+    let _ = attrs.insert("owner", parts[0].clone())
+    let _ = attrs.insert("repo", parts[1].clone())
+    if parts.len() >= 3u64 {
+        let tail = nix_util.strings.concat_sep("/", parts.view_of()[2u64..parts.len()])
+        if !tail.is_empty() {
+            if is_hex40(tail) {
+                let _ = attrs.insert("rev", tail)
+            } else {
+                let _ = attrs.insert("ref", tail)
+            }
+        }
+    }
+}
+
+/// Parses a Nix flake reference string into a normalized `FlakeRef` attribute map.
+pub fn parse(raw: str) -> FlakeRef fails { FlakeRefError } {
+    if raw.is_empty() {
+        fail .InvalidRef { raw: raw.clone(), reason: "empty reference" }
+    }
+    let (base, query) = match split_first_char(raw, '?') {
+        .Some((b, q)) => (b, q)
+        .None => (raw.clone(), "")
+    }
+    let attrs = std.BTreeMap.new<str, str>()
+    if base.starts_with("/") {
+        let _ = attrs.insert("type", "path")
+        let _ = attrs.insert("path", base)
+        apply_query_params(mut attrs, query, raw)?
+        return FlakeRef { attrs: attrs }
+    }
+    let .Some((scheme, rest)) = split_first_char(base, ':') else {
+        fail .InvalidRef { raw: raw.clone(), reason: "missing scheme or leading '/'" }
+    }
+    if scheme == "github" || scheme == "gitlab" || scheme == "sourcehut" {
+        parse_forge_ref(scheme, rest, raw, mut attrs)?
+    } else if scheme == "path" {
+        if rest.is_empty() {
+            fail .InvalidRef { raw: raw.clone(), reason: "path: reference requires a path" }
+        }
+        let _ = attrs.insert("type", "path")
+        let _ = attrs.insert("path", rest)
+    } else if scheme == "git+https" || scheme == "git+http" || scheme == "git+ssh" || scheme == "git+file" {
+        let inner_scheme = scheme[4u64..scheme.len()]
+        let _ = attrs.insert("type", "git")
+        let _ = attrs.insert("url", "${inner_scheme}:${rest}")
+    } else if scheme == "tarball+https" || scheme == "tarball+http" || scheme == "tarball+file" {
+        let inner_scheme = scheme[8u64..scheme.len()]
+        let _ = attrs.insert("type", "tarball")
+        let _ = attrs.insert("url", "${inner_scheme}:${rest}")
+    } else if scheme == "https" || scheme == "http" || scheme == "file" {
+        let _ = attrs.insert("type", "tarball")
+        let _ = attrs.insert("url", base)
+    } else {
+        fail .UnsupportedScheme { scheme: scheme }
+    }
+    apply_query_params(mut attrs, query, raw)?
+    FlakeRef { attrs: attrs }
+}
+
+priv fn append_query(base: str, attrs: std.BTreeMap<str, str>, skip: [str]) -> str {
+    let entries = attrs.entries_cloned()
+    let out_parts = Vec.new<str>()
+    for i in 0u64..entries.len() {
+        let (k, v) = entries[i]
+        let skipped = for si in 0u64..skip.len() {
+            if skip[si] == k { break true }
+        } else {
+            false
+        }
+        if !skipped {
+            out_parts.push("${k}=${v}")
+        }
+    }
+    if out_parts.is_empty() {
+        base.clone()
+    } else {
+        "${base}?${nix_util.strings.concat_sep("&", out_parts.view_of())}"
+    }
+}
+
+/// Formats a `FlakeRef` back into canonical URI string form (matches `builtins.flakeRefToString`).
+pub fn FlakeRef.to_string(f: FlakeRef) -> str fails { FlakeRefError } {
+    let .Some(ftype) = f.attrs.get_cloned("type") else {
+        fail .MissingField { field: "type" }
+    }
+    if ftype == "github" || ftype == "gitlab" || ftype == "sourcehut" {
+        let .Some(owner) = f.attrs.get_cloned("owner") else {
+            fail .MissingField { field: "owner" }
+        }
+        let .Some(repo) = f.attrs.get_cloned("repo") else {
+            fail .MissingField { field: "repo" }
+        }
+        let base = "${ftype}:${owner}/${repo}"
+        if f.attrs.get_cloned("ref") is .Some(rf) {
+            return append_query("${base}/${rf}", f.attrs, ["type", "owner", "repo", "ref"])
+        }
+        if f.attrs.get_cloned("rev") is .Some(rv) {
+            return append_query("${base}/${rv}", f.attrs, ["type", "owner", "repo", "rev"])
+        }
+        return append_query(base, f.attrs, ["type", "owner", "repo"])
+    }
+    if ftype == "path" {
+        let .Some(p) = f.attrs.get_cloned("path") else {
+            fail .MissingField { field: "path" }
+        }
+        return append_query("path:${p}", f.attrs, ["type", "path"])
+    }
+    if ftype == "git" {
+        let .Some(u) = f.attrs.get_cloned("url") else {
+            fail .MissingField { field: "url" }
+        }
+        return append_query("git+${u}", f.attrs, ["type", "url"])
+    }
+    if ftype == "tarball" {
+        let .Some(u) = f.attrs.get_cloned("url") else {
+            fail .MissingField { field: "url" }
+        }
+        return append_query(u, f.attrs, ["type", "url"])
+    }
+    fail .UnsupportedScheme { scheme: ftype }
+}

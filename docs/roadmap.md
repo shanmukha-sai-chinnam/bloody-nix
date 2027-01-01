@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | 6.1–6.6 `nix_util` (`83`) · `nix_util_os` (`12`) · `nix_store` (`44`) · `nix_store_os` (`9`) · `nix_expr` (`23`) · `nix_builder` (`5`) · `nix_fetchers` (`6`) · `bloody-nix-eval` | 182 modules (444 / 444 tests) |
+| Phase 6 | 6.1–6.6 `nix_util` (`83`) · `nix_util_os` (`12`) · `nix_store` (`44`) · `nix_store_os` (`9`) · `nix_expr` (`23`) · `nix_builder` (`5`) · `nix_fetchers` (`7`) · `bloody-nix-eval` | 183 modules (446 / 446 tests) |
 | Phase A | Store engine, pure-Blood `bsqlite` DBs, OS layer, GC & live daemon RPC | Complete (raw sandbox syscalls in Phase C) |
 | Phase B | Full lazy evaluator (`thunk_eval`), `StringContext`, multi-output/`__structuredAttrs` drvs, `import`, floats | Nearly complete (B.1–B.5 done; B.6 matrix left) |
 | Phase C | Sandboxed Linux builder (`crates/nix-builder`, namespaces, FODs, ref scan, atomic promote) | C.1–C.3 done (unpriv kernel `clone`/`pivot_root` shim optional) |
@@ -24,7 +24,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase J | Vanilla base OS (`--reload` IPC, 20-op writable `daemon_server` incl. `BuildDerivation`, stdin/POSIX `bloody-coreutils`, `unshare`+`pivot_root` sandbox) | Complete |
 | Wave K | Pure-Blood `pkg/regex` (`nix_util.regex_util`), `builtins.match`/`split`, `grep -E`/`-i`/`-v`/`-n`, `std.MmapTable` store index benchmark | Complete |
 | Wave L | Pure-Blood `pkg/tar` writer, `pkg/zip`, `pkg/git` (`git_fetcher`), unified `archive_fetcher`, `bloody-nix-store fetch-archive` / `fetch-git` | Complete |
-| M1–M3 | Focused finish: Nix lang core (`NIX_PATH`, primops, `functional/lang/`), eval→build OS loop, pure-Blood rootfs shrink (no `nixpkgs`) | **Complete** (`100%` frozen scope) |
+| M1–M3 | Focused finish: Nix lang core (`NIX_PATH`, primops, `functional/lang/`), eval→build OS loop, pure-Blood rootfs shrink (no `nixpkgs`) | Next |
 
 ## Easy — Pure Logic (18 / 18 files · 3,136 C++ lines)
 
@@ -368,9 +368,9 @@ Explicitly scoped to **complete Nix language parity** + **working Blood-only bas
 - **M2 — Eval → Build OS Loop:**
   - Wire `nix_fetchers.{archive_fetcher,git_fetcher}` into local `builtins.fetchTarball` / `builtins.fetchGit`.
   - Add `bloody-nix-store build <file.nix>`: eval `.nix` → emit `.drv` → `Op.BuildDerivation` (`36`) in `unshare`+`pivot_root` sandbox → register in `sqlite_store` → activate via `bloody-switch`.
-- **M3 — Pure-Blood Rootfs Shrink (Complete — `PR #19`, `PR #20`):**
-  - [x] Added `tar` (reusing `nix_util.{tarfile,tar_writer}`), `gzip`/`gunzip`/`zcat` (reusing `nix_util.compression`), `diff` (`pkg/diff`), `find`, `sed`, and full `41`-applet `argv[0]` dispatch (`40` `/bin/*` symlinks swapped; `chmod` remains on GNU coreutils pending symbolic modes).
-  - [x] Replaced the QEMU `bloody-stage1` initramfs shell shim with a pure-Blood mode in `bloody-init` (`stage1.blood`, mounting `devtmpfs` first via `std.sys.ProcSys.spawn_attrs` and reusing `nix_util_os.linux_namespaces` flags; verified live on QEMU `ci/qemu-boot`).
+- **M3 — Pure-Blood Rootfs Shrink:**
+  - Add `tar` (reuse `nix_util.{tarfile,tar_writer}`), `gzip`/`zstd`/`xz` (reuse `nix_util.compression`), `diff` (`pkg/diff`), `find`, and `sed` to `bloody-coreutils`.
+  - Replace the QEMU `bloody-stage1` initramfs mount/`switch_root` shim with a Blood binary reusing `nix_util_os.linux_namespaces`.
   - Drop GNU `coreutils` and external archive tools from `scripts/build_rootfs.sh`.
 - **Explicit System Boundary (out of scope):** Linux x86_64 only (no `macOS`/`BSD`/`Windows`), Linux kernel, `glibc`, `clang`/`lld`, TLS/crypto (`curl`/`openssl`/`ssh`, frozen until Blood marks `pkg/tls`/`std.crypto` audited), `busybox ash`, `ip`/`dhcpcd`, and `nixpkgs`.
 - **End Goal (`0` runtime `*.nix`):** replace all `9` OS `.nix` files (`os/modules/*.nix`, `os/pkgs/default.nix`, `os/targets/*/config.nix`) with user-editable `config.blood` + `bloody.lock` (keeping `tests/{eval,lang,parse}/*.nix` as regression fixtures).

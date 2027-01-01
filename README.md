@@ -45,7 +45,7 @@ Median of `30` runs (`10` for Nix rebuild baseline) on NixOS-WSL (`--release --l
 | Phase | Scope | Status |
 |---|---|---|
 | Phase 1–5 | `libutil` foundations, CI, SHA-256/NAR, benchmarks, `bloody-nix-hash` | Complete |
-| Phase 6 | 6.1–6.6 `nix_util` (`83`) · `nix_util_os` (`12`) · `nix_store` (`44`) · `nix_store_os` (`9`) · `nix_expr` (`23`) · `nix_builder` (`5`) · `nix_fetchers` (`6`) · `bloody-nix-eval` | 182 modules · 444 / 444 tests |
+| Phase 6 | 6.1–6.6 `nix_util` (`83`) · `nix_util_os` (`12`) · `nix_store` (`44`) · `nix_store_os` (`9`) · `nix_expr` (`23`) · `nix_builder` (`5`) · `nix_fetchers` (`7`) · `bloody-nix-eval` | 183 modules · 446 / 446 tests |
 | Phase A–F | Store/DBs/daemon RPC, lazy eval, builder, fetchers, `bloody-switch`, `bloody-init`, `build_rootfs.sh` | Complete |
 | Phase G | `tests/os/run.sh`, WSL2 + QEMU Linux `6.18.68` boot, `scripts/bootstrap_check.sh` | Complete (6/6 bit-for-bit self-hosting) |
 | Phase H | Minimal userland, `fetch-cache`, 13-op `daemon_server`, 29-cmd zero-FFI `bloody-coreutils` | Complete |
@@ -62,7 +62,7 @@ Goal: finish the **Nix language port** and a **working Blood-only base OS** — 
 |---|---|---|
 | **M1 — Nix Language Core** | `NIX_PATH`, `getContext`/`appendContext`/`readFileType`/`findFile`/`genericClosure`/`hashFile`/`fromTOML`/`unsafeGetAttrPos`/`convertHash` (`100/116` builtins) | Complete (offline core) |
 | **M2 — Eval → Build OS Loop** | `bloody-nix-store build <file.nix\|file.drv>` (recursive `input_drvs` DAG), `os/targets/*/config.blood`, `os/bloody.lock`, `bloody-switch init-config`, `0` runtime `*.nix` in shipped BloodyOS | **Complete** |
-| **M3 — Pure-Blood Rootfs Shrink** | `bloody-coreutils` (`41` `argv[0]` applets incl. `tar`, `gzip`/`gunzip`/`zcat`, `diff` via `pkg/diff`, `find`, `sed`; `40` `/bin/*` symlinks swapped) + pure-Blood `bloody-stage1` (`bloody-init`) | **Complete** (`PR #19`, `PR #20`) |
+| **M3 — Pure-Blood Rootfs Shrink** | `bloody-coreutils` (`tar`, `gzip`/`gunzip`/`zcat`, `diff`, `find`, `sed`) + Blood `bloody-stage1` (drops GNU `coreutils` & external archive tools) | `tar`/`gzip`/`gunzip`/`zcat` done; rootfs switch next |
 
 **Kept as system boundary:** Linux kernel, `glibc`, `clang`/`lld`, TLS/crypto (`curl`/`openssl`/`ssh` — frozen), `busybox ash`, `ip`/`dhcpcd`.
 
