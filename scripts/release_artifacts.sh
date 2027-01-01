@@ -17,6 +17,9 @@ TARGETS=(
   "bloody_nix_hash.main:bloody-nix-hash"
   "bloody_nix_eval.main:bloody-nix-eval"
   "bloody_nix_store.main:bloody-nix-store"
+  "bloody_switch.main:bloody-switch"
+  "bloody_init.main:bloody-init"
+  "bloody_coreutils.main:bloody-coreutils"
 )
 
 for entry in "${TARGETS[@]}"; do
@@ -28,7 +31,7 @@ done
 
 (
   cd "$OUT_DIR"
-  sha256sum bloody-nix-hash bloody-nix-eval bloody-nix-store > SHA256SUMS
+  sha256sum bloody-nix-hash bloody-nix-eval bloody-nix-store bloody-switch bloody-init bloody-coreutils > SHA256SUMS
   sha256sum -c SHA256SUMS
 )
 
@@ -80,7 +83,7 @@ components = [
     *deps,
 ]
 
-for name in ("bloody-nix-hash", "bloody-nix-eval", "bloody-nix-store"):
+for name in ("bloody-nix-hash", "bloody-nix-eval", "bloody-nix-store", "bloody-switch", "bloody-init", "bloody-coreutils"):
     p = out_dir / name
     digest = hashlib.sha256(p.read_bytes()).hexdigest()
     components.append({

@@ -283,6 +283,35 @@ priv fn format_octal_mode(mode: u16) -> str {
     digits.into_str_lossy()
 }
 
+priv fn chmod_path(path: str, spec: str, recursive: bool) needs { std.sys.Fs } fails { bloody_coreutils.ops.CoreError } {
+    let st = std.sys.Fs.lstat(path) catch {
+        err => { fail .Io { op: "lstat", err: err } }
+    }
+    if st.kind == .Symlink {
+        return ()
+    }
+    let is_dir = st.kind == .Dir
+    let next_mode = bloody_coreutils.ops.apply_mode_spec(spec, st.mode.to_u32(), is_dir)?
+    let fd = std.sys.Fs.open(path, .Read) catch {
+        err => { fail .Io { op: "open", err: err } }
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.set_file_mode(fd, next_mode) catch {
+        err => { fail .Io { op: "chmod", err: err } }
+    }
+    if recursive && is_dir {
+        let entries = std.sys.Fs.list(path) catch {
+            err => { fail .Io { op: "list", err: err } }
+        }
+        for i in 0u64..entries.len() {
+            let n = entries[i].name
+            if n == "." || n == ".." { continue }
+            let child = nix_util.fs_nar.join_path(path, n)
+            chmod_path(child, spec, true)?
+        }
+    }
+}
+
 priv fn dispatch(cmd: str, cmd_args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     if cmd == "tar" {
         return run_tar(cmd_args)?
@@ -557,20 +586,20 @@ priv fn dispatch(cmd: str, cmd_args: [str]) -> u8 needs { std.sys.Env, std.sys.F
         return 0u8
     }
     if cmd == "chmod" {
-        if cmd_args.len() < 2u64 {
-            std.sys.Stdio.eprintln("error: chmod requires <octal-mode> <path>...")
+        let recursive = false
+        let start: u64 = 0u64
+        if cmd_args.len() > 0u64 && (cmd_args[0] == "-R" || cmd_args[0] == "-r") {
+            recursive = true
+            start = 1u64
+        }
+        if cmd_args.len() - start < 2u64 {
+            std.sys.Stdio.eprintln("error: chmod requires [-R] <mode> <path>...")
             return 1u8
         }
-        let mode = bloody_coreutils.ops.parse_octal_mode(cmd_args[0]) catch {
-            err => { std.sys.Stdio.eprintln("chmod: ${err.message()}"); return 1u8 }
-        }
-        for i in 1u64..cmd_args.len() {
-            let fd = std.sys.Fs.open(cmd_args[i], .Read) catch {
-                err => { std.sys.Stdio.eprintln("chmod: ${err.path}"); return 1u8 }
-            }
-            defer std.sys.Fs.close_quiet(move fd)
-            std.sys.set_file_mode(fd, mode) catch {
-                err => { std.sys.Stdio.eprintln("chmod: ${err.path}"); return 1u8 }
+        let spec = cmd_args[start]
+        for i in (start + 1u64)..cmd_args.len() {
+            chmod_path(cmd_args[i], spec, recursive) catch {
+                err => { std.sys.Stdio.eprintln("chmod: ${err.message()}"); return 1u8 }
             }
         }
         return 0u8

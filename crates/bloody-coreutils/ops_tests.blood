@@ -115,6 +115,26 @@ test "grep_lines supports literal, -E, -i, -v, -n, combined flags, and rejects i
     assert bad_validate
 }
 
+test "apply_mode_spec supports octal and POSIX symbolic chmod clauses" {
+    assert apply_mode_spec("0755", 420u32, false)? == 493u32
+    assert apply_mode_spec("+x", 420u32, false)? == 493u32
+    assert apply_mode_spec("u+x,go-r", 420u32, false)? == 448u32
+    assert apply_mode_spec("a=rX", 0u32, false)? == 292u32
+    assert apply_mode_spec("a=rX", 0u32, true)? == 365u32
+    assert apply_mode_spec("u+s", 493u32, false)? == 2541u32
+    assert apply_mode_spec("o+t", 493u32, true)? == 1005u32
+    assert apply_mode_spec("go=rx", 511u32, true)? == 493u32
+    let bad = try {
+        let _ = apply_mode_spec("z+x", 420u32, false)?
+        false
+    } catch {
+        CoreError.InvalidArg { .. } => true
+        CoreError.Io { .. } => false
+        CoreError.Utf8 { .. } => false
+    }
+    assert bad
+}
+
 test "sha256_hex, base_name, and dir_name match POSIX and RFC vectors" {
     assert sha256_hex(std.bytes.of_str("").view_of()) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     assert sha256_hex(std.bytes.of_str("abc").view_of()) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"

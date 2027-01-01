@@ -145,7 +145,7 @@ if command -v unshare >/dev/null 2>&1 && command -v chroot >/dev/null 2>&1 && un
       run_chroot_probe "$tool --version" unshare -rU chroot "$EX" "/bin/$tool" --version
     fi
   done
-  for applet in tar gzip gunzip zcat echo true false pwd cat ls mkdir rm cp mv ln touch stat basename dirname head tail wc sha256sum readlink grep printenv env which hostname uname id sort uniq seq cut tee tr diff find sed; do
+  for applet in tar gzip gunzip zcat echo true false pwd cat ls mkdir rm cp mv ln chmod touch stat basename dirname head tail wc sha256sum readlink grep printenv env which hostname uname id sort uniq seq cut tee tr diff find sed; do
     test -L "$EX/bin/$applet" || { echo "FAIL: /bin/$applet is not a symlink" >&2; exit 1; }
     test "$(readlink "$EX/bin/$applet")" = "bloody-coreutils" || { echo "FAIL: /bin/$applet does not point to bloody-coreutils" >&2; exit 1; }
   done

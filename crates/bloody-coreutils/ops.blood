@@ -362,6 +362,88 @@ pub fn parse_octal_mode(s: str) -> u32 fails { CoreError } {
     acc
 }
 
+/// Applies either an octal mode (`0755`) or comma-separated POSIX symbolic
+/// mode clauses (`+x`, `u+rw,go-w`, `a=rX`) to `cur_mode`.
+pub fn apply_mode_spec(spec: str, cur_mode: u32, is_dir: bool) -> u32 fails { CoreError } {
+    if spec.is_empty() {
+        fail .InvalidArg { msg: "invalid mode ''" }
+    }
+    let first = std.bytes.of_str(spec).view_of()[0]
+    if first >= 48u8 && first <= 55u8 {
+        return parse_octal_mode(spec)?
+    }
+    let mode = cur_mode & 4095u32
+    let clauses = std.text.split(spec, ",")
+    for ci in 0u64..clauses.len() {
+        let clause = clauses[ci]
+        let bv = std.bytes.of_str(clause).view_of()
+        if bv.is_empty() {
+            fail .InvalidArg { msg: "invalid mode '${spec}'" }
+        }
+        let i: u64 = 0u64
+        let who: u32 = 0u32
+        while i < bv.len() {
+            let b = bv[i]
+            if b == 'u' { who = who | 1u32; i += 1u64 }
+            else if b == 'g' { who = who | 2u32; i += 1u64 }
+            else if b == 'o' { who = who | 4u32; i += 1u64 }
+            else if b == 'a' { who = who | 7u32; i += 1u64 }
+            else { break }
+        }
+        if who == 0u32 {
+            who = 7u32
+        }
+        if i >= bv.len() {
+            fail .InvalidArg { msg: "invalid mode '${spec}'" }
+        }
+        while i < bv.len() {
+            let op = bv[i]
+            if op != '+' && op != '-' && op != '=' {
+                fail .InvalidArg { msg: "invalid mode '${spec}'" }
+            }
+            i += 1u64
+            let perm: u32 = 0u32
+            let special: u32 = 0u32
+            while i < bv.len() && bv[i] != '+' && bv[i] != '-' && bv[i] != '=' {
+                let pb = bv[i]
+                if pb == 'r' { perm = perm | 4u32 }
+                else if pb == 'w' { perm = perm | 2u32 }
+                else if pb == 'x' { perm = perm | 1u32 }
+                else if pb == 'X' {
+                    if is_dir || (cur_mode & 73u32) != 0u32 {
+                        perm = perm | 1u32
+                    }
+                } else if pb == 's' {
+                    if (who & 1u32) != 0u32 { special = special | 2048u32 }
+                    if (who & 2u32) != 0u32 { special = special | 1024u32 }
+                } else if pb == 't' {
+                    special = special | 512u32
+                } else {
+                    fail .InvalidArg { msg: "invalid mode '${spec}'" }
+                }
+                i += 1u64
+            }
+            let mask: u32 = 0u32
+            let bits: u32 = special
+            if (who & 1u32) != 0u32 { mask = mask | 448u32; bits = bits | (perm << 6u32) }
+            if (who & 2u32) != 0u32 { mask = mask | 56u32; bits = bits | (perm << 3u32) }
+            if (who & 4u32) != 0u32 { mask = mask | 7u32; bits = bits | perm }
+            if op == '=' {
+                let smask: u32 = 0u32
+                if (who & 1u32) != 0u32 { smask = smask | 2048u32 }
+                if (who & 2u32) != 0u32 { smask = smask | 1024u32 }
+                if who == 7u32 { smask = smask | 512u32 }
+                mode = (mode & (4095u32 ^ (mask | smask))) | bits
+            } else if op == '+' {
+                mode = mode | bits
+            } else {
+                mode = mode & (4095u32 ^ bits)
+            }
+        }
+    }
+    mode
+}
+
 /// Copies a directory tree `src` onto `dst`, merging when `dst` already exists as a directory.
 priv fn copy_tree_into(src: str, dst: str) needs { std.sys.Fs } fails { CoreError } {
     let dst_exists = std.sys.Fs.exists(dst) catch {
