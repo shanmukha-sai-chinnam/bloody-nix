@@ -629,10 +629,18 @@ priv fn dispatch(cmd: str, cmd_args: [str]) -> u8 needs { std.sys.Env, std.sys.F
         }
         let (lines, bytes) = bloody_coreutils.ops.wc_counts(data.view_of())
         if mode == "-l" {
-            std.sys.Stdio.write_out("${lines}\n")?
+            if has_path && path != "-" {
+                std.sys.Stdio.write_out("${lines} ${path}\n")?
+            } else {
+                std.sys.Stdio.write_out("${lines}\n")?
+            }
         } else if mode == "-c" {
-            std.sys.Stdio.write_out("${bytes}\n")?
-        } else if has_path {
+            if has_path && path != "-" {
+                std.sys.Stdio.write_out("${bytes} ${path}\n")?
+            } else {
+                std.sys.Stdio.write_out("${bytes}\n")?
+            }
+        } else if has_path && path != "-" {
             std.sys.Stdio.write_out("${lines} ${bytes} ${path}\n")?
         } else {
             std.sys.Stdio.write_out("${lines} ${bytes}\n")?
