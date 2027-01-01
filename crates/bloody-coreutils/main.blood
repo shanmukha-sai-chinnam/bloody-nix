@@ -1,12 +1,26 @@
 namespace bloody_coreutils
 
 // Zero-C-FFI Blood-native core userland CLI for BloodyOS.
-// Usage: bloody-coreutils <cmd> [args...]
+// Usage: bloody-coreutils <cmd> [args...]  (or invoke via argv[0] symlink)
 
 pub const VERSION: str = "bloody-coreutils 0.1.0 (Blood 0.0.26, zero C FFI)"
 
 priv fn usage() -> str {
-    "usage: bloody-coreutils (echo|true|false|pwd|cat|ls|mkdir|rm|cp|mv|ln|chmod|touch|stat|basename|dirname|head|tail|wc|sha256sum|readlink|grep|printenv|env|which|hostname|uname|id|sort|uniq|seq|cut|tee|tr|tar|gzip|gunzip|zcat) [args...] | --version"
+    "usage: bloody-coreutils (echo|true|false|pwd|cat|ls|mkdir|rm|cp|mv|ln|chmod|touch|stat|basename|dirname|head|tail|wc|sha256sum|readlink|grep|printenv|env|which|hostname|uname|id|sort|uniq|seq|cut|tee|tr|tar|gzip|gunzip|zcat|diff|find|sed) [args...] | --version"
+}
+
+priv fn is_applet(name: str) -> bool {
+    name == "tar" || name == "gzip" || name == "gunzip" || name == "zcat"
+        || name == "echo" || name == "true" || name == "false" || name == "pwd"
+        || name == "cat" || name == "ls" || name == "mkdir" || name == "rm"
+        || name == "cp" || name == "mv" || name == "ln" || name == "chmod"
+        || name == "touch" || name == "stat" || name == "basename" || name == "dirname"
+        || name == "head" || name == "tail" || name == "wc" || name == "sha256sum"
+        || name == "readlink" || name == "grep" || name == "printenv" || name == "env"
+        || name == "which" || name == "hostname" || name == "uname" || name == "id"
+        || name == "sort" || name == "uniq" || name == "seq" || name == "cut"
+        || name == "tee" || name == "tr"
+        || name == "diff" || name == "find" || name == "sed"
 }
 
 priv fn run_tar(cmd_args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
@@ -54,7 +68,7 @@ priv fn run_tar(cmd_args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails
                 data.view_of(),
                 opts.verbose,
             ) catch {
-                err => { std.sys.Stdio.eprintln(err.message()); return 1u8 }
+                err => { std.sys.Stdio.eprintln("tar: ${err.message()}"); return 1u8 }
             }
             for i in 0u64..lines.len() {
                 std.sys.Stdio.write_out("${lines[i]}\n")?
@@ -75,7 +89,7 @@ priv fn run_tar(cmd_args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails
                 data.view_of(),
                 opts.chdir,
             ) catch {
-                err => { std.sys.Stdio.eprintln(err.message()); return 1u8 }
+                err => { std.sys.Stdio.eprintln("tar: ${err.message()}"); return 1u8 }
             }
             if opts.verbose {
                 for i in 0u64..extracted.len() {
@@ -157,56 +171,152 @@ priv fn run_gzip_cmd(
     status
 }
 
-fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
-    let args = std.os.args()
-    if std.os.argv0_bytes() is .Some(argv0_b) {
-        let argv0_name = bloody_coreutils.ops.base_name(argv0_b.into_str_lossy())
-        if argv0_name == "tar" {
-            return run_tar(args.view_of())?
-        }
-        if argv0_name == "gzip" {
-            return run_gzip_cmd("gzip", args.view_of(), .Gzip)?
-        }
-        if argv0_name == "gunzip" {
-            return run_gzip_cmd("gunzip", args.view_of(), .Gunzip)?
-        }
-        if argv0_name == "zcat" {
-            return run_gzip_cmd("zcat", args.view_of(), .Zcat)?
-        }
+priv fn run_diff(cmd_args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let (opts, files) = bloody_coreutils.extra_ops.parse_diff_flags(cmd_args) catch {
+        err => { std.sys.Stdio.eprintln(err.message()); return 2u8 }
     }
-    if args.len() == 0u64 || args[0] == "--help" || args[0] == "-h" {
-        std.sys.Stdio.write_out("${usage()}\n")?
-        return 0u8
-    }
-    let cmd = args[0]
-    if cmd == "--version" || cmd == "-V" {
+    if opts.show_version {
         std.sys.Stdio.write_out("${VERSION}\n")?
         return 0u8
     }
+    if files.len() != 2u64 {
+        std.sys.Stdio.eprintln("error: diff requires [-uqibBw] [-U N] <file1> <file2>")
+        return 2u8
+    }
+    let a = bloody_coreutils.ops.read_input_bytes(files[0]) catch {
+        err => { std.sys.Stdio.eprintln("diff: ${err.message()}"); return 2u8 }
+    }
+    let b = bloody_coreutils.ops.read_input_bytes(files[1]) catch {
+        err => { std.sys.Stdio.eprintln("diff: ${err.message()}"); return 2u8 }
+    }
+    let (differ, out) = bloody_coreutils.extra_ops.run_diff_bytes(
+        a.view_of(),
+        b.view_of(),
+        files[0],
+        files[1],
+        opts,
+    )
+    if out.len() > 0u64 {
+        std.sys.Stdio.write_out(out.view_of())?
+    }
+    if differ { 1u8 } else { 0u8 }
+}
+
+priv fn run_find(cmd_args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let opts = bloody_coreutils.extra_ops.parse_find_flags(cmd_args) catch {
+        err => { std.sys.Stdio.eprintln(err.message()); return 1u8 }
+    }
+    if opts.show_version {
+        std.sys.Stdio.write_out("${VERSION}\n")?
+        return 0u8
+    }
+    let paths = bloody_coreutils.extra_ops.find_paths(opts) catch {
+        err => { std.sys.Stdio.eprintln("find: ${err.message()}"); return 1u8 }
+    }
+    for i in 0u64..paths.len() {
+        std.sys.Stdio.write_out("${paths[i]}\n")?
+    }
+    0u8
+}
+
+priv fn run_sed(cmd_args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let opts = bloody_coreutils.extra_ops.parse_sed_flags(cmd_args) catch {
+        err => { std.sys.Stdio.eprintln(err.message()); return 1u8 }
+    }
+    if opts.show_version {
+        std.sys.Stdio.write_out("${VERSION}\n")?
+        return 0u8
+    }
+    if opts.scripts.is_empty() {
+        std.sys.Stdio.eprintln("error: sed requires a script expression")
+        return 1u8
+    }
+    let cmds = bloody_coreutils.extra_ops.parse_sed_scripts(opts.scripts.view_of(), opts.extended) catch {
+        err => { std.sys.Stdio.eprintln(err.message()); return 1u8 }
+    }
+    if opts.files.is_empty() {
+        let text = bloody_coreutils.ops.read_stdin_text() catch {
+            err => { std.sys.Stdio.eprintln("sed: ${err.message()}"); return 1u8 }
+        }
+        let out = bloody_coreutils.extra_ops.apply_sed_text(text, cmds.view_of(), opts.suppress_print) catch {
+            err => { std.sys.Stdio.eprintln(err.message()); return 1u8 }
+        }
+        std.sys.Stdio.write_out(out)?
+        return 0u8
+    }
+    for i in 0u64..opts.files.len() {
+        let path = opts.files[i]
+        let text = bloody_coreutils.ops.read_input_text(path) catch {
+            err => { std.sys.Stdio.eprintln("sed: ${err.message()}"); return 1u8 }
+        }
+        let out = bloody_coreutils.extra_ops.apply_sed_text(text, cmds.view_of(), opts.suppress_print) catch {
+            err => { std.sys.Stdio.eprintln(err.message()); return 1u8 }
+        }
+        if opts.in_place && path != "-" {
+            bloody_coreutils.ops.write_file_mode(path, std.bytes.of_str(out).view_of(), false) catch {
+                err => { std.sys.Stdio.eprintln("sed: ${err.message()}"); return 1u8 }
+            }
+        } else {
+            std.sys.Stdio.write_out(out)?
+        }
+    }
+    0u8
+}
+
+priv fn format_octal_mode(mode: u16) -> str {
+    let bits = (mode & 4095u16).to_u32()
+    let digits = std.bytes.Bytes.with_capacity(4u64)
+    if bits == 0u32 {
+        return "0"
+    }
+    let tmp = Vec.new<u8>()
+    let n = bits
+    while n > 0u32 {
+        tmp.push((48u32 + (n % 8u32)).to_u8())
+        n = n / 8u32
+    }
+    let i = tmp.len()
+    while i > 0u64 {
+        i -= 1u64
+        digits.push_byte(tmp[i])
+    }
+    digits.into_str_lossy()
+}
+
+priv fn dispatch(cmd: str, cmd_args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     if cmd == "tar" {
-        return run_tar(args.view_of()[1u64..args.len()])?
+        return run_tar(cmd_args)?
     }
     if cmd == "gzip" {
-        return run_gzip_cmd("gzip", args.view_of()[1u64..args.len()], .Gzip)?
+        return run_gzip_cmd("gzip", cmd_args, .Gzip)?
     }
     if cmd == "gunzip" {
-        return run_gzip_cmd("gunzip", args.view_of()[1u64..args.len()], .Gunzip)?
+        return run_gzip_cmd("gunzip", cmd_args, .Gunzip)?
     }
     if cmd == "zcat" {
-        return run_gzip_cmd("zcat", args.view_of()[1u64..args.len()], .Zcat)?
+        return run_gzip_cmd("zcat", cmd_args, .Zcat)?
+    }
+    if cmd == "diff" {
+        return run_diff(cmd_args)?
+    }
+    if cmd == "find" {
+        return run_find(cmd_args)?
+    }
+    if cmd == "sed" {
+        return run_sed(cmd_args)?
     }
     if cmd == "true" { return 0u8 }
     if cmd == "false" { return 1u8 }
     if cmd == "echo" {
         let no_nl = false
-        let start: u64 = 1u64
-        if args.len() > 1u64 && args[1] == "-n" {
+        let start: u64 = 0u64
+        if cmd_args.len() > 0u64 && cmd_args[0] == "-n" {
             no_nl = true
-            start = 2u64
+            start = 1u64
         }
         let parts = Vec.new<str>()
-        for i in start..args.len() {
-            parts.push(args[i].clone())
+        for i in start..cmd_args.len() {
+            parts.push(cmd_args[i].clone())
         }
         let line = nix_util.strings.concat_sep(" ", parts.view_of())
         if no_nl {
@@ -214,6 +324,10 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio 
         } else {
             std.sys.Stdio.write_out("${line}\n")?
         }
+        return 0u8
+    }
+    if cmd_args.len() > 0u64 && cmd_args[0] == "--version" {
+        std.sys.Stdio.write_out("${VERSION}\n")?
         return 0u8
     }
     if cmd == "pwd" {
@@ -232,35 +346,35 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio 
         return 0u8
     }
     if cmd == "printenv" {
-        if args.len() < 2u64 {
+        if cmd_args.len() < 1u64 {
             std.sys.Stdio.eprintln("error: printenv requires <KEY>")
             return 1u8
         }
-        match std.sys.Env.var(args[1]) {
+        match std.sys.Env.var(cmd_args[0]) {
             .Some(v) => { std.sys.Stdio.write_out("${v}\n")?; return 0u8 }
             .None => { return 1u8 }
         }
     }
     if cmd == "basename" {
-        if args.len() < 2u64 { std.sys.Stdio.eprintln("error: basename requires <path>"); return 1u8 }
-        std.sys.Stdio.write_out("${bloody_coreutils.ops.base_name(args[1])}\n")?
+        if cmd_args.len() < 1u64 { std.sys.Stdio.eprintln("error: basename requires <path>"); return 1u8 }
+        std.sys.Stdio.write_out("${bloody_coreutils.ops.base_name(cmd_args[0])}\n")?
         return 0u8
     }
     if cmd == "dirname" {
-        if args.len() < 2u64 { std.sys.Stdio.eprintln("error: dirname requires <path>"); return 1u8 }
-        std.sys.Stdio.write_out("${bloody_coreutils.ops.dir_name(args[1])}\n")?
+        if cmd_args.len() < 1u64 { std.sys.Stdio.eprintln("error: dirname requires <path>"); return 1u8 }
+        std.sys.Stdio.write_out("${bloody_coreutils.ops.dir_name(cmd_args[0])}\n")?
         return 0u8
     }
     if cmd == "cat" {
-        if args.len() < 2u64 {
+        if cmd_args.len() < 1u64 {
             let data = bloody_coreutils.ops.read_stdin_bytes() catch {
                 err => { std.sys.Stdio.eprintln("cat: ${err.message()}"); return 1u8 }
             }
             std.sys.Stdio.write_out(data.view_of())?
             return 0u8
         }
-        for i in 1u64..args.len() {
-            let data = bloody_coreutils.ops.read_input_bytes(args[i]) catch {
+        for i in 0u64..cmd_args.len() {
+            let data = bloody_coreutils.ops.read_input_bytes(cmd_args[i]) catch {
                 err => { std.sys.Stdio.eprintln("cat: ${err.message()}"); return 1u8 }
             }
             std.sys.Stdio.write_out(data.view_of())?
@@ -270,9 +384,9 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio 
     if cmd == "ls" {
         let show_all = false
         let long_fmt = false
-        let idx: u64 = 1u64
-        while idx < args.len() {
-            let a = args[idx]
+        let idx: u64 = 0u64
+        while idx < cmd_args.len() {
+            let a = cmd_args[idx]
             if a == "--" {
                 idx += 1u64
                 break
@@ -295,7 +409,7 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio 
                 break
             }
         }
-        let target = if idx < args.len() { args[idx] } else { "." }
+        let target = if idx < cmd_args.len() { cmd_args[idx] } else { "." }
         let tgt_st = if long_fmt {
             std.sys.Fs.lstat(target) catch {
                 err => { std.sys.Stdio.eprintln("ls: ${err.path}"); return 1u8 }
@@ -361,16 +475,16 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio 
     }
     if cmd == "mkdir" {
         let parents = false
-        let start: u64 = 1u64
-        if args.len() > 1u64 && args[1] == "-p" { parents = true; start = 2u64 }
-        if start >= args.len() { std.sys.Stdio.eprintln("error: mkdir requires <dir>..."); return 1u8 }
-        for i in start..args.len() {
+        let start: u64 = 0u64
+        if cmd_args.len() > 0u64 && cmd_args[0] == "-p" { parents = true; start = 1u64 }
+        if start >= cmd_args.len() { std.sys.Stdio.eprintln("error: mkdir requires <dir>..."); return 1u8 }
+        for i in start..cmd_args.len() {
             if parents {
-                std.sys.Fs.make_dir_all(args[i]) catch {
+                std.sys.Fs.make_dir_all(cmd_args[i]) catch {
                     err => { std.sys.Stdio.eprintln("mkdir: ${err.path}"); return 1u8 }
                 }
             } else {
-                std.sys.Fs.create_dir(args[i]) catch {
+                std.sys.Fs.create_dir(cmd_args[i]) catch {
                     err => { std.sys.Stdio.eprintln("mkdir: ${err.path}"); return 1u8 }
                 }
             }
@@ -379,17 +493,48 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio 
     }
     if cmd == "rm" {
         let recursive = false
-        let start: u64 = 1u64
-        if args.len() > 1u64 && (args[1] == "-r" || args[1] == "-R" || args[1] == "-rf" || args[1] == "-fr") { recursive = true; start = 2u64 }
-        if start >= args.len() { std.sys.Stdio.eprintln("error: rm requires <path>..."); return 1u8 }
-        for i in start..args.len() {
+        let force = false
+        let start: u64 = 0u64
+        while start < cmd_args.len() {
+            let a = cmd_args[start]
+            if a == "--" { start += 1u64; break }
+            if a.starts_with("-") && a.len() > 1u64 {
+                let bv = std.bytes.of_str(a).view_of()
+                let ok = for k in 1u64..bv.len() {
+                    if bv[k] == 'r' || bv[k] == 'R' { recursive = true }
+                    else if bv[k] == 'f' { force = true }
+                    else { break false }
+                } else { true }
+                if !ok { break }
+                start += 1u64
+            } else {
+                break
+            }
+        }
+        if start >= cmd_args.len() {
+            if force { return 0u8 }
+            std.sys.Stdio.eprintln("error: rm requires <path>...")
+            return 1u8
+        }
+        for i in start..cmd_args.len() {
+            let p = cmd_args[i]
             if recursive {
-                std.sys.Fs.remove_tree(args[i]) catch {
-                    err => { std.sys.Stdio.eprintln("rm: ${err.path}"); return 1u8 }
+                std.sys.Fs.remove_tree(p) catch {
+                    err => {
+                        if !force || err.kind != .NotFound {
+                            std.sys.Stdio.eprintln("rm: ${err.path}")
+                            return 1u8
+                        }
+                    }
                 }
             } else {
-                std.sys.Fs.remove(args[i]) catch {
-                    err => { std.sys.Stdio.eprintln("rm: ${err.path}"); return 1u8 }
+                std.sys.Fs.remove(p) catch {
+                    err => {
+                        if !force || err.kind != .NotFound {
+                            std.sys.Stdio.eprintln("rm: ${err.path}")
+                            return 1u8
+                        }
+                    }
                 }
             }
         }
@@ -397,30 +542,30 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio 
     }
     if cmd == "cp" {
         let recursive = false
-        let start: u64 = 1u64
-        if args.len() > 1u64 && (args[1] == "-r" || args[1] == "-R") {
+        let start: u64 = 0u64
+        if cmd_args.len() > 0u64 && (cmd_args[0] == "-r" || cmd_args[0] == "-R") {
             recursive = true
-            start = 2u64
+            start = 1u64
         }
-        if args.len() - start != 2u64 {
+        if cmd_args.len() - start != 2u64 {
             std.sys.Stdio.eprintln("error: cp requires [-r] <src> <dst>")
             return 1u8
         }
-        bloody_coreutils.ops.copy_path(args[start], args[start + 1u64], recursive) catch {
+        bloody_coreutils.ops.copy_path(cmd_args[start], cmd_args[start + 1u64], recursive) catch {
             err => { std.sys.Stdio.eprintln("cp: ${err.message()}"); return 1u8 }
         }
         return 0u8
     }
     if cmd == "chmod" {
-        if args.len() < 3u64 {
+        if cmd_args.len() < 2u64 {
             std.sys.Stdio.eprintln("error: chmod requires <octal-mode> <path>...")
             return 1u8
         }
-        let mode = bloody_coreutils.ops.parse_octal_mode(args[1]) catch {
+        let mode = bloody_coreutils.ops.parse_octal_mode(cmd_args[0]) catch {
             err => { std.sys.Stdio.eprintln("chmod: ${err.message()}"); return 1u8 }
         }
-        for i in 2u64..args.len() {
-            let fd = std.sys.Fs.open(args[i], .Read) catch {
+        for i in 1u64..cmd_args.len() {
+            let fd = std.sys.Fs.open(cmd_args[i], .Read) catch {
                 err => { std.sys.Stdio.eprintln("chmod: ${err.path}"); return 1u8 }
             }
             defer std.sys.Fs.close_quiet(move fd)
@@ -431,21 +576,21 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio 
         return 0u8
     }
     if cmd == "mv" {
-        if args.len() != 3u64 { std.sys.Stdio.eprintln("error: mv requires <src> <dst>"); return 1u8 }
-        std.sys.Fs.rename(args[1], args[2]) catch {
+        if cmd_args.len() != 2u64 { std.sys.Stdio.eprintln("error: mv requires <src> <dst>"); return 1u8 }
+        std.sys.Fs.rename(cmd_args[0], cmd_args[1]) catch {
             err => { std.sys.Stdio.eprintln("mv: ${err.path}"); return 1u8 }
         }
         return 0u8
     }
     if cmd == "touch" {
-        if args.len() < 2u64 { std.sys.Stdio.eprintln("error: touch requires <file>..."); return 1u8 }
-        for i in 1u64..args.len() {
-            let exists = std.sys.Fs.exists(args[i]) catch {
+        if cmd_args.len() < 1u64 { std.sys.Stdio.eprintln("error: touch requires <file>..."); return 1u8 }
+        for i in 0u64..cmd_args.len() {
+            let exists = std.sys.Fs.exists(cmd_args[i]) catch {
                 err => { std.sys.Stdio.eprintln("touch: ${err.path}"); return 1u8 }
             }
             if !exists {
                 let empty = Vec.new<u8>()
-                std.sys.Fs.write(args[i], empty) catch {
+                std.sys.Fs.write(cmd_args[i], empty) catch {
                     err => { std.sys.Stdio.eprintln("touch: ${err.path}"); return 1u8 }
                 }
             }
@@ -453,32 +598,32 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio 
         return 0u8
     }
     if cmd == "readlink" {
-        if args.len() != 2u64 { std.sys.Stdio.eprintln("error: readlink requires <path>"); return 1u8 }
-        let tgt = std.sys.Fs.read_link(args[1]) catch {
+        if cmd_args.len() != 1u64 { std.sys.Stdio.eprintln("error: readlink requires <path>"); return 1u8 }
+        let tgt = std.sys.Fs.read_link(cmd_args[0]) catch {
             err => { std.sys.Stdio.eprintln("readlink: ${err.path}"); return 1u8 }
         }
         std.sys.Stdio.write_out("${tgt}\n")?
         return 0u8
     }
     if cmd == "sha256sum" {
-        if args.len() < 2u64 { std.sys.Stdio.eprintln("error: sha256sum requires <file>..."); return 1u8 }
-        for i in 1u64..args.len() {
-            let data = bloody_coreutils.ops.read_file_bytes(args[i]) catch {
+        if cmd_args.len() < 1u64 { std.sys.Stdio.eprintln("error: sha256sum requires <file>..."); return 1u8 }
+        for i in 0u64..cmd_args.len() {
+            let data = bloody_coreutils.ops.read_file_bytes(cmd_args[i]) catch {
                 err => { std.sys.Stdio.eprintln("sha256sum: ${err.message()}"); return 1u8 }
             }
-            std.sys.Stdio.write_out("${bloody_coreutils.ops.sha256_hex(data.view_of())}  ${args[i]}\n")?
+            std.sys.Stdio.write_out("${bloody_coreutils.ops.sha256_hex(data.view_of())}  ${cmd_args[i]}\n")?
         }
         return 0u8
     }
     if cmd == "wc" {
         let mode = "all"
-        let path_idx: u64 = 1u64
-        if args.len() >= 2u64 && (args[1] == "-l" || args[1] == "-c") {
-            mode = args[1]
-            path_idx = 2u64
+        let path_idx: u64 = 0u64
+        if cmd_args.len() >= 1u64 && (cmd_args[0] == "-l" || cmd_args[0] == "-c") {
+            mode = cmd_args[0]
+            path_idx = 1u64
         }
-        let has_path = path_idx < args.len()
-        let path = if has_path { args[path_idx] } else { "-" }
+        let has_path = path_idx < cmd_args.len()
+        let path = if has_path { cmd_args[path_idx] } else { "-" }
         let data = bloody_coreutils.ops.read_input_bytes(path) catch {
             err => { std.sys.Stdio.eprintln("wc: ${err.message()}"); return 1u8 }
         }
@@ -496,16 +641,33 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio 
     }
     if cmd == "head" || cmd == "tail" {
         let n: u64 = 10u64
-        let path_idx: u64 = 1u64
-        if args.len() >= 3u64 && args[1] == "-n" {
-            let .Some(parsed) = nix_util.util.string_to_u64(args[2]) else {
-                std.sys.Stdio.eprintln("${cmd}: invalid count '${args[2]}'")
-                return 1u8
+        let path_idx: u64 = 0u64
+        if cmd_args.len() >= 1u64 {
+            let first = cmd_args[0]
+            if first == "-n" && cmd_args.len() >= 2u64 {
+                let .Some(parsed) = nix_util.util.string_to_u64(cmd_args[1]) else {
+                    std.sys.Stdio.eprintln("${cmd}: invalid count '${cmd_args[1]}'")
+                    return 1u8
+                }
+                n = parsed
+                path_idx = 2u64
+            } else if first.starts_with("-n") && first.len() > 2u64 {
+                let num_s = first[2u64..first.len()]
+                let .Some(parsed) = nix_util.util.string_to_u64(num_s) else {
+                    std.sys.Stdio.eprintln("${cmd}: invalid count '${num_s}'")
+                    return 1u8
+                }
+                n = parsed
+                path_idx = 1u64
+            } else if first.starts_with("-") && first.len() > 1u64 {
+                let num_s = first[1u64..first.len()]
+                if nix_util.util.string_to_u64(num_s) is .Some(parsed) {
+                    n = parsed
+                    path_idx = 1u64
+                }
             }
-            n = parsed
-            path_idx = 3u64
         }
-        let path = if path_idx < args.len() { args[path_idx] } else { "-" }
+        let path = if path_idx < cmd_args.len() { cmd_args[path_idx] } else { "-" }
         let text = bloody_coreutils.ops.read_input_text(path) catch {
             err => { std.sys.Stdio.eprintln("${cmd}: ${err.message()}"); return 1u8 }
         }
@@ -518,43 +680,62 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio 
         return 0u8
     }
     if cmd == "grep" {
-        let (opts, idx) = bloody_coreutils.ops.parse_grep_flags(args.view_of()) catch {
+        let full_args = Vec.with_capacity<str>(cmd_args.len() + 1u64)
+        full_args.push("grep")
+        for ai in 0u64..cmd_args.len() {
+            full_args.push(cmd_args[ai].clone())
+        }
+        let (opts, idx) = bloody_coreutils.ops.parse_grep_flags(full_args.view_of()) catch {
             err => { std.sys.Stdio.eprintln("grep: ${err.message()}"); return 2u8 }
         }
-        if idx >= args.len() {
-            std.sys.Stdio.eprintln("error: grep requires [-Eivn] <pattern> [file...]")
+        if idx >= full_args.len() {
+            std.sys.Stdio.eprintln("error: grep requires [-EFivnq] <pattern> [file...]")
             return 2u8
         }
-        let pattern = args[idx]
-        if opts.extended {
-            bloody_coreutils.ops.validate_grep_regex(pattern, opts.ignore_case) catch {
+        let raw_pattern = full_args[idx]
+        let effective_opts = opts
+        let pattern = raw_pattern.clone()
+        if !opts.fixed_strings && !opts.extended {
+            // Default POSIX grep uses BRE; translate to ERE for regex_util.
+            pattern = bloody_coreutils.extra_ops.bre_to_ere(raw_pattern)
+            effective_opts.extended = true
+        }
+        if effective_opts.extended && !effective_opts.fixed_strings {
+            bloody_coreutils.ops.validate_grep_regex(pattern, effective_opts.ignore_case) catch {
                 err => { std.sys.Stdio.eprintln("grep: ${err.message()}"); return 2u8 }
             }
+        } else {
+            effective_opts.extended = false
         }
         let first_file = idx + 1u64
-        if first_file >= args.len() {
+        if first_file >= full_args.len() {
             let text = bloody_coreutils.ops.read_stdin_text() catch {
                 err => { std.sys.Stdio.eprintln("grep: ${err.message()}"); return 2u8 }
             }
-            let hits = bloody_coreutils.ops.grep_lines(text, pattern, opts) catch {
+            let hits = bloody_coreutils.ops.grep_lines(text, pattern, effective_opts) catch {
                 err => { std.sys.Stdio.eprintln("grep: ${err.message()}"); return 2u8 }
             }
-            for i in 0u64..hits.len() {
-                std.sys.Stdio.write_out("${hits[i]}\n")?
+            if !effective_opts.quiet {
+                for i in 0u64..hits.len() {
+                    std.sys.Stdio.write_out("${hits[i]}\n")?
+                }
             }
             return if hits.len() > 0u64 { 0u8 } else { 1u8 }
         }
-        let multi = args.len() - first_file > 1u64
+        let multi = full_args.len() - first_file > 1u64
         let any_hit = false
-        for fi in first_file..args.len() {
-            let p = args[fi]
+        for fi in first_file..full_args.len() {
+            let p = full_args[fi]
             let text = bloody_coreutils.ops.read_input_text(p) catch {
                 err => { std.sys.Stdio.eprintln("grep: ${err.message()}"); return 2u8 }
             }
-            let hits = bloody_coreutils.ops.grep_lines(text, pattern, opts) catch {
+            let hits = bloody_coreutils.ops.grep_lines(text, pattern, effective_opts) catch {
                 err => { std.sys.Stdio.eprintln("grep: ${err.message()}"); return 2u8 }
             }
-            if hits.len() > 0u64 { any_hit = true }
+            if hits.len() > 0u64 {
+                any_hit = true
+                if effective_opts.quiet { return 0u8 }
+            }
             for i in 0u64..hits.len() {
                 if multi {
                     std.sys.Stdio.write_out("${p}:${hits[i]}\n")?
@@ -574,7 +755,7 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio 
         let host = std.sys.Env.hostname() catch {
             std.sys.IoError { .. } => "bloodyos"
         }
-        let flag = if args.len() >= 2u64 { args[1] } else { "-s" }
+        let flag = if cmd_args.len() >= 1u64 { cmd_args[0] } else { "-s" }
         if flag == "-a" {
             std.sys.Stdio.write_out("Linux ${host} x86_64 BloodyOS\n")?
         } else if flag == "-n" {
@@ -587,24 +768,66 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio 
         return 0u8
     }
     if cmd == "ln" {
-        if args.len() == 4u64 && args[1] == "-s" {
-            std.sys.Fs.symlink(args[2], args[3]) catch {
+        let sym = false
+        let force = false
+        let idx: u64 = 0u64
+        while idx < cmd_args.len() {
+            let a = cmd_args[idx]
+            if a == "--" { idx += 1u64; break }
+            if a.starts_with("-") && a.len() > 1u64 {
+                let bv = std.bytes.of_str(a).view_of()
+                let ok = for k in 1u64..bv.len() {
+                    if bv[k] == 's' { sym = true }
+                    else if bv[k] == 'f' { force = true }
+                    else if bv[k] == 'n' { }
+                    else { break false }
+                } else { true }
+                if !ok { break }
+                idx += 1u64
+            } else {
+                break
+            }
+        }
+        if cmd_args.len() - idx != 2u64 {
+            std.sys.Stdio.eprintln("error: ln requires [-sf] <target> <link>")
+            return 1u8
+        }
+        let target = cmd_args[idx]
+        let link_path = cmd_args[idx + 1u64]
+        if force {
+            std.sys.Fs.remove(link_path) catch {
+                err => {
+                    if err.kind != .NotFound {
+                        std.sys.Stdio.eprintln("ln: ${err.path}")
+                        return 1u8
+                    }
+                }
+            }
+        }
+        if sym {
+            std.sys.Fs.symlink(target, link_path) catch {
                 err => { std.sys.Stdio.eprintln("ln: ${err.path}"); return 1u8 }
             }
-            return 0u8
-        }
-        if args.len() == 3u64 {
-            std.sys.Fs.link_os(std.path.OsPath.from_str(args[1]), std.path.OsPath.from_str(args[2])) catch {
+        } else {
+            std.sys.Fs.link_os(std.path.OsPath.from_str(target), std.path.OsPath.from_str(link_path)) catch {
                 err => { std.sys.Stdio.eprintln("ln: ${err.path}"); return 1u8 }
             }
-            return 0u8
         }
-        std.sys.Stdio.eprintln("error: ln requires [-s] <target> <link>")
-        return 1u8
+        return 0u8
     }
     if cmd == "stat" {
-        if args.len() != 2u64 { std.sys.Stdio.eprintln("error: stat requires <path>"); return 1u8 }
-        let st = std.sys.Fs.lstat(args[1]) catch {
+        let fmt_opt: Option<str> = .None
+        let path_idx: u64 = 0u64
+        if cmd_args.len() >= 3u64 && cmd_args[0] == "-c" {
+            fmt_opt = .Some(cmd_args[1].clone())
+            path_idx = 2u64
+        }
+        if cmd_args.len() - path_idx != 1u64 {
+            std.sys.Stdio.eprintln("error: stat requires [-c FMT] <path>")
+            return 1u8
+        }
+        let p = cmd_args[path_idx]
+        let st = std.sys.Fs.lstat(p) catch {
             err => { std.sys.Stdio.eprintln("stat: ${err.path}"); return 1u8 }
         }
         let kind_s = match st.kind {
@@ -613,18 +836,33 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio 
             .Symlink => "symlink"
             .Other => "other"
         }
-        std.sys.Stdio.write_out("${args[1]} kind=${kind_s} size=${st.len}\n")?
+        if fmt_opt is .Some(fmt) {
+            if fmt == "%a" {
+                std.sys.Stdio.write_out("${format_octal_mode(st.mode)}\n")?
+            } else if fmt == "%s" {
+                std.sys.Stdio.write_out("${st.len}\n")?
+            } else if fmt == "%n" {
+                std.sys.Stdio.write_out("${p}\n")?
+            } else if fmt == "%F" {
+                std.sys.Stdio.write_out("${kind_s}\n")?
+            } else {
+                std.sys.Stdio.eprintln("stat: unsupported format '${fmt}'")
+                return 1u8
+            }
+            return 0u8
+        }
+        std.sys.Stdio.write_out("${p} kind=${kind_s} size=${st.len}\n")?
         return 0u8
     }
     if cmd == "sort" {
         let rev = false
         let uniq = false
         let path_opt: Option<str> = .None
-        for i in 1u64..args.len() {
-            if args[i] == "-r" { rev = true }
-            else if args[i] == "-u" { uniq = true }
-            else if args[i] == "-ru" || args[i] == "-ur" { rev = true; uniq = true }
-            else { path_opt = .Some(args[i].clone()) }
+        for i in 0u64..cmd_args.len() {
+            if cmd_args[i] == "-r" { rev = true }
+            else if cmd_args[i] == "-u" { uniq = true }
+            else if cmd_args[i] == "-ru" || cmd_args[i] == "-ur" { rev = true; uniq = true }
+            else { path_opt = .Some(cmd_args[i].clone()) }
         }
         let p = match path_opt {
             .Some(v) => v
@@ -638,9 +876,9 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio 
     }
     if cmd == "uniq" {
         let show_count = false
-        let path_idx: u64 = 1u64
-        if args.len() >= 2u64 && args[1] == "-c" { show_count = true; path_idx = 2u64 }
-        let path = if path_idx < args.len() { args[path_idx] } else { "-" }
+        let path_idx: u64 = 0u64
+        if cmd_args.len() >= 1u64 && cmd_args[0] == "-c" { show_count = true; path_idx = 1u64 }
+        let path = if path_idx < cmd_args.len() { cmd_args[path_idx] } else { "-" }
         let text = bloody_coreutils.ops.read_input_text(path) catch {
             err => { std.sys.Stdio.eprintln("uniq: ${err.message()}"); return 1u8 }
         }
@@ -651,20 +889,32 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio 
         let delim_opt: Option<str> = .None
         let field_opt: Option<u64> = .None
         let path_opt: Option<str> = .None
-        let i: u64 = 1u64
-        while i < args.len() {
-            if args[i] == "-d" && i + 1u64 < args.len() {
-                delim_opt = .Some(args[i + 1u64].clone())
+        let i: u64 = 0u64
+        while i < cmd_args.len() {
+            let a = cmd_args[i]
+            if a == "-d" && i + 1u64 < cmd_args.len() {
+                delim_opt = .Some(cmd_args[i + 1u64].clone())
                 i += 2u64
-            } else if args[i] == "-f" && i + 1u64 < args.len() {
-                let .Some(f) = nix_util.util.string_to_u64(args[i + 1u64]) else {
-                    std.sys.Stdio.eprintln("cut: invalid field '${args[i + 1u64]}'")
+            } else if a.starts_with("-d") && a.len() > 2u64 {
+                delim_opt = .Some(a[2u64..a.len()].clone())
+                i += 1u64
+            } else if a == "-f" && i + 1u64 < cmd_args.len() {
+                let .Some(f) = nix_util.util.string_to_u64(cmd_args[i + 1u64]) else {
+                    std.sys.Stdio.eprintln("cut: invalid field '${cmd_args[i + 1u64]}'")
                     return 1u8
                 }
                 field_opt = .Some(f)
                 i += 2u64
-            } else if args[i] == "-" || !args[i].starts_with("-") {
-                path_opt = .Some(args[i].clone())
+            } else if a.starts_with("-f") && a.len() > 2u64 {
+                let fs = a[2u64..a.len()]
+                let .Some(f) = nix_util.util.string_to_u64(fs) else {
+                    std.sys.Stdio.eprintln("cut: invalid field '${fs}'")
+                    return 1u8
+                }
+                field_opt = .Some(f)
+                i += 1u64
+            } else if a == "-" || !a.starts_with("-") {
+                path_opt = .Some(a.clone())
                 i += 1u64
             } else {
                 std.sys.Stdio.eprintln("error: cut requires -d <delim> -f <n> [file]")
@@ -694,20 +944,20 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio 
     }
     if cmd == "tee" {
         let append = false
-        let start: u64 = 1u64
-        if args.len() > 1u64 && args[1] == "-a" {
+        let start: u64 = 0u64
+        if cmd_args.len() > 0u64 && cmd_args[0] == "-a" {
             append = true
-            start = 2u64
+            start = 1u64
         }
         let data = bloody_coreutils.ops.read_stdin_bytes() catch {
             err => { std.sys.Stdio.eprintln("tee: ${err.message()}"); return 1u8 }
         }
         std.sys.Stdio.write_out(data.view_of())?
-        for i in start..args.len() {
-            if args[i] == "-" {
+        for i in start..cmd_args.len() {
+            if cmd_args[i] == "-" {
                 std.sys.Stdio.write_out(data.view_of())?
             } else {
-                bloody_coreutils.ops.write_file_mode(args[i], data.view_of(), append) catch {
+                bloody_coreutils.ops.write_file_mode(cmd_args[i], data.view_of(), append) catch {
                     err => { std.sys.Stdio.eprintln("tee: ${err.message()}"); return 1u8 }
                 }
             }
@@ -715,21 +965,21 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio 
         return 0u8
     }
     if cmd == "tr" {
-        if args.len() == 3u64 && args[1] == "-d" {
+        if cmd_args.len() == 2u64 && cmd_args[0] == "-d" {
             let input = bloody_coreutils.ops.read_stdin_bytes() catch {
                 err => { std.sys.Stdio.eprintln("tr: ${err.message()}"); return 1u8 }
             }
-            let out = bloody_coreutils.ops.tr_delete(input.view_of(), args[2]) catch {
+            let out = bloody_coreutils.ops.tr_delete(input.view_of(), cmd_args[1]) catch {
                 err => { std.sys.Stdio.eprintln("tr: ${err.message()}"); return 1u8 }
             }
             std.sys.Stdio.write_out(out.view_of())?
             return 0u8
         }
-        if args.len() == 3u64 {
+        if cmd_args.len() == 2u64 {
             let input = bloody_coreutils.ops.read_stdin_bytes() catch {
                 err => { std.sys.Stdio.eprintln("tr: ${err.message()}"); return 1u8 }
             }
-            let out = bloody_coreutils.ops.tr_translate(input.view_of(), args[1], args[2]) catch {
+            let out = bloody_coreutils.ops.tr_translate(input.view_of(), cmd_args[0], cmd_args[1]) catch {
                 err => { std.sys.Stdio.eprintln("tr: ${err.message()}"); return 1u8 }
             }
             std.sys.Stdio.write_out(out.view_of())?
@@ -740,14 +990,14 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio 
     }
     if cmd == "env" {
         let ignore_env = false
-        let idx: u64 = 1u64
-        if idx < args.len() && args[idx] == "-i" {
+        let idx: u64 = 0u64
+        if idx < cmd_args.len() && cmd_args[idx] == "-i" {
             ignore_env = true
             idx += 1u64
         }
         let overrides = Vec.new<(str, str)>()
-        while idx < args.len() {
-            match bloody_coreutils.ops.split_env_assignment(args[idx]) {
+        while idx < cmd_args.len() {
+            match bloody_coreutils.ops.split_env_assignment(cmd_args[idx]) {
                 .Some(pair) => {
                     overrides.push(pair)
                     idx += 1u64
@@ -759,18 +1009,18 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio 
         }
         let base = nix_util.environment_variables.get_all_env()
         let merged = bloody_coreutils.ops.apply_env_overrides(base.view_of(), overrides.view_of(), ignore_env)
-        if idx >= args.len() {
+        if idx >= cmd_args.len() {
             for i in 0u64..merged.len() {
                 std.sys.Stdio.write_out("${merged[i]}\n")?
             }
             return 0u8
         }
-        let c = std.sys.command(args[idx])
+        let c = std.sys.command(cmd_args[idx])
         c.env = .Some(merged)
         c.stdout = .Inherit
         c.stderr = .Inherit
-        for ai in (idx + 1u64)..args.len() {
-            std.sys.arg(mut c, args[ai])
+        for ai in (idx + 1u64)..cmd_args.len() {
+            std.sys.arg(mut c, cmd_args[ai])
         }
         let out = std.sys.Process.run_status(c) catch {
             err => { std.sys.Stdio.eprintln("env: ${err.path}"); return 127u8 }
@@ -782,7 +1032,7 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio 
         }
     }
     if cmd == "which" {
-        if args.len() < 2u64 {
+        if cmd_args.len() < 1u64 {
             std.sys.Stdio.eprintln("error: which requires <cmd>...")
             return 1u8
         }
@@ -791,8 +1041,8 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio 
             .None => ""
         }
         let status: u8 = 0u8
-        for i in 1u64..args.len() {
-            match bloody_coreutils.ops.find_in_path(args[i], path_env) {
+        for i in 0u64..cmd_args.len() {
+            match bloody_coreutils.ops.find_in_path(cmd_args[i], path_env) {
                 .Some(found) => {
                     std.sys.Stdio.write_out("${found}\n")?
                 }
@@ -804,25 +1054,25 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio 
         return status
     }
     if cmd == "seq" {
-        if args.len() < 2u64 || args.len() > 4u64 {
+        if cmd_args.len() < 1u64 || cmd_args.len() > 3u64 {
             std.sys.Stdio.eprintln("error: seq requires <last> | <first> <last> | <first> <step> <last>")
             return 1u8
         }
         let first: i64 = 1i64
         let step: i64 = 1i64
         let last: i64 = 1i64
-        if args.len() == 2u64 {
-            let .Some(v) = nix_util.util.string_to_i64(args[1]) else { std.sys.Stdio.eprintln("seq: invalid '${args[1]}'"); return 1u8 }
+        if cmd_args.len() == 1u64 {
+            let .Some(v) = nix_util.util.string_to_i64(cmd_args[0]) else { std.sys.Stdio.eprintln("seq: invalid '${cmd_args[0]}'"); return 1u8 }
             last = v
-        } else if args.len() == 3u64 {
-            let .Some(a) = nix_util.util.string_to_i64(args[1]) else { std.sys.Stdio.eprintln("seq: invalid '${args[1]}'"); return 1u8 }
-            let .Some(b) = nix_util.util.string_to_i64(args[2]) else { std.sys.Stdio.eprintln("seq: invalid '${args[2]}'"); return 1u8 }
+        } else if cmd_args.len() == 2u64 {
+            let .Some(a) = nix_util.util.string_to_i64(cmd_args[0]) else { std.sys.Stdio.eprintln("seq: invalid '${cmd_args[0]}'"); return 1u8 }
+            let .Some(b) = nix_util.util.string_to_i64(cmd_args[1]) else { std.sys.Stdio.eprintln("seq: invalid '${cmd_args[1]}'"); return 1u8 }
             first = a
             last = b
         } else {
-            let .Some(a) = nix_util.util.string_to_i64(args[1]) else { std.sys.Stdio.eprintln("seq: invalid '${args[1]}'"); return 1u8 }
-            let .Some(s) = nix_util.util.string_to_i64(args[2]) else { std.sys.Stdio.eprintln("seq: invalid '${args[2]}'"); return 1u8 }
-            let .Some(b) = nix_util.util.string_to_i64(args[3]) else { std.sys.Stdio.eprintln("seq: invalid '${args[3]}'"); return 1u8 }
+            let .Some(a) = nix_util.util.string_to_i64(cmd_args[0]) else { std.sys.Stdio.eprintln("seq: invalid '${cmd_args[0]}'"); return 1u8 }
+            let .Some(s) = nix_util.util.string_to_i64(cmd_args[1]) else { std.sys.Stdio.eprintln("seq: invalid '${cmd_args[1]}'"); return 1u8 }
+            let .Some(b) = nix_util.util.string_to_i64(cmd_args[2]) else { std.sys.Stdio.eprintln("seq: invalid '${cmd_args[2]}'"); return 1u8 }
             first = a
             step = s
             last = b
@@ -834,6 +1084,30 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio 
             std.sys.Stdio.write_out("${nums[i]}\n")?
         }
         return 0u8
+    }
+    std.sys.Stdio.eprintln("error: unknown command '${cmd}'\n${usage()}")
+    1u8
+}
+
+fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if std.os.argv0_bytes() is .Some(argv0_b) {
+        let argv0_name = bloody_coreutils.ops.base_name(argv0_b.into_str_lossy())
+        if is_applet(argv0_name) {
+            return dispatch(argv0_name, args.view_of())?
+        }
+    }
+    if args.len() == 0u64 || args[0] == "--help" || args[0] == "-h" {
+        std.sys.Stdio.write_out("${usage()}\n")?
+        return 0u8
+    }
+    let cmd = args[0]
+    if cmd == "--version" || cmd == "-V" {
+        std.sys.Stdio.write_out("${VERSION}\n")?
+        return 0u8
+    }
+    if is_applet(cmd) {
+        return dispatch(cmd, args.view_of()[1u64..args.len()])?
     }
     std.sys.Stdio.eprintln("error: unknown command '${cmd}'\n${usage()}")
     1u8

@@ -90,9 +90,11 @@ pub struct GrepOptions {
     pub ignore_case: bool
     pub invert: bool
     pub line_numbers: bool
+    pub quiet: bool
+    pub fixed_strings: bool
 }
 
-/// Parses leading `grep` short flags (`-E`, `-i`, `-v`, `-n`, combined forms, and `--`).
+/// Parses leading `grep` short flags (`-E`, `-F`, `-i`, `-v`, `-n`, `-q`, combined forms, and `--`).
 /// Returns `(options, next_arg_index)` pointing at the pattern argument.
 pub fn parse_grep_flags(args: [str]) -> (GrepOptions, u64) fails { CoreError } {
     let opts = GrepOptions {
@@ -100,6 +102,8 @@ pub fn parse_grep_flags(args: [str]) -> (GrepOptions, u64) fails { CoreError } {
         ignore_case: false,
         invert: false,
         line_numbers: false,
+        quiet: false,
+        fixed_strings: false,
     }
     let idx: u64 = 1u64
     while idx < args.len() {
@@ -113,9 +117,11 @@ pub fn parse_grep_flags(args: [str]) -> (GrepOptions, u64) fails { CoreError } {
             for k in 1u64..bv.len() {
                 let ch = bv[k]
                 if ch == 'E' { opts.extended = true }
+                else if ch == 'F' { opts.fixed_strings = true }
                 else if ch == 'i' { opts.ignore_case = true }
                 else if ch == 'v' { opts.invert = true }
                 else if ch == 'n' { opts.line_numbers = true }
+                else if ch == 'q' { opts.quiet = true }
                 else { fail .InvalidArg { msg: "invalid option '${a}'" } }
             }
             idx += 1u64

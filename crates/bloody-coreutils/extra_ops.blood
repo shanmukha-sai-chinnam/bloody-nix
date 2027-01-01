@@ -1,0 +1,880 @@
+namespace bloody_coreutils.extra_ops
+
+// Pure-Blood helpers for `diff` (reusing `pkg/diff`), `find`, `sed`
+// (reusing `nix_util.regex_util`), and POSIX BRE-to-ERE translation.
+
+priv fn invalid_arg(msg: str) -> bloody_coreutils.ops.CoreError {
+    bloody_coreutils.ops.CoreError.InvalidArg { msg: msg.clone() }
+}
+
+/// Translates a POSIX Basic Regular Expression (BRE) into an equivalent POSIX ERE.
+/// Handles `\+`, `\?`, `\|`, `\(`, `\)`, `\{`, `\}`, and escapes bare ERE metacharacters.
+pub fn bre_to_ere(pattern: str) -> str {
+    let bv = std.bytes.of_str(pattern).view_of()
+    let out = std.bytes.Bytes.with_capacity(bv.len() + 8u64)
+    let i: u64 = 0u64
+    let in_class = false
+    while i < bv.len() {
+        let b = bv[i]
+        if in_class {
+            out.push_byte(b)
+            if b == 93u8 {
+                in_class = false
+            } else if b == 92u8 && i + 1u64 < bv.len() {
+                i += 1u64
+                out.push_byte(bv[i])
+            }
+            i += 1u64
+            continue
+        }
+        if b == 91u8 {
+            in_class = true
+            out.push_byte(b)
+            i += 1u64
+            if i < bv.len() && (bv[i] == 94u8 || bv[i] == 93u8) {
+                out.push_byte(bv[i])
+                i += 1u64
+                if i < bv.len() && bv[i] == 93u8 && bv[i - 1u64] == 94u8 {
+                    out.push_byte(bv[i])
+                    i += 1u64
+                }
+            }
+            continue
+        }
+        if b == 92u8 && i + 1u64 < bv.len() {
+            let nxt = bv[i + 1u64]
+            if nxt == 43u8 || nxt == 63u8 || nxt == 124u8 || nxt == 40u8 || nxt == 41u8 || nxt == 123u8 || nxt == 125u8 {
+                out.push_byte(nxt)
+            } else {
+                out.push_byte(92u8)
+                out.push_byte(nxt)
+            }
+            i += 2u64
+            continue
+        }
+        if b == 43u8 || b == 63u8 || b == 124u8 || b == 40u8 || b == 41u8 || b == 123u8 || b == 125u8 {
+            out.push_byte(92u8)
+            out.push_byte(b)
+            i += 1u64
+            continue
+        }
+        out.push_byte(b)
+        i += 1u64
+    }
+    out.into_str_lossy()
+}
+
+// ---------------------------------------------------------------------------
+// diff (backed by `pkg/diff`)
+// ---------------------------------------------------------------------------
+
+/// Parsed options for `diff`.
+@derive(Copy, Eq)
+pub struct DiffOptions {
+    pub unified: bool
+    pub context: u64
+    pub brief: bool
+    pub ignore_case: bool
+    pub ignore_blank: bool
+    pub ignore_space: diff.Space
+    pub show_version: bool
+}
+
+/// Parses `diff` flags (excluding command name). Returns `(opts, file_args)`.
+pub fn parse_diff_flags(args: [str]) -> (DiffOptions, Vec<str>) fails { bloody_coreutils.ops.CoreError } {
+    let opts = DiffOptions {
+        unified: false,
+        context: 3u64,
+        brief: false,
+        ignore_case: false,
+        ignore_blank: false,
+        ignore_space: .Exact,
+        show_version: false,
+    }
+    let files = Vec.new<str>()
+    let i: u64 = 0u64
+    let after_ddash = false
+    while i < args.len() {
+        let a = args[i]
+        if after_ddash {
+            files.push(a.clone())
+            i += 1u64
+            continue
+        }
+        if a == "--" {
+            after_ddash = true
+            i += 1u64
+        } else if a == "--version" || a == "-v" {
+            opts.show_version = true
+            i += 1u64
+        } else if a == "--unified" {
+            opts.unified = true
+            i += 1u64
+        } else if a == "--brief" {
+            opts.brief = true
+            i += 1u64
+        } else if a == "--ignore-case" {
+            opts.ignore_case = true
+            i += 1u64
+        } else if a == "--ignore-all-space" {
+            opts.ignore_space = .All
+            i += 1u64
+        } else if a == "--ignore-space-change" {
+            opts.ignore_space = .Change
+            i += 1u64
+        } else if a == "--ignore-blank-lines" {
+            opts.ignore_blank = true
+            i += 1u64
+        } else if a == "-U" {
+            if i + 1u64 >= args.len() {
+                fail invalid_arg("diff: option '-U' requires a context count")
+            }
+            let .Some(ctx) = nix_util.util.string_to_u64(args[i + 1u64]) else {
+                fail invalid_arg("diff: invalid context count '${args[i + 1u64]}'")
+            }
+            opts.unified = true
+            opts.context = ctx
+            i += 2u64
+        } else if a.starts_with("-U") && a.len() > 2u64 {
+            let num_s = a[2u64..a.len()]
+            let .Some(ctx) = nix_util.util.string_to_u64(num_s) else {
+                fail invalid_arg("diff: invalid context count '${num_s}'")
+            }
+            opts.unified = true
+            opts.context = ctx
+            i += 1u64
+        } else if a.starts_with("-") && a.len() > 1u64 {
+            let bv = std.bytes.of_str(a).view_of()
+            for k in 1u64..bv.len() {
+                let ch = bv[k]
+                if ch == 'u' { opts.unified = true }
+                else if ch == 'q' { opts.brief = true }
+                else if ch == 'i' { opts.ignore_case = true }
+                else if ch == 'w' { opts.ignore_space = .All }
+                else if ch == 'b' { opts.ignore_space = .Change }
+                else if ch == 'B' { opts.ignore_blank = true }
+                else { fail invalid_arg("diff: invalid option '${a}'") }
+            }
+            i += 1u64
+        } else {
+            files.push(a.clone())
+            i += 1u64
+        }
+    }
+    (opts, files)
+}
+
+/// Computes diff output using `pkg/diff`. Returns `(differ, output_bytes)`.
+pub fn run_diff_bytes(
+    a: [u8],
+    b: [u8],
+    label_a: str,
+    label_b: str,
+    opts: DiffOptions,
+) -> (bool, std.bytes.Bytes) {
+    let dopts = diff.Options {
+        space: opts.ignore_space,
+        ignore_case: opts.ignore_case,
+        ignore_blank: opts.ignore_blank,
+        algorithm: .Standard,
+    }
+    if diff.same_lines(a, b, dopts) {
+        return (false, std.bytes.Bytes.new())
+    }
+    if opts.brief {
+        let msg = "Files ${label_a} and ${label_b} differ\n"
+        let out = std.bytes.Bytes.new()
+        out.push_bytes(std.bytes.of_str(msg).view_of())
+        return (true, out)
+    }
+    if !opts.ignore_case && !opts.ignore_blank && opts.ignore_space == .Exact {
+        let ctx = if opts.unified { opts.context } else { 3u64 }
+        return (true, diff.format_unified(a, b, label_a, label_b, ctx))
+    }
+    let ctx = if opts.unified { opts.context } else { 3u64 }
+    let cmp = diff.compare(a, b, dopts, ctx)
+    let out = std.bytes.Bytes.new()
+    let pres = diff.Presentation {
+        color: false,
+        expand_tabs: false,
+        initial_tab: false,
+        suppress_blank_empty: false,
+    }
+    diff.push_title(mut out, "--- ", std.bytes.of_str(label_a).view_of(), false)
+    diff.push_title(mut out, "+++ ", std.bytes.of_str(label_b).view_of(), false)
+    let writer = diff.Unified.new()
+    let at: u64 = 0u64
+    let base: u64 = 0u64
+    while true {
+        let .Some(sec) = cmp.next(a, b, ctx, mut at) else {
+            break
+        }
+        let _ = writer.push(mut out, a, b, cmp, sec, base, pres, 18446744073709551615u64)
+        base = sec.b1
+    }
+    (true, out)
+}
+
+// ---------------------------------------------------------------------------
+// find
+// ---------------------------------------------------------------------------
+
+/// Entry type predicate for `find -type`.
+@derive(Copy, Eq, Show)
+pub enum FindType {
+    File
+    Dir
+    Symlink
+}
+
+/// Parsed options for `find`.
+@derive(Eq, Show)
+pub struct FindOptions {
+    pub roots: Vec<str>
+    pub name_glob: Option<str>
+    pub iname_glob: Option<str>
+    pub entry_type: Option<FindType>
+    pub max_depth: Option<u64>
+    pub min_depth: u64
+    pub show_version: bool
+}
+
+/// Parses `find` arguments (excluding command name).
+pub fn parse_find_flags(args: [str]) -> FindOptions fails { bloody_coreutils.ops.CoreError } {
+    let roots = Vec.new<str>()
+    let name_glob: Option<str> = .None
+    let iname_glob: Option<str> = .None
+    let entry_type: Option<FindType> = .None
+    let max_depth: Option<u64> = .None
+    let min_depth: u64 = 0u64
+    let show_version = false
+
+    let i: u64 = 0u64
+    let in_expr = false
+    while i < args.len() {
+        let a = args[i]
+        if a == "--version" {
+            show_version = true
+            i += 1u64
+            continue
+        }
+        if !in_expr && !a.starts_with("-") && a != "!" && a != "(" && a != ")" {
+            roots.push(a.clone())
+            i += 1u64
+            continue
+        }
+        in_expr = true
+        if a == "-print" {
+            i += 1u64
+        } else if a == "-name" {
+            if i + 1u64 >= args.len() { fail invalid_arg("find: missing argument to '-name'") }
+            name_glob = .Some(args[i + 1u64].clone())
+            i += 2u64
+        } else if a == "-iname" {
+            if i + 1u64 >= args.len() { fail invalid_arg("find: missing argument to '-iname'") }
+            iname_glob = .Some(args[i + 1u64].clone())
+            i += 2u64
+        } else if a == "-type" {
+            if i + 1u64 >= args.len() { fail invalid_arg("find: missing argument to '-type'") }
+            let t = args[i + 1u64]
+            if t == "f" { entry_type = .Some(.File) }
+            else if t == "d" { entry_type = .Some(.Dir) }
+            else if t == "l" { entry_type = .Some(.Symlink) }
+            else { fail invalid_arg("find: unknown argument to '-type': ${t}") }
+            i += 2u64
+        } else if a == "-maxdepth" {
+            if i + 1u64 >= args.len() { fail invalid_arg("find: missing argument to '-maxdepth'") }
+            let .Some(d) = nix_util.util.string_to_u64(args[i + 1u64]) else {
+                fail invalid_arg("find: invalid maxdepth '${args[i + 1u64]}'")
+            }
+            max_depth = .Some(d)
+            i += 2u64
+        } else if a == "-mindepth" {
+            if i + 1u64 >= args.len() { fail invalid_arg("find: missing argument to '-mindepth'") }
+            let .Some(d) = nix_util.util.string_to_u64(args[i + 1u64]) else {
+                fail invalid_arg("find: invalid mindepth '${args[i + 1u64]}'")
+            }
+            min_depth = d
+            i += 2u64
+        } else {
+            fail invalid_arg("find: unknown predicate '${a}'")
+        }
+    }
+    if roots.is_empty() {
+        roots.push(".")
+    }
+    FindOptions {
+        roots: roots,
+        name_glob: name_glob,
+        iname_glob: iname_glob,
+        entry_type: entry_type,
+        max_depth: max_depth,
+        min_depth: min_depth,
+        show_version: show_version,
+    }
+}
+
+priv fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+priv fn match_glob_bytes(pat: [u8], text: [u8], icase: bool) -> bool {
+    let pi: u64 = 0u64
+    let ti: u64 = 0u64
+    let star_pi: Option<u64> = .None
+    let star_ti: u64 = 0u64
+
+    while ti < text.len() {
+        let tc = if icase { ascii_lower_byte(text[ti]) } else { text[ti] }
+        if pi < pat.len() && pat[pi] == 42u8 {
+            star_pi = .Some(pi)
+            star_ti = ti
+            pi += 1u64
+        } else if pi < pat.len() && pat[pi] == 63u8 {
+            pi += 1u64
+            ti += 1u64
+        } else if pi < pat.len() && pat[pi] == 92u8 && pi + 1u64 < pat.len() {
+            let pc = if icase { ascii_lower_byte(pat[pi + 1u64]) } else { pat[pi + 1u64] }
+            if pc == tc {
+                pi += 2u64
+                ti += 1u64
+            } else if star_pi is .Some(sp) {
+                pi = sp + 1u64
+                star_ti += 1u64
+                ti = star_ti
+            } else {
+                return false
+            }
+        } else if pi < pat.len() && pat[pi] == 91u8 {
+            let j = pi + 1u64
+            let negate = false
+            if j < pat.len() && (pat[j] == 33u8 || pat[j] == 94u8) {
+                negate = true
+                j += 1u64
+            }
+            let matched = false
+            let closed = false
+            let first = true
+            while j < pat.len() {
+                if pat[j] == 93u8 && !first {
+                    closed = true
+                    j += 1u64
+                    break
+                }
+                first = false
+                let lo = if icase { ascii_lower_byte(pat[j]) } else { pat[j] }
+                if j + 2u64 < pat.len() && pat[j + 1u64] == 45u8 && pat[j + 2u64] != 93u8 {
+                    let hi = if icase { ascii_lower_byte(pat[j + 2u64]) } else { pat[j + 2u64] }
+                    if tc >= lo && tc <= hi { matched = true }
+                    j += 3u64
+                } else {
+                    if tc == lo { matched = true }
+                    j += 1u64
+                }
+            }
+            if !closed {
+                let pc = if icase { ascii_lower_byte(pat[pi]) } else { pat[pi] }
+                if pc == tc {
+                    pi += 1u64
+                    ti += 1u64
+                } else if star_pi is .Some(sp) {
+                    pi = sp + 1u64
+                    star_ti += 1u64
+                    ti = star_ti
+                } else {
+                    return false
+                }
+            } else if (if negate { !matched } else { matched }) {
+                pi = j
+                ti += 1u64
+            } else if star_pi is .Some(sp) {
+                pi = sp + 1u64
+                star_ti += 1u64
+                ti = star_ti
+            } else {
+                return false
+            }
+        } else if pi < pat.len() && (if icase { ascii_lower_byte(pat[pi]) } else { pat[pi] }) == tc {
+            pi += 1u64
+            ti += 1u64
+        } else if star_pi is .Some(sp) {
+            pi = sp + 1u64
+            star_ti += 1u64
+            ti = star_ti
+        } else {
+            return false
+        }
+    }
+    while pi < pat.len() && pat[pi] == 42u8 {
+        pi += 1u64
+    }
+    pi == pat.len()
+}
+
+/// Matches `name` against a shell glob pattern (`*`, `?`, `[abc]`, `[!abc]`, `\`).
+pub fn glob_match(pattern: str, name: str, icase: bool) -> bool {
+    match_glob_bytes(
+        std.bytes.of_str(pattern).view_of(),
+        std.bytes.of_str(name).view_of(),
+        icase,
+    )
+}
+
+priv fn find_matches(path: str, kind: std.sys.FileKind, depth: u64, opts: FindOptions) -> bool {
+    if depth < opts.min_depth {
+        return false
+    }
+    if opts.entry_type is .Some(want) {
+        let ok = match want {
+            .File => kind == .File
+            .Dir => kind == .Dir
+            .Symlink => kind == .Symlink
+        }
+        if !ok { return false }
+    }
+    let leaf = bloody_coreutils.ops.base_name(path)
+    if opts.name_glob is .Some(pat) {
+        if !glob_match(pat, leaf, false) { return false }
+    }
+    if opts.iname_glob is .Some(pat) {
+        if !glob_match(pat, leaf, true) { return false }
+    }
+    true
+}
+
+priv fn find_walk(
+    path: str,
+    depth: u64,
+    opts: FindOptions,
+    mut out: Vec<str>,
+) needs { std.sys.Fs } fails { bloody_coreutils.ops.CoreError } {
+    let st = std.sys.Fs.lstat(path) catch {
+        err => { fail .Io { op: "lstat", err: err } }
+    }
+    if find_matches(path, st.kind, depth, opts) {
+        out.push(path.clone())
+    }
+    if st.kind != .Dir {
+        return ()
+    }
+    if opts.max_depth is .Some(md) && depth >= md {
+        return ()
+    }
+    let entries = std.sys.Fs.list(path) catch {
+        err => { fail .Io { op: "list", err: err } }
+    }
+    let names = Vec.with_capacity<str>(entries.len())
+    for i in 0u64..entries.len() {
+        let n = entries[i].name
+        if n == "." || n == ".." { continue }
+        names.push(n.clone())
+    }
+    names.sort()
+    for i in 0u64..names.len() {
+        let child = if path == "/" {
+            "/${names[i]}"
+        } else if path.ends_with("/") {
+            "${path}${names[i]}"
+        } else {
+            "${path}/${names[i]}"
+        }
+        find_walk(child, depth + 1u64, opts, mut out)?
+    }
+}
+
+/// Traverses `opts.roots` deterministically and returns matching paths.
+pub fn find_paths(opts: FindOptions) -> Vec<str> needs { std.sys.Fs } fails { bloody_coreutils.ops.CoreError } {
+    let out = Vec.new<str>()
+    for i in 0u64..opts.roots.len() {
+        find_walk(opts.roots[i], 0u64, opts, mut out)?
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// sed (reusing `nix_util.regex_util`)
+// ---------------------------------------------------------------------------
+
+/// Address predicate for a `sed` command.
+@derive(Eq, Show)
+pub enum SedAddr {
+    All
+    Line { line: u64 }
+    Range { start: u64, end: u64 }
+    Regex { pattern: str, ere: bool }
+}
+
+/// Parsed `sed` command.
+@derive(Eq, Show)
+pub enum SedAction {
+    Subst { pattern: str, replacement: str, global: bool, ignore_case: bool, print_on_sub: bool, ere: bool }
+    Print
+    Delete
+}
+
+/// A single addressed `sed` instruction.
+@derive(Eq, Show)
+pub struct SedCmd {
+    pub addr: SedAddr
+    pub action: SedAction
+}
+
+/// Parsed options for `sed`.
+@derive(Eq, Show)
+pub struct SedOptions {
+    pub suppress_print: bool
+    pub in_place: bool
+    pub extended: bool
+    pub scripts: Vec<str>
+    pub files: Vec<str>
+    pub show_version: bool
+}
+
+/// Parses `sed` CLI arguments (excluding command name).
+pub fn parse_sed_flags(args: [str]) -> SedOptions fails { bloody_coreutils.ops.CoreError } {
+    let suppress_print = false
+    let in_place = false
+    let extended = false
+    let scripts = Vec.new<str>()
+    let files = Vec.new<str>()
+    let show_version = false
+
+    let i: u64 = 0u64
+    let after_ddash = false
+    while i < args.len() {
+        let a = args[i]
+        if after_ddash {
+            files.push(a.clone())
+            i += 1u64
+            continue
+        }
+        if a == "--" {
+            after_ddash = true
+            i += 1u64
+        } else if a == "--version" {
+            show_version = true
+            i += 1u64
+        } else if a == "--quiet" || a == "--silent" {
+            suppress_print = true
+            i += 1u64
+        } else if a == "--in-place" {
+            in_place = true
+            i += 1u64
+        } else if a == "--regexp-extended" {
+            extended = true
+            i += 1u64
+        } else if a == "-e" || a == "--expression" {
+            if i + 1u64 >= args.len() { fail invalid_arg("sed: option '-e' requires an argument") }
+            scripts.push(args[i + 1u64].clone())
+            i += 2u64
+        } else if a.starts_with("-e") && a.len() > 2u64 {
+            scripts.push(a[2u64..a.len()].clone())
+            i += 1u64
+        } else if a.starts_with("-") && a.len() > 1u64 {
+            let bv = std.bytes.of_str(a).view_of()
+            for k in 1u64..bv.len() {
+                let ch = bv[k]
+                if ch == 'n' { suppress_print = true }
+                else if ch == 'i' { in_place = true }
+                else if ch == 'E' || ch == 'r' { extended = true }
+                else { fail invalid_arg("sed: invalid option '${a}'") }
+            }
+            i += 1u64
+        } else if scripts.is_empty() {
+            scripts.push(a.clone())
+            i += 1u64
+        } else {
+            files.push(a.clone())
+            i += 1u64
+        }
+    }
+    SedOptions {
+        suppress_print: suppress_print,
+        in_place: in_place,
+        extended: extended,
+        scripts: scripts,
+        files: files,
+        show_version: show_version,
+    }
+}
+
+priv fn read_delimited(bv: [u8], s: str, start: u64, delim: u8) -> (str, u64) fails { bloody_coreutils.ops.CoreError } {
+    let out = std.bytes.Bytes.new()
+    let i = start
+    while i < bv.len() {
+        let b = bv[i]
+        if b == 92u8 && i + 1u64 < bv.len() {
+            let nxt = bv[i + 1u64]
+            if nxt == delim {
+                out.push_byte(delim)
+            } else {
+                out.push_byte(92u8)
+                out.push_byte(nxt)
+            }
+            i += 2u64
+        } else if b == delim {
+            return (out.into_str_lossy(), i + 1u64)
+        } else {
+            out.push_byte(b)
+            i += 1u64
+        }
+    }
+    fail invalid_arg("sed: unterminated command '${s}'")
+}
+
+priv fn parse_one_sed_cmd(raw: str, extended: bool) -> SedCmd fails { bloody_coreutils.ops.CoreError } {
+    let s = nix_util.util.trim(raw, " \t\r\n")
+    let bv = std.bytes.of_str(s).view_of()
+    let i: u64 = 0u64
+
+    let addr: SedAddr = .All
+    if i < bv.len() && bv[i] == 47u8 {
+        let (pat, next) = read_delimited(bv, s, i + 1u64, 47u8)?
+        addr = .Regex { pattern: pat, ere: extended }
+        i = next
+    } else if i < bv.len() && bv[i] >= 48u8 && bv[i] <= 57u8 {
+        let n_start = i
+        while i < bv.len() && bv[i] >= 48u8 && bv[i] <= 57u8 { i += 1u64 }
+        let .Some(first) = nix_util.util.string_to_u64(s[n_start..i]) else {
+            fail invalid_arg("sed: invalid address '${s}'")
+        }
+        if i < bv.len() && bv[i] == 44u8 {
+            i += 1u64
+            let m_start = i
+            while i < bv.len() && bv[i] >= 48u8 && bv[i] <= 57u8 { i += 1u64 }
+            let .Some(second) = nix_util.util.string_to_u64(s[m_start..i]) else {
+                fail invalid_arg("sed: invalid range address '${s}'")
+            }
+            addr = .Range { start: first, end: second }
+        } else {
+            addr = .Line { line: first }
+        }
+    }
+
+    while i < bv.len() && (bv[i] == 32u8 || bv[i] == 9u8) { i += 1u64 }
+    if i >= bv.len() {
+        fail invalid_arg("sed: missing command in '${s}'")
+    }
+    let verb = bv[i]
+    i += 1u64
+    if verb == 112u8 {
+        return SedCmd { addr: addr, action: .Print }
+    }
+    if verb == 100u8 {
+        return SedCmd { addr: addr, action: .Delete }
+    }
+    if verb == 115u8 {
+        if i >= bv.len() {
+            fail invalid_arg("sed: missing delimiter in '${s}'")
+        }
+        let delim = bv[i]
+        let (pat, after_pat) = read_delimited(bv, s, i + 1u64, delim)?
+        let (repl, after_repl) = read_delimited(bv, s, after_pat, delim)?
+        let global = false
+        let ignore_case = false
+        let print_on_sub = false
+        let f = after_repl
+        while f < bv.len() {
+            let fc = bv[f]
+            if fc == 103u8 { global = true }
+            else if fc == 105u8 || fc == 73u8 { ignore_case = true }
+            else if fc == 112u8 { print_on_sub = true }
+            else if fc == 32u8 || fc == 9u8 { }
+            else { fail invalid_arg("sed: unknown substitute flag in '${s}'") }
+            f += 1u64
+        }
+        return SedCmd {
+            addr: addr,
+            action: .Subst {
+                pattern: pat,
+                replacement: repl,
+                global: global,
+                ignore_case: ignore_case,
+                print_on_sub: print_on_sub,
+                ere: extended,
+            },
+        }
+    }
+    fail invalid_arg("sed: unsupported command in '${s}'")
+}
+
+/// Parses one or more semicolon/newline-separated `sed` scripts.
+pub fn parse_sed_scripts(scripts: [str], extended: bool) -> Vec<SedCmd> fails { bloody_coreutils.ops.CoreError } {
+    let cmds = Vec.new<SedCmd>()
+    for si in 0u64..scripts.len() {
+        let lines = std.text.split(scripts[si], "\n")
+        for li in 0u64..lines.len() {
+            let parts = std.text.split(lines[li], ";")
+            for pi in 0u64..parts.len() {
+                let p = nix_util.util.trim(parts[pi], " \t\r")
+                if p.is_empty() || p.starts_with("#") { continue }
+                cmds.push(parse_one_sed_cmd(p, extended)?)
+            }
+        }
+    }
+    cmds
+}
+
+priv fn expand_sed_replacement(repl: str, whole: str, groups: [Option<str>]) -> str {
+    let bv = std.bytes.of_str(repl).view_of()
+    let out = std.bytes.Bytes.with_capacity(bv.len() + whole.len())
+    let i: u64 = 0u64
+    while i < bv.len() {
+        let b = bv[i]
+        if b == 38u8 {
+            out.push_bytes(std.bytes.of_str(whole).view_of())
+            i += 1u64
+        } else if b == 92u8 && i + 1u64 < bv.len() {
+            let nxt = bv[i + 1u64]
+            if nxt >= 49u8 && nxt <= 57u8 {
+                let gidx = (nxt - 49u8).to_u64()
+                if gidx < groups.len() {
+                    if groups[gidx] is .Some(gv) {
+                        out.push_bytes(std.bytes.of_str(gv).view_of())
+                    }
+                }
+            } else if nxt == 110u8 {
+                out.push_byte(10u8)
+            } else if nxt == 116u8 {
+                out.push_byte(9u8)
+            } else {
+                out.push_byte(nxt)
+            }
+            i += 2u64
+        } else {
+            out.push_byte(b)
+            i += 1u64
+        }
+    }
+    out.into_str_lossy()
+}
+
+priv struct CompiledSedCmd {
+    addr_kind: SedAddr
+    addr_re: Option<nix_util.regex_util.CompiledEre>
+    subst_re: Option<nix_util.regex_util.CompiledEre>
+    action: SedAction
+}
+
+priv fn compile_sed_cmds(cmds: [SedCmd]) -> Vec<CompiledSedCmd> fails { bloody_coreutils.ops.CoreError } {
+    let out = Vec.with_capacity<CompiledSedCmd>(cmds.len())
+    for i in 0u64..cmds.len() {
+        let cmd = cmds[i]
+        let addr_re: Option<nix_util.regex_util.CompiledEre> = match cmd.addr {
+            .Regex { pattern, ere } => {
+                let eff = if ere { pattern.clone() } else { bre_to_ere(pattern) }
+                .Some(nix_util.regex_util.compile_ere_cached(eff, false) catch {
+                    err => { fail invalid_arg("sed: ${err.message()}") }
+                })
+            }
+            .All => .None
+            .Line { .. } => .None
+            .Range { .. } => .None
+        }
+        let subst_re: Option<nix_util.regex_util.CompiledEre> = match cmd.action {
+            .Subst { pattern, ignore_case, ere, .. } => {
+                let eff = if ere { pattern.clone() } else { bre_to_ere(pattern) }
+                .Some(nix_util.regex_util.compile_ere_cached(eff, ignore_case) catch {
+                    err => { fail invalid_arg("sed: ${err.message()}") }
+                })
+            }
+            .Print => .None
+            .Delete => .None
+        }
+        out.push(CompiledSedCmd {
+            addr_kind: cmd.addr.clone(),
+            addr_re: addr_re,
+            subst_re: subst_re,
+            action: cmd.action.clone(),
+        })
+    }
+    out
+}
+
+priv fn apply_subst_line(
+    line: str,
+    re: nix_util.regex_util.CompiledEre,
+    repl: str,
+    global: bool,
+) -> (str, bool) {
+    if !global {
+        let .Some(m) = re.captures_first(line) else {
+            return (line.clone(), false)
+        }
+        let whole = line[m.start..m.end]
+        let expanded = expand_sed_replacement(repl, whole, m.groups.view_of())
+        return ("${line[0u64..m.start]}${expanded}${line[m.end..line.len()]}", true)
+    }
+    let matches = re.captures_all(line)
+    if matches.is_empty() {
+        return (line.clone(), false)
+    }
+    let out = std.bytes.Bytes.with_capacity(line.len() + 16u64)
+    let cursor: u64 = 0u64
+    let changed = false
+    for i in 0u64..matches.len() {
+        let m = matches[i]
+        if m.start < cursor { continue }
+        out.push_bytes(std.bytes.of_str(line[cursor..m.start]).view_of())
+        let whole = line[m.start..m.end]
+        let expanded = expand_sed_replacement(repl, whole, m.groups.view_of())
+        out.push_bytes(std.bytes.of_str(expanded).view_of())
+        cursor = m.end
+        changed = true
+    }
+    out.push_bytes(std.bytes.of_str(line[cursor..line.len()]).view_of())
+    (out.into_str_lossy(), changed)
+}
+
+/// Executes compiled `sed` commands over `input`, preserving trailing newline presence.
+pub fn apply_sed_text(input: str, cmds: [SedCmd], suppress_print: bool) -> str fails { bloody_coreutils.ops.CoreError } {
+    if input.is_empty() {
+        return ""
+    }
+    let compiled = compile_sed_cmds(cmds)?
+    let has_trailing_nl = input.ends_with("\n")
+    let lines = bloody_coreutils.ops.split_lines(input)
+    let out = Vec.new<str>()
+    for li in 0u64..lines.len() {
+        let lineno = li + 1u64
+        let pattern_space = lines[li].clone()
+        let deleted = for ci in 0u64..compiled.len() {
+            let c = compiled[ci]
+            let hit = match c.addr_kind {
+                .All => true
+                .Line { line } => lineno == line
+                .Range { start, end } => lineno >= start && lineno <= end
+                .Regex { .. } => match c.addr_re {
+                    .Some(re) => re.is_match(pattern_space)
+                    .None => false
+                }
+            }
+            if !hit { continue }
+            match c.action {
+                .Print => { out.push(pattern_space.clone()) }
+                .Delete => {
+                    break true
+                }
+                .Subst { replacement, global, print_on_sub, .. } => {
+                    if c.subst_re is .Some(re) {
+                        let (next, changed) = apply_subst_line(pattern_space, re, replacement, global)
+                        pattern_space = next
+                        if changed && print_on_sub {
+                            out.push(pattern_space.clone())
+                        }
+                    }
+                }
+            }
+        } else {
+            false
+        }
+        if !deleted && !suppress_print {
+            out.push(pattern_space)
+        }
+    }
+    if out.is_empty() {
+        return ""
+    }
+    let joined = nix_util.strings.concat_sep("\n", out.view_of())
+    if has_trailing_nl { "${joined}\n" } else { joined }
+}

@@ -43,3 +43,16 @@ test "regex_util is_match_ere supports case-insensitive and rejects invalid synt
     }
     assert bad
 }
+
+test "regex_util CompiledEre captures_first and captures_all return spans and groups" {
+    let re = compile_ere_cached("([a-z]+)=([0-9]+)", false)?
+    let first = re.captures_first("x foo=12 bar=34")
+    assert first == .Some(CaptureMatch { start: 2u64, end: 8u64, groups: [.Some("foo"), .Some("12")] })
+
+    let all = re.captures_all("foo=12 bar=34")
+    assert all.len() == 2u64
+    assert all[0] == CaptureMatch { start: 0u64, end: 6u64, groups: [.Some("foo"), .Some("12")] }
+    assert all[1] == CaptureMatch { start: 7u64, end: 13u64, groups: [.Some("bar"), .Some("34")] }
+
+    assert re.captures_first("no match here").is_none()
+}

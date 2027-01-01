@@ -1,0 +1,111 @@
+namespace bloody_coreutils.extra_ops
+
+test "bre_to_ere translates BRE quantifiers and escapes ERE metacharacters" {
+    assert bre_to_ere("^hello\\.txt$") == "^hello\\.txt$"
+    assert bre_to_ere("a\\+b\\?c") == "a+b?c"
+    assert bre_to_ere("a+b?c|d") == "a\\+b\\?c\\|d"
+    assert bre_to_ere("^[0-9a-f]\\{64\\}") == "^[0-9a-f]{64}"
+    assert bre_to_ere("\\(foo\\|bar\\)") == "(foo|bar)"
+    assert bre_to_ere("[a+b?]") == "[a+b?]"
+}
+
+test "diff flags and run_diff_bytes use pkg/diff" {
+    let (opts, files) = parse_diff_flags(["-u", "-w", "a.txt", "b.txt"])?
+    assert opts.unified && opts.context == 3u64 && opts.ignore_space == .All
+    assert files == ["a.txt", "b.txt"]
+
+    let (qopts, _) = parse_diff_flags(["-q", "a", "b"])?
+    assert qopts.brief
+
+    let a = std.bytes.of_str("line1\nline2\n").view_of()
+    let b = std.bytes.of_str("line1\nlineX\n").view_of()
+    let (same_diff, same_out) = run_diff_bytes(a, a, "a", "a", opts)
+    assert !same_diff && same_out.len() == 0u64
+
+    let (chg, uni) = run_diff_bytes(a, b, "a.txt", "b.txt", opts)
+    assert chg
+    let uni_s = uni.into_str_lossy()
+    assert uni_s.contains("-line2") && uni_s.contains("+lineX")
+
+    let (chg_w, _) = run_diff_bytes(
+        std.bytes.of_str("a  b\n").view_of(),
+        std.bytes.of_str("ab\n").view_of(),
+        "a",
+        "b",
+        opts,
+    )
+    assert !chg_w
+
+    let (chg_q, q_out) = run_diff_bytes(a, b, "a.txt", "b.txt", qopts)
+    assert chg_q && q_out.into_str_lossy() == "Files a.txt and b.txt differ\n"
+}
+
+test "find glob_match and parse_find_flags handle wildcards and predicates" {
+    assert glob_match("*.blood", "main.blood", false)
+    assert !glob_match("*.blood", "main.nix", false)
+    assert glob_match("*.BLOOD", "main.blood", true)
+    assert glob_match("file?.txt", "file1.txt", false)
+    assert glob_match("[a-c]*.txt", "beta.txt", false)
+    assert !glob_match("[!a-c]*.txt", "beta.txt", false)
+    assert glob_match("[!a-c]*.txt", "delta.txt", false)
+    assert glob_match("a\\*b", "a*b", false)
+    assert !glob_match("a\\*b", "axb", false)
+
+    let fopts = parse_find_flags(["/etc", "-maxdepth", "2", "-type", "f", "-name", "*.conf"])?
+    assert fopts.roots == ["/etc"]
+    assert fopts.max_depth == .Some(2u64)
+    assert fopts.entry_type == .Some(.File)
+    assert fopts.name_glob == .Some("*.conf")
+}
+
+test "find_paths traverses a real temporary directory deterministically" {
+    provide { std.sys.SystemFs } {
+        let base = "/tmp/bnix-cu-find-test"
+        let pre_clean = std.sys.Fs.remove_tree(base) catch {
+            err => {
+                if err.kind != .NotFound {
+                    fail err
+                }
+            }
+        }
+        let _ = pre_clean
+        std.sys.Fs.make_dir_all("${base}/sub")?
+        std.sys.Fs.write("${base}/a.txt", std.bytes.of_str("a"))?
+        std.sys.Fs.write("${base}/sub/b.log", std.bytes.of_str("b"))?
+
+        let opts = parse_find_flags([base.clone(), "-type", "f", "-name", "*.txt"])?
+        let hits = find_paths(opts)?
+        assert hits == ["${base}/a.txt"]
+
+        let d1 = parse_find_flags([base.clone(), "-maxdepth", "1", "-type", "d"])?
+        let dhits = find_paths(d1)?
+        assert dhits == [base.clone(), "${base}/sub"]
+
+        std.sys.Fs.remove_tree(base)?
+    }
+}
+
+test "sed parses and applies s///, -n p, d, addresses, backrefs, and global flags" {
+    let opts = parse_sed_flags(["-i", "s/\"bloodyos\"/\"bloodyos-v2\"/", "/tmp/cfg.json"])?
+    assert opts.in_place
+    assert opts.scripts == ["s/\"bloodyos\"/\"bloodyos-v2\"/"]
+    assert opts.files == ["/tmp/cfg.json"]
+
+    let c1 = parse_sed_scripts(opts.scripts.view_of(), false)?
+    assert apply_sed_text("{\"h\":\"bloodyos\"}\n", c1.view_of(), false)? == "{\"h\":\"bloodyos-v2\"}\n"
+
+    let c2 = parse_sed_scripts(["s/foo/bar/g"], false)?
+    assert apply_sed_text("foo x foo\n", c2.view_of(), false)? == "bar x bar\n"
+
+    let c3 = parse_sed_scripts(["2d"], false)?
+    assert apply_sed_text("one\ntwo\nthree\n", c3.view_of(), false)? == "one\nthree\n"
+
+    let c4 = parse_sed_scripts(["/beta/p"], false)?
+    assert apply_sed_text("alpha\nbeta\n", c4.view_of(), true)? == "beta\n"
+
+    let c5 = parse_sed_scripts(["s/([a-z]+)=([0-9]+)/\\2:\\1/"], true)?
+    assert apply_sed_text("k=42\n", c5.view_of(), false)? == "42:k\n"
+
+    let c6 = parse_sed_scripts(["s/[0-9]+/[&]/g"], true)?
+    assert apply_sed_text("a1 b22\n", c6.view_of(), false)? == "a[1] b[22]\n"
+}
