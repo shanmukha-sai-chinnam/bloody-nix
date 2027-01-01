@@ -174,7 +174,7 @@ priv fn run_boot() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process } fa
 }
 
 priv fn run_stage1_mode(dry_run: bool) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { std.sys.IoError } {
-    let mounts = bloody_init.supervisor.early_boot_mounts()
+    let mounts = bloody_init.stage1.order_stage1_mounts(bloody_init.supervisor.early_boot_mounts().view_of())
     if dry_run {
         let plan = bloody_init.stage1.format_stage1_plan(mounts.view_of())
         for i in 0u64..plan.len() {

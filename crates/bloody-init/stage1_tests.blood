@@ -29,6 +29,14 @@ test "build_handoff_env preserves existing PATH and supplies default when absent
     assert e2 == ["PATH=/custom/bin", "HOME=/root"]
 }
 
+test "order_stage1_mounts puts devtmpfs first" {
+    let mounts = bloody_init.supervisor.early_boot_mounts()
+    let ordered = order_stage1_mounts(mounts.view_of())
+    assert ordered.len() == mounts.len()
+    assert ordered[0].fs_type == "devtmpfs"
+    assert ordered[0].target == "/dev"
+}
+
 test "is_stage1_argv0 matches basename only" {
     assert is_stage1_argv0("bloody-stage1")
     assert is_stage1_argv0("/sbin/bloody-stage1")

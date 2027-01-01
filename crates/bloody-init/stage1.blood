@@ -93,13 +93,34 @@ pub fn build_handoff_env(base: [(str, str)]) -> Vec<str> {
     out
 }
 
+/// Orders early-boot mounts so `devtmpfs` (`/dev`) is mounted first before
+/// any child process or helper attempts to open `/dev/null`.
+pub fn order_stage1_mounts(
+    mounts: [bloody_init.supervisor.EarlyMount],
+) -> Vec<bloody_init.supervisor.EarlyMount> {
+    let out = Vec.with_capacity<bloody_init.supervisor.EarlyMount>(mounts.len())
+    for i in 0u64..mounts.len() {
+        if mounts[i].fs_type == "devtmpfs" {
+            out.push(mounts[i].clone())
+        }
+    }
+    for i in 0u64..mounts.len() {
+        if mounts[i].fs_type != "devtmpfs" {
+            out.push(mounts[i].clone())
+        }
+    }
+    out
+}
+
 /// Ensures `m.target` exists and attempts to mount `m` via `mount_bin`.
+/// Uses `std.sys.ProcSys.spawn_attrs` with `actions: .None` so mounting
+/// `devtmpfs` never tries to open `/dev/null` before `/dev` exists.
 /// Already-mounted virtual filesystems (non-zero `mount` exit) are tolerated
 /// since kernels may pre-mount `devtmpfs` before `rdinit`.
 pub fn apply_early_mount(
     mount_bin: str,
     m: bloody_init.supervisor.EarlyMount,
-) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+) needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, std.sys.Stdio } {
     std.sys.Fs.make_dir_all(m.target) catch {
         err => {
             if err.kind != .Exists {
@@ -107,20 +128,30 @@ pub fn apply_early_mount(
             }
         }
     }
-    let args = mount_args_for(m)
-    let cmd = std.sys.command(mount_bin)
-    cmd.stdout = .Null
-    cmd.stderr = .Null
-    for i in 0u64..args.len() {
-        std.sys.arg(mut cmd, args[i])
+    let margs = mount_args_for(m)
+    let argv = Vec.with_capacity<str>(margs.len() + 1u64)
+    argv.push(mount_bin.clone())
+    for i in 0u64..margs.len() {
+        argv.push(margs[i].clone())
     }
-    let res = std.sys.Process.run_status(cmd) catch {
-        err => {
-            std.sys.Stdio.eprintln("warn: stage1 mount spawn '${mount_bin}' (${nix_util.error.io_kind_label(err.kind)})")
+    let envp = build_handoff_env(nix_util.environment_variables.get_all_env().view_of())
+    let pid = std.sys.SpawnPid { value: 0i32 }
+    let rc = std.sys.ProcSys.spawn_attrs(mut pid, mount_bin, .None, .None, argv, envp) catch {
+        errno => {
+            std.sys.Stdio.eprintln("warn: stage1 mount spawn '${mount_bin}' (errno=${errno.code})")
             return ()
         }
     }
-    let _ = res
+    if rc != 0i32 || pid.value <= 0i32 {
+        return ()
+    }
+    let status = std.sys.SpawnStatus { value: 0i32 }
+    let _ = std.sys.ProcSys.wait(pid.value, mut status, 0i32) catch {
+        errno => {
+            std.sys.Stdio.eprintln("warn: stage1 mount wait '${m.target}' (errno=${errno.code})")
+            return ()
+        }
+    }
 }
 
 /// Checks whether `argv0` selects Stage 1 mode (`bloody-stage1`).
