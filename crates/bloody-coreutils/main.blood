@@ -6,7 +6,7 @@ namespace bloody_coreutils
 pub const VERSION: str = "bloody-coreutils 0.1.0 (Blood 0.0.26, zero C FFI)"
 
 priv fn usage() -> str {
-    "usage: bloody-coreutils (echo|true|false|pwd|cat|ls|mkdir|rm|cp|mv|ln|chmod|touch|stat|basename|dirname|head|tail|wc|sha256sum|readlink|grep|printenv|env|which|hostname|uname|id|sort|uniq|seq|cut|tee|tr|tar|gzip|gunzip|zcat|diff|find|sed) [args...] | --version"
+    "usage: bloody-coreutils (echo|true|false|pwd|cat|ls|mkdir|rm|cp|mv|ln|chmod|touch|stat|basename|dirname|head|tail|wc|sha256sum|readlink|grep|printenv|env|which|hostname|uname|id|sort|uniq|seq|cut|tee|tr|tar|gzip|gunzip|zcat|xz|unxz|xzcat|zstd|unzstd|zstdcat|diff|find|sed) [args...] | --version"
 }
 
 priv fn is_applet(name: str) -> bool {
@@ -21,6 +21,8 @@ priv fn is_applet(name: str) -> bool {
         || name == "sort" || name == "uniq" || name == "seq" || name == "cut"
         || name == "tee" || name == "tr"
         || name == "diff" || name == "find" || name == "sed"
+        || name == "xz" || name == "unxz" || name == "xzcat"
+        || name == "zstd" || name == "unzstd" || name == "zstdcat"
 }
 
 priv fn run_tar(cmd_args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
@@ -101,22 +103,28 @@ priv fn run_tar(cmd_args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails
     }
 }
 
-priv fn gzip_transform(
+priv fn stream_transform(
+    algo: nix_util.compression_algo.CompressionAlgo,
     decompress: bool,
     data: [u8],
 ) -> Vec<u8> fails { bloody_coreutils.ops.CoreError } {
     if decompress {
-        bloody_coreutils.archive_ops.gunzip_bytes(data)?
+        bloody_coreutils.archive_ops.decompress_bytes(algo, data)?
     } else {
-        bloody_coreutils.archive_ops.gzip_bytes(data)?
+        bloody_coreutils.archive_ops.compress_bytes(algo, data)?
     }
 }
 
-priv fn run_gzip_cmd(
+priv fn run_compress_cmd(
     prog: str,
     cmd_args: [str],
+    algo: nix_util.compression_algo.CompressionAlgo,
     invocation: bloody_coreutils.archive_ops.GzipInvocation,
 ) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if cmd_args.len() > 0u64 && (cmd_args[0] == "--version" || cmd_args[0] == "-V") {
+        std.sys.Stdio.write_out("${VERSION}\n")?
+        return 0u8
+    }
     let opts = bloody_coreutils.archive_ops.parse_gzip_flags(
         cmd_args,
         invocation,
@@ -127,7 +135,7 @@ priv fn run_gzip_cmd(
         let data = bloody_coreutils.ops.read_stdin_bytes() catch {
             err => { std.sys.Stdio.eprintln("${prog}: ${err.message()}"); return 1u8 }
         }
-        let out = gzip_transform(opts.decompress, data.view_of()) catch {
+        let out = stream_transform(algo, opts.decompress, data.view_of()) catch {
             err => { std.sys.Stdio.eprintln("${prog}: ${err.message()}"); return 1u8 }
         }
         std.sys.Stdio.write_out(out.view_of())?
@@ -140,22 +148,22 @@ priv fn run_gzip_cmd(
             let data = bloody_coreutils.ops.read_input_bytes(path) catch {
                 err => { std.sys.Stdio.eprintln("${prog}: ${err.message()}"); status = 1u8; continue }
             }
-            let out = gzip_transform(opts.decompress, data.view_of()) catch {
+            let out = stream_transform(algo, opts.decompress, data.view_of()) catch {
                 err => { std.sys.Stdio.eprintln("${prog}: ${err.message()}"); status = 1u8; continue }
             }
             std.sys.Stdio.write_out(out.view_of())?
         } else {
             let out_path = if opts.decompress {
-                bloody_coreutils.archive_ops.gunzip_output_path(path) catch {
+                bloody_coreutils.archive_ops.decompress_output_path(algo, path) catch {
                     err => { std.sys.Stdio.eprintln("${prog}: ${err.message()}"); status = 1u8; continue }
                 }
             } else {
-                bloody_coreutils.archive_ops.gzip_output_path(path)
+                bloody_coreutils.archive_ops.compress_output_path(algo, path)
             }
             let data = bloody_coreutils.ops.read_file_bytes(path) catch {
                 err => { std.sys.Stdio.eprintln("${prog}: ${err.message()}"); status = 1u8; continue }
             }
-            let out = gzip_transform(opts.decompress, data.view_of()) catch {
+            let out = stream_transform(algo, opts.decompress, data.view_of()) catch {
                 err => { std.sys.Stdio.eprintln("${prog}: ${err.message()}"); status = 1u8; continue }
             }
             bloody_coreutils.ops.write_file_mode(out_path, out.view_of(), false) catch {
@@ -317,13 +325,31 @@ priv fn dispatch(cmd: str, cmd_args: [str]) -> u8 needs { std.sys.Env, std.sys.F
         return run_tar(cmd_args)?
     }
     if cmd == "gzip" {
-        return run_gzip_cmd("gzip", cmd_args, .Gzip)?
+        return run_compress_cmd("gzip", cmd_args, .Gzip, .Gzip)?
     }
     if cmd == "gunzip" {
-        return run_gzip_cmd("gunzip", cmd_args, .Gunzip)?
+        return run_compress_cmd("gunzip", cmd_args, .Gzip, .Gunzip)?
     }
     if cmd == "zcat" {
-        return run_gzip_cmd("zcat", cmd_args, .Zcat)?
+        return run_compress_cmd("zcat", cmd_args, .Gzip, .Zcat)?
+    }
+    if cmd == "xz" {
+        return run_compress_cmd("xz", cmd_args, .Xz, .Gzip)?
+    }
+    if cmd == "unxz" {
+        return run_compress_cmd("unxz", cmd_args, .Xz, .Gunzip)?
+    }
+    if cmd == "xzcat" {
+        return run_compress_cmd("xzcat", cmd_args, .Xz, .Zcat)?
+    }
+    if cmd == "zstd" {
+        return run_compress_cmd("zstd", cmd_args, .Zstd, .Gzip)?
+    }
+    if cmd == "unzstd" {
+        return run_compress_cmd("unzstd", cmd_args, .Zstd, .Gunzip)?
+    }
+    if cmd == "zstdcat" {
+        return run_compress_cmd("zstdcat", cmd_args, .Zstd, .Zcat)?
     }
     if cmd == "diff" {
         return run_diff(cmd_args)?

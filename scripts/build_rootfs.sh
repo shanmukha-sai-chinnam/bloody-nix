@@ -175,9 +175,9 @@ if CHOSEN_MOUNT="$(pick_mount)"; then
   chmod 0755 "$BIN_DIR/mount"
 fi
 
-# Symlink all 41 Blood-native argv[0]-dispatched applets to bloody-coreutils.
+# Symlink all 47 Blood-native argv[0]-dispatched applets to bloody-coreutils.
 for applet in \
-  tar gzip gunzip zcat \
+  tar gzip gunzip zcat xz unxz xzcat zstd unzstd zstdcat \
   echo true false pwd cat ls mkdir rm cp mv ln chmod touch stat \
   basename dirname head tail wc sha256sum readlink grep \
   printenv env which hostname uname id sort uniq seq cut tee tr \
