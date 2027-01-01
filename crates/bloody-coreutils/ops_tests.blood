@@ -135,6 +135,20 @@ test "apply_mode_spec supports octal and POSIX symbolic chmod clauses" {
     assert bad
 }
 
+test "wc_words, sort_lines_numeric, and uniq_lines_filtered match POSIX semantics" {
+    assert wc_words(std.bytes.of_str("  one\ttwo\nthree  \n").view_of()) == 3u64
+    assert wc_words(std.bytes.of_str("").view_of()) == 0u64
+    assert wc_words(std.bytes.of_str("   \n\t").view_of()) == 0u64
+
+    assert sort_lines_numeric("10\n2\n-5\n2\n0\n", SortOptions { reverse: false, unique: false }) == "-5\n0\n2\n2\n10\n"
+    assert sort_lines_numeric("10\n2\n-5\n2\n0\n", SortOptions { reverse: true, unique: true }) == "10\n2\n0\n-5\n"
+
+    assert uniq_lines_filtered("a\na\nb\nc\nc\nc\n", UniqOptions { show_count: false, only_dup: true, only_uniq: false }) == "a\nc\n"
+    assert uniq_lines_filtered("a\na\nb\nc\nc\nc\n", UniqOptions { show_count: false, only_dup: false, only_uniq: true }) == "b\n"
+    assert uniq_lines_filtered("a\na\nb\n", UniqOptions { show_count: true, only_dup: true, only_uniq: false }) == "2 a\n"
+    assert uniq_lines_filtered("a\na\n", UniqOptions { show_count: false, only_dup: true, only_uniq: true }) == ""
+}
+
 test "sha256_hex, base_name, and dir_name match POSIX and RFC vectors" {
     assert sha256_hex(std.bytes.of_str("").view_of()) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     assert sha256_hex(std.bytes.of_str("abc").view_of()) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"

@@ -71,6 +71,23 @@ pub fn wc_counts(raw: [u8]) -> (u64, u64) {
     (lines, raw.len())
 }
 
+/// Counts whitespace-delimited words in `raw` bytes (matching POSIX `wc -w`).
+pub fn wc_words(raw: [u8]) -> u64 {
+    let words: u64 = 0u64
+    let in_word = false
+    for i in 0u64..raw.len() {
+        let b = raw[i]
+        let ws = b == 32u8 || b == 9u8 || b == 10u8 || b == 11u8 || b == 12u8 || b == 13u8
+        if ws {
+            in_word = false
+        } else if !in_word {
+            words += 1u64
+            in_word = true
+        }
+    }
+    words
+}
+
 /// Returns lines in `text` containing literal substring `pattern`.
 pub fn grep_literal(text: str, pattern: str) -> Vec<str> {
     let out = Vec.new<str>()
@@ -762,8 +779,86 @@ pub fn sort_lines(text: str, opts: SortOptions) -> str {
     "${nix_util.strings.concat_sep("\n", out.view_of())}\n"
 }
 
+priv fn sort_numeric_key(line: str) -> i64 {
+    let trimmed = nix_util.util.trim(line, " \t")
+    let bv = std.bytes.of_str(trimmed).view_of()
+    if bv.is_empty() {
+        return 0i64
+    }
+    let i: u64 = 0u64
+    let neg = false
+    if bv[0] == '-' {
+        neg = true
+        i = 1u64
+    } else if bv[0] == '+' {
+        i = 1u64
+    }
+    let start = i
+    while i < bv.len() && bv[i] >= 48u8 && bv[i] <= 57u8 {
+        i += 1u64
+    }
+    if i == start {
+        return 0i64
+    }
+    let .Some(mag) = nix_util.util.string_to_u64(trimmed[start..i]) else {
+        return if neg { -9223372036854775807i64 - 1i64 } else { 9223372036854775807i64 }
+    }
+    if neg {
+        if mag >= 9223372036854775808u64 { -9223372036854775807i64 - 1i64 } else { 0i64 - mag.to_i64() }
+    } else {
+        if mag >= 9223372036854775807u64 { 9223372036854775807i64 } else { mag.to_i64() }
+    }
+}
+
+/// Sorts lines numerically by leading decimal integer (matching `sort -n`),
+/// breaking ties lexicographically.
+pub fn sort_lines_numeric(text: str, opts: SortOptions) -> str {
+    if text.is_empty() {
+        return ""
+    }
+    let lines = split_lines(text)
+    lines.sort_by { (a: str, b: str) -> std.Ordering =>
+        let ka = sort_numeric_key(a)
+        let kb = sort_numeric_key(b)
+        if ka < kb { .Less }
+        else if ka > kb { .Greater }
+        else { a.cmp(b) }
+    }
+    if opts.reverse {
+        let rev = Vec.with_capacity<str>(lines.len())
+        let i = lines.len()
+        while i > 0u64 {
+            i -= 1u64
+            rev.push(lines[i].clone())
+        }
+        lines = rev
+    }
+    let out = Vec.new<str>()
+    for j in 0u64..lines.len() {
+        if opts.unique && out.len() > 0u64 && out[out.len() - 1u64] == lines[j] {
+            continue
+        }
+        out.push(lines[j].clone())
+    }
+    "${nix_util.strings.concat_sep("\n", out.view_of())}\n"
+}
+
+/// Options controlling `uniq_lines_filtered`.
+@derive(Copy, Eq, Show)
+pub struct UniqOptions {
+    pub show_count: bool
+    pub only_dup: bool
+    pub only_uniq: bool
+}
+
 /// Collapses adjacent duplicate lines in `text` (optionally prefixing counts).
 pub fn uniq_lines(text: str, show_count: bool) -> str {
+    uniq_lines_filtered(text, UniqOptions { show_count: show_count, only_dup: false, only_uniq: false })
+}
+
+/// Collapses adjacent duplicate lines with `-c` (count), `-d` (repeated only),
+/// and `-u` (unique only) filters.
+pub fn uniq_lines_filtered(text: str, opts: UniqOptions) -> str {
     if text.is_empty() {
         return ""
     }
@@ -776,12 +871,21 @@ pub fn uniq_lines(text: str, show_count: bool) -> str {
         while i + count < lines.len() && lines[i + count] == cur {
             count += 1u64
         }
-        if show_count {
-            out.push("${count} ${cur}")
-        } else {
-            out.push(cur.clone())
+        let keep = if opts.only_dup && opts.only_uniq { false }
+            else if opts.only_dup { count > 1u64 }
+            else if opts.only_uniq { count == 1u64 }
+            else { true }
+        if keep {
+            if opts.show_count {
+                out.push("${count} ${cur}")
+            } else {
+                out.push(cur.clone())
+            }
         }
         i += count
+    }
+    if out.is_empty() {
+        return ""
     }
     "${nix_util.strings.concat_sep("\n", out.view_of())}\n"
 }

@@ -647,7 +647,7 @@ priv fn dispatch(cmd: str, cmd_args: [str]) -> u8 needs { std.sys.Env, std.sys.F
     if cmd == "wc" {
         let mode = "all"
         let path_idx: u64 = 0u64
-        if cmd_args.len() >= 1u64 && (cmd_args[0] == "-l" || cmd_args[0] == "-c") {
+        if cmd_args.len() >= 1u64 && (cmd_args[0] == "-l" || cmd_args[0] == "-c" || cmd_args[0] == "-w") {
             mode = cmd_args[0]
             path_idx = 1u64
         }
@@ -657,14 +657,16 @@ priv fn dispatch(cmd: str, cmd_args: [str]) -> u8 needs { std.sys.Env, std.sys.F
             err => { std.sys.Stdio.eprintln("wc: ${err.message()}"); return 1u8 }
         }
         let (lines, bytes) = bloody_coreutils.ops.wc_counts(data.view_of())
+        let words = bloody_coreutils.ops.wc_words(data.view_of())
+        let suffix = if has_path && path != "-" { " ${path}" } else { "" }
         if mode == "-l" {
-            std.sys.Stdio.write_out("${lines}\n")?
+            std.sys.Stdio.write_out("${lines}${suffix}\n")?
+        } else if mode == "-w" {
+            std.sys.Stdio.write_out("${words}${suffix}\n")?
         } else if mode == "-c" {
-            std.sys.Stdio.write_out("${bytes}\n")?
-        } else if has_path {
-            std.sys.Stdio.write_out("${lines} ${bytes} ${path}\n")?
+            std.sys.Stdio.write_out("${bytes}${suffix}\n")?
         } else {
-            std.sys.Stdio.write_out("${lines} ${bytes}\n")?
+            std.sys.Stdio.write_out("${lines} ${words} ${bytes}${suffix}\n")?
         }
         return 0u8
     }
@@ -886,12 +888,25 @@ priv fn dispatch(cmd: str, cmd_args: [str]) -> u8 needs { std.sys.Env, std.sys.F
     if cmd == "sort" {
         let rev = false
         let uniq = false
+        let numeric = false
         let path_opt: Option<str> = .None
         for i in 0u64..cmd_args.len() {
-            if cmd_args[i] == "-r" { rev = true }
-            else if cmd_args[i] == "-u" { uniq = true }
-            else if cmd_args[i] == "-ru" || cmd_args[i] == "-ur" { rev = true; uniq = true }
-            else { path_opt = .Some(cmd_args[i].clone()) }
+            let a = cmd_args[i]
+            if a.starts_with("-") && a.len() > 1u64 {
+                let bv = std.bytes.of_str(a).view_of()
+                let ok = for k in 1u64..bv.len() {
+                    if bv[k] == 'r' { rev = true }
+                    else if bv[k] == 'u' { uniq = true }
+                    else if bv[k] == 'n' { numeric = true }
+                    else { break false }
+                } else { true }
+                if !ok {
+                    std.sys.Stdio.eprintln("sort: invalid option '${a}'")
+                    return 1u8
+                }
+            } else {
+                path_opt = .Some(a.clone())
+            }
         }
         let p = match path_opt {
             .Some(v) => v
@@ -900,18 +915,50 @@ priv fn dispatch(cmd: str, cmd_args: [str]) -> u8 needs { std.sys.Env, std.sys.F
         let text = bloody_coreutils.ops.read_input_text(p) catch {
             err => { std.sys.Stdio.eprintln("sort: ${err.message()}"); return 1u8 }
         }
-        std.sys.Stdio.write_out(bloody_coreutils.ops.sort_lines(text, bloody_coreutils.ops.SortOptions { reverse: rev, unique: uniq }))?
+        let sopts = bloody_coreutils.ops.SortOptions { reverse: rev, unique: uniq }
+        let out = if numeric {
+            bloody_coreutils.ops.sort_lines_numeric(text, sopts)
+        } else {
+            bloody_coreutils.ops.sort_lines(text, sopts)
+        }
+        std.sys.Stdio.write_out(out)?
         return 0u8
     }
     if cmd == "uniq" {
         let show_count = false
+        let only_dup = false
+        let only_uniq = false
         let path_idx: u64 = 0u64
-        if cmd_args.len() >= 1u64 && cmd_args[0] == "-c" { show_count = true; path_idx = 1u64 }
+        while path_idx < cmd_args.len() {
+            let a = cmd_args[path_idx]
+            if a.starts_with("-") && a.len() > 1u64 {
+                let bv = std.bytes.of_str(a).view_of()
+                let ok = for k in 1u64..bv.len() {
+                    if bv[k] == 'c' { show_count = true }
+                    else if bv[k] == 'd' { only_dup = true }
+                    else if bv[k] == 'u' { only_uniq = true }
+                    else { break false }
+                } else { true }
+                if !ok { break }
+                path_idx += 1u64
+            } else {
+                break
+            }
+        }
         let path = if path_idx < cmd_args.len() { cmd_args[path_idx] } else { "-" }
         let text = bloody_coreutils.ops.read_input_text(path) catch {
             err => { std.sys.Stdio.eprintln("uniq: ${err.message()}"); return 1u8 }
         }
-        std.sys.Stdio.write_out(bloody_coreutils.ops.uniq_lines(text, show_count))?
+        let out = if !only_dup && !only_uniq {
+            bloody_coreutils.ops.uniq_lines(text, show_count)
+        } else {
+            bloody_coreutils.ops.uniq_lines_filtered(text, bloody_coreutils.ops.UniqOptions {
+                show_count: show_count,
+                only_dup: only_dup,
+                only_uniq: only_uniq,
+            })
+        }
+        std.sys.Stdio.write_out(out)?
         return 0u8
     }
     if cmd == "cut" {
