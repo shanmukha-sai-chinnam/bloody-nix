@@ -1,0 +1,45 @@
+namespace bloody_init.stage1
+
+test "format_mount_opts translates linux_namespaces MS_* bitflags" {
+    assert format_mount_opts(0u64) == ""
+    let noexec = nix_util_os.linux_namespaces.MS_NOSUID
+        | nix_util_os.linux_namespaces.MS_NODEV
+        | nix_util_os.linux_namespaces.MS_NOEXEC
+    assert format_mount_opts(noexec) == "nosuid,nodev,noexec"
+    let ro_rel = nix_util_os.linux_namespaces.MS_RDONLY
+        | nix_util_os.linux_namespaces.MS_RELATIME
+        | nix_util_os.linux_namespaces.MS_NOSYMFOLLOW
+    assert format_mount_opts(ro_rel) == "ro,relatime,nosymfollow"
+}
+
+test "mount_args_for and format_stage1_plan cover all early_boot_mounts" {
+    let mounts = bloody_init.supervisor.early_boot_mounts()
+    let plan = format_stage1_plan(mounts.view_of())
+    assert plan.len() == mounts.len() + 1u64
+    assert plan[0] == "/bin/mount -t proc -o nosuid,nodev,noexec proc /proc"
+    assert plan[2] == "/bin/mount -t devtmpfs -o nosuid devtmpfs /dev"
+    assert plan[plan.len() - 1u64] == "exec /bin/sh -i"
+}
+
+test "build_handoff_env preserves existing PATH and supplies default when absent" {
+    let e1 = build_handoff_env([("TERM", "vt100")])
+    assert e1 == ["TERM=vt100", "PATH=/bin:/sbin"]
+
+    let e2 = build_handoff_env([("PATH", "/custom/bin"), ("HOME", "/root")])
+    assert e2 == ["PATH=/custom/bin", "HOME=/root"]
+}
+
+test "order_stage1_mounts puts devtmpfs first" {
+    let mounts = bloody_init.supervisor.early_boot_mounts()
+    let ordered = order_stage1_mounts(mounts.view_of())
+    assert ordered.len() == mounts.len()
+    assert ordered[0].fs_type == "devtmpfs"
+    assert ordered[0].target == "/dev"
+}
+
+test "is_stage1_argv0 matches basename only" {
+    assert is_stage1_argv0("bloody-stage1")
+    assert is_stage1_argv0("/sbin/bloody-stage1")
+    assert !is_stage1_argv0("/sbin/bloody-init")
+    assert !is_stage1_argv0("bloody-stage1-other")
+}
