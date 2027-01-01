@@ -910,6 +910,59 @@ priv fn apply_primop(
             other => { fail .TypeError { expected: "string", got: other.type_name(), line: span.line, col: span.col } }
         }
     }
+    if name == "unsafeDiscardOutputDependency" {
+        let (bytes, ctx) = coerce_bytes_with_ctx(force_whnf(mut vm, args[0])?, span)?
+        let out_ctx = nix_expr.string_context.empty()
+        let keys = ctx.keys_sorted()
+        for i in 0u64..keys.len() {
+            let elem = nix_expr.string_context.parse_elem(keys[i], true) catch {
+                err => { fail .Thrown { message: err.message() } }
+            }
+            match elem {
+                .DrvDeep { drv_path } => { out_ctx.insert(.Opaque { path: drv_path }) }
+                other => { out_ctx.insert(other) }
+            }
+        }
+        return .Str { bytes: bytes, context: out_ctx }
+    }
+    if name == "addDrvOutputDependencies" {
+        let (bytes, ctx) = coerce_bytes_with_ctx(force_whnf(mut vm, args[0])?, span)?
+        let keys = ctx.keys_sorted()
+        if keys.len() != 1u64 {
+            fail .Thrown { message: "context of string must have exactly one element, but has ${keys.len()}" }
+        }
+        let elem = nix_expr.string_context.parse_elem(keys[0], true) catch {
+            err => { fail .Thrown { message: err.message() } }
+        }
+        let .Opaque { path: sp } = elem else {
+            fail .Thrown { message: "context element must be a constant store path" }
+        }
+        if !sp.is_derivation() {
+            let store = nix_store.store_dir_config.default_config()
+            fail .Thrown { message: "path '${store.print_store_path(sp)}' is not a derivation" }
+        }
+        let out_ctx = nix_expr.string_context.empty()
+        out_ctx.insert(.DrvDeep { drv_path: sp })
+        return .Str { bytes: bytes, context: out_ctx }
+    }
+    if name == "getEnv" {
+        let _ = coerce_str_with_ctx(force_whnf(mut vm, args[0])?, span)?
+        // Pure evaluation always returns "" (matching C++ Nix `prim_getEnv`).
+        return mk_str_plain("")
+    }
+    if name == "storePath" {
+        if !vm.fs_enabled {
+            fail .Thrown { message: "'builtins.storePath' is not allowed in pure evaluation mode" }
+        }
+        let (p, ctx) = coerce_str_with_ctx(force_whnf(mut vm, args[0])?, span)?
+        let store = nix_store.store_dir_config.default_config()
+        let sp = store.parse_store_path(p) catch {
+            _ => { fail .Thrown { message: "path '${p}' is not in the Nix store" } }
+        }
+        let out_ctx = ctx.clone()
+        out_ctx.insert(.Opaque { path: sp })
+        return mk_str(p, out_ctx)
+    }
     if name == "stringLength" {
         let v = force_whnf(mut vm, args[0])?
         let (b, _) = coerce_bytes_with_ctx(v, span)?
@@ -2908,6 +2961,10 @@ pub fn new_vm_with_lookup(
     register_primop(mut vm, mut builtins, "getContext", 1u64)
     register_primop(mut vm, mut builtins, "appendContext", 2u64)
     register_primop(mut vm, mut builtins, "unsafeDiscardStringContext", 1u64)
+    register_primop(mut vm, mut builtins, "unsafeDiscardOutputDependency", 1u64)
+    register_primop(mut vm, mut builtins, "addDrvOutputDependencies", 1u64)
+    register_primop(mut vm, mut builtins, "getEnv", 1u64)
+    register_primop(mut vm, mut builtins, "storePath", 1u64)
     register_primop(mut vm, mut builtins, "stringLength", 1u64)
     register_primop(mut vm, mut builtins, "substring", 3u64)
     register_primop(mut vm, mut builtins, "map", 2u64)
@@ -2977,6 +3034,15 @@ pub fn new_vm_with_lookup(
     register_primop(mut vm, mut builtins, "readDir", 1u64)
     register_primop(mut vm, mut builtins, "import", 1u64)
     let _ = builtins.insert("storeDir", alloc_val(mut vm, mk_str_plain("/nix/store")))
+    let np_items = Vec.with_capacity<ThunkId>(vm.lookup_path.elements.len())
+    for npi in 0u64..vm.lookup_path.elements.len() {
+        let e = vm.lookup_path.elements[npi]
+        let m = std.BTreeMap.new<str, ThunkId>()
+        let _ = m.insert("path", alloc_val(mut vm, mk_str_plain(e.path)))
+        let _ = m.insert("prefix", alloc_val(mut vm, mk_str_plain(e.prefix.s)))
+        np_items.push(alloc_val(mut vm, .Attrs { entries: m }))
+    }
+    let _ = builtins.insert("nixPath", alloc_val(mut vm, .List { items: np_items }))
     let _ = builtins.insert("langVersion", alloc_val(mut vm, .Int { value: 6i64 }))
     let _ = builtins.insert("nixVersion", alloc_val(mut vm, mk_str_plain("2.35.6")))
     let _ = builtins.insert("true", alloc_val(mut vm, .Bool { value: true }))
