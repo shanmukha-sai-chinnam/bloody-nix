@@ -822,3 +822,106 @@ test "thunk_eval: M1 final constants and pure builtins (convertHash, toPath, tra
         assert is_thrown("builtins.convertHash { hash = \"nope\"; hashAlgo = \"sha256\"; toHashFormat = \"sri\"; }")
     }
 }
+
+test "thunk_eval: getEnv, nixPath, storePath, addDrvOutputDependencies, unsafeDiscardOutputDependency" {
+    provide { std.sys.SystemFs } {
+        // Pure-mode getEnv returns "".
+        assert eval_str_lazy("builtins.getEnv \"HOME\"")? == .Str { value: "" }
+        assert is_type_error("builtins.getEnv 42")
+
+        // nixPath reflects parsed NIX_PATH entries.
+        assert eval_str_lazy("builtins.nixPath")? == .List { items: [] }
+        let np = eval_str_lazy_with_nix_path("builtins.nixPath", "/tmp", "foo=/bar:/baz")?
+        assert np == .List {
+            items: [
+                .Attrs { entries: [("path", .Str { value: "/bar" }), ("prefix", .Str { value: "foo" })] },
+                .Attrs { entries: [("path", .Str { value: "/baz" }), ("prefix", .Str { value: "" })] },
+            ],
+        }
+
+        // addDrvOutputDependencies <-> unsafeDiscardOutputDependency round-trip.
+        let drv = "/nix/store/00000000000000000000000000000000-test.drv"
+        let rt = eval_str_lazy("let s = builtins.appendContext \"x\" { \"${drv}\" = { path = true; }; }; d = builtins.addDrvOutputDependencies s; u = builtins.unsafeDiscardOutputDependency d; in { dc = builtins.getContext d; uc = builtins.getContext u; }")?
+        assert rt == .Attrs {
+            entries: [
+                ("dc", .Attrs { entries: [(drv.clone(), .Attrs { entries: [("allOutputs", .Bool { value: true })] })] }),
+                ("uc", .Attrs { entries: [(drv.clone(), .Attrs { entries: [("path", .Bool { value: true })] })] }),
+            ],
+        }
+        // Rejects non-derivation or multi-element context.
+        assert is_thrown("builtins.addDrvOutputDependencies (builtins.appendContext \"x\" { \"/nix/store/00000000000000000000000000000000-plain\" = { path = true; }; })")
+        assert is_thrown("builtins.addDrvOutputDependencies \"plain\"")
+
+        // storePath rejected in pure mode, accepted with fs enabled.
+        assert is_thrown("builtins.storePath \"/nix/store/00000000000000000000000000000000-plain\"")
+        let sp = eval_str_lazy_with_nix_path("builtins.getContext (builtins.storePath \"/nix/store/00000000000000000000000000000000-plain\")", "/tmp", "")?
+        assert sp == .Attrs {
+            entries: [("/nix/store/00000000000000000000000000000000-plain", .Attrs { entries: [("path", .Bool { value: true })] })],
+        }
+        assert is_thrown_with_nix_path("builtins.storePath \"/etc/passwd\"", "/tmp", "")
+    }
+}
+
+test "thunk_eval: builtins.scopedImport injects custom scope into imported file" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bnix-scoped-")?
+        defer tmp.close_quiet()
+        let mod_nix = tmp.join("mod.nix")?
+        std.sys.Fs.write(mod_nix, std.bytes.of_str("x + y"))?
+        assert eval_str_lazy_with_nix_path("builtins.scopedImport { x = 10; y = 32; } ./mod.nix", tmp.path(), "")? == .Int { value: 42i64 }
+        assert eval_str_lazy_with_nix_path("builtins.scopedImport { x = 1; y = 2; } ./mod.nix", tmp.path(), "")? == .Int { value: 3i64 }
+        assert is_type_error("builtins.scopedImport 42 \"./mod.nix\"")
+        assert is_thrown("builtins.scopedImport { x = 1; } \"./mod.nix\"")
+    }
+}
+
+test "thunk_eval: builtins.filterSource and builtins.path match Nix 2.35.6 store paths" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let base = "tests"
+        // Exact store paths verified against live `nix eval --impure`.
+        let filtered = eval_str_lazy_with_nix_path(
+            "builtins.toString (builtins.filterSource (p: t: builtins.baseNameOf p != \"bloody-test.drv\") ./store)",
+            base,
+            "",
+        )?
+        assert filtered == .Str { value: "/nix/store/d0p1nia6ykwdkryss996qg4r261hb3l9-store" }
+
+        let flat = eval_str_lazy_with_nix_path(
+            "builtins.toString (builtins.path { path = ./store/bloody-test.drv; name = \"custom-name\"; recursive = false; })",
+            base,
+            "",
+        )?
+        assert flat == .Str { value: "/nix/store/28wd7z580yh7cf62hbzz8a40cn30hw3f-custom-name" }
+
+        let nar = eval_str_lazy_with_nix_path(
+            "builtins.toString (builtins.path { path = ./store/bloody-test.drv; name = \"nar-name\"; })",
+            base,
+            "",
+        )?
+        assert nar == .Str { value: "/nix/store/bi6wqwhzj8sv2xmhq28fy1xs7l07fjla-nar-name" }
+
+        // Context carries the computed opaque store path.
+        let ctx = eval_str_lazy_with_nix_path(
+            "builtins.getContext (builtins.path { path = ./store/bloody-test.drv; name = \"nar-name\"; })",
+            base,
+            "",
+        )?
+        assert ctx == .Attrs {
+            entries: [("/nix/store/bi6wqwhzj8sv2xmhq28fy1xs7l07fjla-nar-name", .Attrs { entries: [("path", .Bool { value: true })] })],
+        }
+
+        // Validation: wrong sha256, unknown attr, missing path, pure-mode guard.
+        assert is_thrown_with_nix_path(
+            "builtins.path { path = ./store/bloody-test.drv; name = \"nar-name\"; sha256 = \"0000000000000000000000000000000000000000000000000000000000000000\"; }",
+            base,
+            "",
+        )
+        assert is_thrown_with_nix_path(
+            "builtins.path { path = ./store/bloody-test.drv; bogus = 1; }",
+            base,
+            "",
+        )
+        assert is_thrown("builtins.filterSource (p: t: true) \"/tmp\"")
+        assert is_thrown("builtins.path { path = \"/tmp\"; }")
+    }
+}

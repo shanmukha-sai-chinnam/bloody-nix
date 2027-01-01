@@ -609,6 +609,137 @@ priv fn alloc_regex_groups(mut vm: Vm, groups: [Option<str>]) -> Vec<ThunkId> {
     out
 }
 
+priv fn fs_kind_str(kind: std.sys.FileKind) -> str {
+    match kind {
+        .File => "regular"
+        .Dir => "directory"
+        .Symlink => "symlink"
+        .Other => "unknown"
+    }
+}
+
+priv fn ensure_callable(v: LazyVal, span: nix_expr.lexer.Span) -> LazyVal fails { LazyEvalError } {
+    match v {
+        .Closure { .. } => v.clone()
+        .PrimOp { .. } => v.clone()
+        other => { fail .TypeError { expected: "lambda", got: other.type_name(), line: span.line, col: span.col } }
+    }
+}
+
+priv fn call_path_filter(
+    mut vm: Vm,
+    filter_val: LazyVal,
+    path: str,
+    kind_s: str,
+    span: nix_expr.lexer.Span,
+) -> bool needs { std.sys.Fs } fails { LazyEvalError } {
+    let p_tid = alloc_val(mut vm, mk_str_plain(path))
+    let t_tid = alloc_val(mut vm, mk_str_plain(kind_s))
+    let step1 = apply_val(mut vm, filter_val, p_tid, span)?
+    let res = apply_val(mut vm, step1, t_tid, span)?
+    match res {
+        .Bool { value } => value
+        other => { fail .TypeError { expected: "bool", got: other.type_name(), line: span.line, col: span.col } }
+    }
+}
+
+priv fn load_filtered_nar_node(
+    mut vm: Vm,
+    path: str,
+    filter_opt: Option<LazyVal>,
+    span: nix_expr.lexer.Span,
+) -> nix_util.nar.NarNode needs { std.sys.Fs } fails { LazyEvalError } {
+    let st = std.sys.Fs.lstat(path) catch {
+        err => { fail .Thrown { message: "path '${path}': ${err}" } }
+    }
+    match st.kind {
+        .File => {
+            let contents = std.sys.Fs.read(path) catch {
+                err => { fail .Thrown { message: "cannot read file '${path}': ${err}" } }
+            }
+            let executable = (st.mode & 73u16) != 0u16
+            .Regular { executable: executable, contents: contents }
+        }
+        .Symlink => {
+            let target = std.sys.Fs.read_link(path) catch {
+                err => { fail .Thrown { message: "cannot read symlink '${path}': ${err}" } }
+            }
+            let _ = nix_util.nar.validate_symlink_target(target) catch {
+                err => { fail .Thrown { message: "invalid symlink '${path}': ${err}" } }
+            }
+            .Symlink { target: target }
+        }
+        .Dir => {
+            let listed = std.sys.Fs.list(path) catch {
+                err => { fail .Thrown { message: "cannot read directory '${path}': ${err}" } }
+            }
+            listed.sort_by { (a: std.sys.DirEntry, b: std.sys.DirEntry) -> std.Ordering => a.name.cmp(b.name) }
+            let entries = Vec.with_capacity<nix_util.nar.NarEntry>(listed.len())
+            for i in 0..listed.len() {
+                let ent = listed[i]
+                let child_path = nix_util.fs_nar.join_path(path, ent.name)
+                let keep = match filter_opt {
+                    .None => true
+                    .Some(fval) => call_path_filter(mut vm, fval, child_path, fs_kind_str(ent.kind), span)?
+                }
+                if keep {
+                    let child = load_filtered_nar_node(mut vm, child_path, filter_opt, span)?
+                    entries.push(nix_util.nar.NarEntry { name: ent.name.clone(), node: child })
+                }
+            }
+            .Directory { entries: entries }
+        }
+        .Other => {
+            fail .Thrown { message: "unsupported file type at '${path}'" }
+        }
+    }
+}
+
+priv fn eval_add_path(
+    mut vm: Vm,
+    name: str,
+    path: str,
+    filter_opt: Option<LazyVal>,
+    recursive: bool,
+    expected_hash: Option<nix_util.hash.Hash>,
+    span: nix_expr.lexer.Span,
+) -> LazyVal needs { std.sys.Fs } fails { LazyEvalError } {
+    if name.is_empty() {
+        fail .Thrown { message: "store path name cannot be empty" }
+    }
+    let method: nix_util.file_content_address.FileIngestionMethod = if recursive { .NixArchive } else { .Flat }
+    let computed = if recursive {
+        let node = load_filtered_nar_node(mut vm, path, filter_opt, span)?
+        let nar = nix_util.nar.dump_node_archive(node) catch {
+            err => { fail .Thrown { message: "failed to serialize '${path}': ${err}" } }
+        }
+        nix_util.hash.hash_bytes(.SHA256, nar.view_of())
+    } else {
+        let st = std.sys.Fs.stat(path) catch {
+            err => { fail .Thrown { message: "path '${path}': ${err}" } }
+        }
+        if st.kind != .File {
+            fail .Thrown { message: "cannot add non-regular file '${path}' with recursive = false" }
+        }
+        let raw = std.sys.Fs.read(path) catch {
+            err => { fail .Thrown { message: "cannot read file '${path}': ${err}" } }
+        }
+        nix_util.hash.hash_bytes(.SHA256, raw.view_of())
+    }
+    if expected_hash is .Some(eh) {
+        if computed != eh {
+            fail .Thrown { message: "store path mismatch in (possibly filtered) path added from '${path}'" }
+        }
+    }
+    let store = nix_store.store_dir_config.default_config()
+    let sp = store.make_fixed_output_path(name, method, computed, nix_store.content_address.empty_refs()) catch {
+        err => { fail .Thrown { message: "${err.message()}" } }
+    }
+    let out_ctx = nix_expr.string_context.empty()
+    out_ctx.insert(.Opaque { path: sp.clone() })
+    mk_str(store.print_store_path(sp), out_ctx)
+}
+
 priv fn apply_primop(
     mut vm: Vm,
     name: str,
@@ -911,6 +1042,59 @@ priv fn apply_primop(
             }
             other => { fail .TypeError { expected: "string", got: other.type_name(), line: span.line, col: span.col } }
         }
+    }
+    if name == "unsafeDiscardOutputDependency" {
+        let (bytes, ctx) = coerce_bytes_with_ctx(force_whnf(mut vm, args[0])?, span)?
+        let out_ctx = nix_expr.string_context.empty()
+        let keys = ctx.keys_sorted()
+        for i in 0u64..keys.len() {
+            let elem = nix_expr.string_context.parse_elem(keys[i], true) catch {
+                err => { fail .Thrown { message: err.message() } }
+            }
+            match elem {
+                .DrvDeep { drv_path } => { out_ctx.insert(.Opaque { path: drv_path }) }
+                other => { out_ctx.insert(other) }
+            }
+        }
+        return .Str { bytes: bytes, context: out_ctx }
+    }
+    if name == "addDrvOutputDependencies" {
+        let (bytes, ctx) = coerce_bytes_with_ctx(force_whnf(mut vm, args[0])?, span)?
+        let keys = ctx.keys_sorted()
+        if keys.len() != 1u64 {
+            fail .Thrown { message: "context of string must have exactly one element, but has ${keys.len()}" }
+        }
+        let elem = nix_expr.string_context.parse_elem(keys[0], true) catch {
+            err => { fail .Thrown { message: err.message() } }
+        }
+        let .Opaque { path: sp } = elem else {
+            fail .Thrown { message: "context element must be a constant store path" }
+        }
+        if !sp.is_derivation() {
+            let store = nix_store.store_dir_config.default_config()
+            fail .Thrown { message: "path '${store.print_store_path(sp)}' is not a derivation" }
+        }
+        let out_ctx = nix_expr.string_context.empty()
+        out_ctx.insert(.DrvDeep { drv_path: sp })
+        return .Str { bytes: bytes, context: out_ctx }
+    }
+    if name == "getEnv" {
+        let _ = coerce_str_with_ctx(force_whnf(mut vm, args[0])?, span)?
+        // Pure evaluation always returns "" (matching C++ Nix `prim_getEnv`).
+        return mk_str_plain("")
+    }
+    if name == "storePath" {
+        if !vm.fs_enabled {
+            fail .Thrown { message: "'builtins.storePath' is not allowed in pure evaluation mode" }
+        }
+        let (p, ctx) = coerce_str_with_ctx(force_whnf(mut vm, args[0])?, span)?
+        let store = nix_store.store_dir_config.default_config()
+        let sp = store.parse_store_path(p) catch {
+            _ => { fail .Thrown { message: "path '${p}' is not in the Nix store" } }
+        }
+        let out_ctx = ctx.clone()
+        out_ctx.insert(.Opaque { path: sp })
+        return mk_str(p, out_ctx)
     }
     if name == "stringLength" {
         let v = force_whnf(mut vm, args[0])?
@@ -1993,12 +2177,7 @@ priv fn apply_primop(
         let st = std.sys.Fs.stat(p) catch {
             err => { fail .Thrown { message: "readFileType '${p}': ${err}" } }
         }
-        let kind_s = match st.kind {
-            .File => "regular"
-            .Dir => "directory"
-            .Symlink => "symlink"
-            .Other => "unknown"
-        }
+        let kind_s = fs_kind_str(st.kind)
         return mk_str_plain(kind_s)
     }
     if name == "readDir" {
@@ -2013,15 +2192,106 @@ priv fn apply_primop(
         let out = std.BTreeMap.new<str, ThunkId>()
         for i in 0..entries.len() {
             let ent = entries[i]
-            let kind_s = match ent.kind {
-                .File => "regular"
-                .Dir => "directory"
-                .Symlink => "symlink"
-                .Other => "unknown"
-            }
+            let kind_s = fs_kind_str(ent.kind)
             let _ = out.insert(ent.name.clone(), alloc_val(mut vm, mk_str_plain(kind_s)))
         }
         return .Attrs { entries: out }
+    }
+    if name == "filterSource" {
+        if !vm.fs_enabled {
+            fail .Thrown { message: "filesystem access disabled in pure eval_str_lazy" }
+        }
+        let pv = force_whnf(mut vm, args[1])?
+        let (p, _) = coerce_str_with_ctx(pv, span)?
+        let fv = ensure_callable(force_whnf(mut vm, args[0])?, span)?
+        let bname = nix_util.file_system.base_name_of(p)
+        return eval_add_path(mut vm, bname, p, .Some(fv), true, .None, span)?
+    }
+    if name == "path" {
+        if !vm.fs_enabled {
+            fail .Thrown { message: "filesystem access disabled in pure eval_str_lazy" }
+        }
+        let av = force_whnf(mut vm, args[0])?
+        let .Attrs { entries } = av else {
+            fail .TypeError { expected: "set", got: av.type_name(), line: span.line, col: span.col }
+        }
+        let pairs = entries.entries_cloned()
+        let path_opt: Option<str> = .None
+        let name_opt: Option<str> = .None
+        let filter_opt: Option<LazyVal> = .None
+        let recursive = true
+        let expected_opt: Option<nix_util.hash.Hash> = .None
+        for i in 0u64..pairs.len() {
+            let (k, tid) = pairs[i]
+            if k == "path" {
+                let (p, _) = coerce_str_with_ctx(force_whnf(mut vm, tid)?, span)?
+                path_opt = .Some(p)
+            } else if k == "name" {
+                let (n, _) = coerce_str_with_ctx(force_whnf(mut vm, tid)?, span)?
+                name_opt = .Some(n)
+            } else if k == "filter" {
+                filter_opt = .Some(ensure_callable(force_whnf(mut vm, tid)?, span)?)
+            } else if k == "recursive" {
+                let rv = force_whnf(mut vm, tid)?
+                let .Bool { value } = rv else {
+                    fail .TypeError { expected: "bool", got: rv.type_name(), line: span.line, col: span.col }
+                }
+                recursive = value
+            } else if k == "sha256" {
+                let (hs, _) = coerce_str_with_ctx(force_whnf(mut vm, tid)?, span)?
+                let eh = nix_util.hash.parse_any(hs, .Some(.SHA256)) catch {
+                    err => { fail .Thrown { message: "builtins.path: invalid sha256 '${hs}': ${err}" } }
+                }
+                expected_opt = .Some(eh)
+            } else {
+                fail .Thrown { message: "unsupported argument '${k}' to 'builtins.path'" }
+            }
+        }
+        let .Some(p) = path_opt else {
+            fail .AttrMissing { name: "path", line: span.line, col: span.col }
+        }
+        let out_name = match name_opt {
+            .Some(n) => if n.is_empty() { nix_util.file_system.base_name_of(p) } else { n }
+            .None => nix_util.file_system.base_name_of(p)
+        }
+        return eval_add_path(mut vm, out_name, p, filter_opt, recursive, expected_opt, span)?
+    }
+    if name == "scopedImport" {
+        let sv = force_whnf(mut vm, args[0])?
+        let .Attrs { entries: scope_entries } = sv else {
+            fail .TypeError { expected: "set", got: sv.type_name(), line: span.line, col: span.col }
+        }
+        if !vm.fs_enabled {
+            fail .Thrown { message: "filesystem access disabled in pure eval_str_lazy" }
+        }
+        let pv = force_whnf(mut vm, args[1])?
+        let (raw_p, _) = coerce_str_with_ctx(pv, span)?
+        let target_p = raw_p.clone()
+        let st = std.sys.Fs.stat(target_p) catch {
+            err => { fail .Thrown { message: "cannot import '${target_p}': ${err}" } }
+        }
+        if st.kind == .Dir {
+            target_p = if target_p.ends_with("/") {
+                "${target_p}default.nix"
+            } else {
+                "${target_p}/default.nix"
+            }
+        }
+        let src = std.sys.Fs.read_text(target_p) catch {
+            std.sys.IoError { .. } => { fail .Thrown { message: "cannot read imported file '${target_p}'" } }
+            std.Malformed { .. } => { fail .Thrown { message: "invalid UTF-8 in imported file '${target_p}'" } }
+        }
+        let child_ast = nix_expr.parser.parse_str(src) catch {
+            err => { fail .Parse { err: err } }
+        }
+        let child_root = child_ast.root
+        let child_id = vm.asts.len().to_u32()
+        vm.asts.push(child_ast)
+        vm.ast_dirs.push(path_parent_dir(target_p))
+        vm.ast_files.push(target_p)
+        let scope_env = EnvId { id: vm.envs.len().to_u32() }
+        vm.envs.push(EnvFrame { parent: .Some(vm.root_env), bindings: scope_entries.clone(), with_thunk: .None })
+        return eval_expr(mut vm, child_id, child_root, scope_env)?
     }
     if name == "import" {
         if !vm.fs_enabled {
@@ -2914,6 +3184,10 @@ pub fn new_vm_with_lookup(
     register_primop(mut vm, mut builtins, "getContext", 1u64)
     register_primop(mut vm, mut builtins, "appendContext", 2u64)
     register_primop(mut vm, mut builtins, "unsafeDiscardStringContext", 1u64)
+    register_primop(mut vm, mut builtins, "unsafeDiscardOutputDependency", 1u64)
+    register_primop(mut vm, mut builtins, "addDrvOutputDependencies", 1u64)
+    register_primop(mut vm, mut builtins, "getEnv", 1u64)
+    register_primop(mut vm, mut builtins, "storePath", 1u64)
     register_primop(mut vm, mut builtins, "stringLength", 1u64)
     register_primop(mut vm, mut builtins, "substring", 3u64)
     register_primop(mut vm, mut builtins, "map", 2u64)
@@ -2981,8 +3255,20 @@ pub fn new_vm_with_lookup(
     register_primop(mut vm, mut builtins, "readFile", 1u64)
     register_primop(mut vm, mut builtins, "readFileType", 1u64)
     register_primop(mut vm, mut builtins, "readDir", 1u64)
+    register_primop(mut vm, mut builtins, "filterSource", 2u64)
+    register_primop(mut vm, mut builtins, "path", 1u64)
     register_primop(mut vm, mut builtins, "import", 1u64)
+    register_primop(mut vm, mut builtins, "scopedImport", 2u64)
     let _ = builtins.insert("storeDir", alloc_val(mut vm, mk_str_plain("/nix/store")))
+    let np_items = Vec.with_capacity<ThunkId>(vm.lookup_path.elements.len())
+    for npi in 0u64..vm.lookup_path.elements.len() {
+        let e = vm.lookup_path.elements[npi]
+        let m = std.BTreeMap.new<str, ThunkId>()
+        let _ = m.insert("path", alloc_val(mut vm, mk_str_plain(e.path)))
+        let _ = m.insert("prefix", alloc_val(mut vm, mk_str_plain(e.prefix.s)))
+        np_items.push(alloc_val(mut vm, .Attrs { entries: m }))
+    }
+    let _ = builtins.insert("nixPath", alloc_val(mut vm, .List { items: np_items }))
     let _ = builtins.insert("langVersion", alloc_val(mut vm, .Int { value: 6i64 }))
     let _ = builtins.insert("nixVersion", alloc_val(mut vm, mk_str_plain("2.35.6")))
     let _ = builtins.insert("true", alloc_val(mut vm, .Bool { value: true }))
