@@ -53,7 +53,7 @@ blood build bloody_nix_hash.main --release -o dist/bloody-nix-hash
 
 | Package | Role | Verification |
 |---|---|---|
-| `nix_util` | 85 modules — zero-FFI `libutil` (full inventory in [roadmap](roadmap.md)) | 237 / 237 passing |
+| `nix_util` | 86 modules — zero-FFI `libutil` (full inventory in [roadmap](roadmap.md)) | 239 / 239 passing |
 | `nix_util_os` | Tier C OS-isolated `libutil` (`12` modules) | included in suite |
 | `nix_store` | Zero-FFI `libstore` crate (`44` modules): paths, NAR/CA, ATerm, protocols, caches | included in suite |
 | `nix_store_os` | Tier C store OS layer: live `uds_remote_store`, `flock`, pure-Blood `bsqlite` DBs | included in suite |
@@ -65,7 +65,7 @@ blood build bloody_nix_hash.main --release -o dist/bloody-nix-hash
 | `bloody_nix_store` | Standalone CLI (`ping`, `is-valid`, `path-info`, `query-valid-paths`, `nar-hash`, `fetch-cache`, `fetch-archive`, `fetch-git`, `build`, `shell`, `daemon`) | Exact match vs `nix 2.35.6` + Blood daemon, fetchers, DAG `build` & `shell` |
 | `bloody_switch` | Declarative OS manager (`init-etc`, `init-config`, `rebuild [--native\|--json]`, `diff`, `switch`, `boot`, `rollback`, `list-generations`, `gc`) | Live WSL2 eval → switch → rollback + pure-Blood `config.blood`/`bloody.lock` |
 | `bloody_init` | Minimal PID 1 supervisor (`--boot`, `--plan`, `--check`, `--run`, `--ctl-serve`, `--ctl-ping`, `--ctl-reload`) | Verified in WSL2, QEMU Linux `6.18.68` & live ctl socket |
-| `bloody_coreutils` | Zero-FFI Blood-native coreutils (57 commands: `echo`, `true`, `false`, `pwd`, `cat`, `ls`, `mkdir`, `rmdir`, `rm`, `cp`, `mv`, `ln`, `chmod`, `touch`, `stat`, `basename`, `dirname`, `head`, `tail`, `wc`, `sha256sum`, `readlink`, `realpath`, `grep`, `printenv`, `env`, `which`, `hostname`, `uname`, `id`, `sort`, `uniq`, `seq`, `cut`, `tee`, `tr`, `yes`, `tar`, `gzip`, `gunzip`, `zcat`, `xz`, `unxz`, `xzcat`, `zstd`, `unzstd`, `zstdcat`, `diff`, `cmp`, `patch`, `find`, `sed`, `xargs`, `free`, `ps`, `jq`, `awk`) | Unit + `109/109` GNU diff + isolated chroot verified |
+| `bloody_coreutils` | Zero-FFI Blood-native coreutils (61 commands: `echo`, `true`, `false`, `pwd`, `cat`, `ls`, `mkdir`, `rmdir`, `rm`, `cp`, `mv`, `ln`, `chmod`, `touch`, `stat`, `basename`, `dirname`, `head`, `tail`, `wc`, `sha256sum`, `readlink`, `realpath`, `grep`, `printenv`, `env`, `which`, `hostname`, `uname`, `id`, `sort`, `uniq`, `seq`, `cut`, `tee`, `tr`, `yes`, `tar`, `gzip`, `gunzip`, `zcat`, `bzip2`, `bunzip2`, `bzcat`, `xz`, `unxz`, `xzcat`, `zstd`, `unzstd`, `zstdcat`, `diff`, `cmp`, `patch`, `find`, `sed`, `xargs`, `free`, `ps`, `jq`, `awk`, `less`) | Unit + `111/111` GNU diff + isolated chroot verified |
 
 Reference C++ commit: `NixOS/nix` `1e58ec10a440517a3ff81decac8d501f369ac3d6`.
 
@@ -79,7 +79,7 @@ Download `bloodyos-wsl-x86_64.tar.gz` from [Releases](https://github.com/shanmuk
 ./scripts/bootstrap_check.sh                    # Self-hosting check: rebuild all 6 binaries inside BloodyOS and verify identical SHA-256 checksums
 ```
 
-The base tarball (`24 MB`, reproducible) self-builds generation 1 via `bloody-switch rebuild` and bundles all 6 Blood binaries (incl. `57` `bloody-coreutils` applets), declarative `/etc` (12 files incl. `services.tsv`, `fstab`, `nsswitch.conf`, `profile` with `SSL_CERT_FILE`, `generateResolvConf = true`, CA bundle), `/share/bloody/os/`, static `busybox` `/bin/sh`, `mount`, GNU `coreutils`, `bzip2`, `less`, `curl`, `ip`, `ssh`, `openssl`, glibc NSS DNS libs, and runtime ELF libs. For headless dev servers (such as Antigravity), build `--target wsl-x86_64-dev` (`156 MB`, adds `bash`, `git`, `node`, `python3`, `/usr/bin/env`, `/mnt/c`, and glibc FHS loader links).
+The base tarball (`24 MB`, reproducible) self-builds generation 1 via `bloody-switch rebuild` and bundles all 6 Blood binaries (incl. `61` `bloody-coreutils` applets), declarative `/etc` (12 files incl. `services.tsv`, `fstab`, `nsswitch.conf`, `profile` with `SSL_CERT_FILE`, `generateResolvConf = true`, CA bundle), `/share/bloody/os/`, static `busybox` `/bin/sh`, `mount`, GNU `coreutils`, `nano`, `curl`, `ip`, `ssh`, `openssl`, glibc NSS DNS libs, and runtime ELF libs. For headless dev servers (such as Antigravity), build `--target wsl-x86_64-dev` (`156 MB`, adds `bash`, `git`, `node`, `python3`, `/usr/bin/env`, `/mnt/c`, and glibc FHS loader links).
 
 ### Import & Verify (Windows PowerShell)
 

@@ -3,9 +3,10 @@ namespace nix_util.compression
 // Port of pure-Blood compression/decompression from `src/libutil/compression.cc`
 // and `src/libutil/include/nix/util/compression.hh`.
 //
-// Uses Blood's built-in `std.compress.gzip`, `std.compress.zstd`, `pkg/brotli`, and `pkg/xz` (zero C FFI!).
+// Uses Blood's built-in `std.compress.gzip`, `std.compress.zstd`, `pkg/brotli`, `pkg/xz`,
+// and pure-Blood `nix_util.bzip2` (zero C FFI!).
 // Reuses `nix_util.compression_algo.CompressionAlgo`.
-// Deferred: `bzip2` and streaming `CompressionSink` wrappers.
+// Deferred: streaming `CompressionSink` wrappers.
 
 pub const DEFAULT_MAX_OUT: u64 = 67_108_864
 
@@ -17,6 +18,7 @@ pub enum CompressionError {
     Zstd { err: std.compress.zstd.Error }
     Brotli { err: brotli.Error }
     Xz { err: xz.Error }
+    Bzip2 { err: nix_util.bzip2.Error }
     OutputTooLarge
 }
 
@@ -28,11 +30,12 @@ pub fn CompressionError.message(err: CompressionError) -> str {
         .Zstd => "zstd decompression failed"
         .Brotli => "brotli decompression failed"
         .Xz => "xz decompression failed"
+        .Bzip2 => "bzip2 decompression failed"
         .OutputTooLarge => "decompressed output exceeds maximum allowed size"
     }
 }
 
-/// Compresses `data` using `algo` (supports `.None`, `.Gzip`, `.Zstd`, `.Brotli`, `.Xz`).
+/// Compresses `data` using `algo` (supports `.None`, `.Gzip`, `.Zstd`, `.Brotli`, `.Xz`, `.Bzip2`).
 pub fn compress(algo: nix_util.compression_algo.CompressionAlgo, data: [u8]) -> Vec<u8> fails { CompressionError } {
     match algo {
         .None => {
@@ -44,12 +47,13 @@ pub fn compress(algo: nix_util.compression_algo.CompressionAlgo, data: [u8]) -> 
         .Zstd => std.compress.zstd.compress(data)
         .Brotli => brotli.compress(data)
         .Xz => xz.compress(data)
+        .Bzip2 => nix_util.bzip2.compress(data)
         other => { fail .UnsupportedAlgo { algo: other } }
     }
 }
 
 /// Decompresses `data` using `algo` with explicit maximum output size `max_out`
-/// (supports `.None`, `.Gzip`, `.Zstd`, `.Brotli`, `.Xz`).
+/// (supports `.None`, `.Gzip`, `.Zstd`, `.Brotli`, `.Xz`, `.Bzip2`).
 pub fn decompress_with_limit(
     algo: nix_util.compression_algo.CompressionAlgo,
     data: [u8],
@@ -75,6 +79,9 @@ pub fn decompress_with_limit(
         }
         .Xz => xz.decompress(data, max_out) catch {
             err => { fail .Xz { err: err } }
+        }
+        .Bzip2 => nix_util.bzip2.decompress_with_limit(data, max_out) catch {
+            err => { fail .Bzip2 { err: err } }
         }
         other => { fail .UnsupportedAlgo { algo: other } }
     }

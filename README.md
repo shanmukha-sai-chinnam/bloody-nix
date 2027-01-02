@@ -24,7 +24,7 @@
 ## Why bloody-nix?
 
 - **Nix without C++:** A memory-safe reimplementation of Nix's evaluator, store, hashing, daemon, and Linux sandbox builder — with zero C FFI in the pure core and parity tested directly against upstream Nix.
-- **Declarative OS, zero `.nix` at runtime:** **BloodyOS** boots on WSL2 (`24 MB` tarball) and QEMU (`~3s`), supports atomic generations and instant rollbacks, ships `57` pure-Blood coreutils, and uses typed `config.blood` + `bloody.lock` instead of runtime `.nix` files.
+- **Declarative OS, zero `.nix` at runtime:** **BloodyOS** boots on WSL2 (`24 MB` tarball) and QEMU (`~3s`), supports atomic generations and instant rollbacks, ships `61` pure-Blood coreutils, and uses typed `config.blood` + `bloody.lock` instead of runtime `.nix` files.
 - **Self-hosting & fast:** BloodyOS rebuilds all 6 of its own binaries inside itself with identical SHA-256 checksums, evaluates expressions up to **28× faster** than C++ Nix, and ships an optional `wsl-x86_64-dev` image for headless dev servers like Antigravity.
 
 ## Speed
@@ -59,7 +59,7 @@ nix develop                              # or: nix-shell
 
 ## At a Glance
 
-- **184 modules · 452 / 452 library tests** · **113 builtins** · **57 coreutils applets** · **300/300** fuzz parity vs upstream Nix · **24 MB** base WSL2 rootfs · **0** runtime `.nix` files.
+- **185 modules · 454 / 454 library tests** · **113 builtins** · **61 coreutils applets** · **300/300** fuzz parity vs upstream Nix · **24 MB** base WSL2 rootfs · **0** runtime `.nix` files.
 - **No `nixpkgs` migration:** deliberately scoped to the Linux x86_64 Nix core and a lean Blood-native base OS (kernel, `glibc`, `clang`/`lld`, `busybox ash`, `ip`, and audited TLS/crypto remain at the system boundary).
 
 ## Docs

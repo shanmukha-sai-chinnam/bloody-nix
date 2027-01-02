@@ -1,0 +1,49 @@
+namespace bloody_coreutils.less_ops
+
+test "less parses flags, formats line numbers and truncation, searches, and renders pages" {
+    let opts = parse_less_flags(["-NSFi", "+/needle", "a.txt", "b.txt"])?
+    assert opts.line_numbers
+    assert opts.chop_long
+    assert opts.quit_if_one_screen
+    assert opts.ignore_case
+    assert opts.init_search == .Some("needle")
+    assert opts.files == ["a.txt", "b.txt"]
+
+    let text = "alpha line\nbeta needle here\ngamma very long line\n"
+    let numbered = format_less_lines(text, LessOptions {
+        line_numbers: true,
+        chop_long: false,
+        quit_if_one_screen: false,
+        quit_at_eof: false,
+        ignore_case: false,
+        init_search: .None,
+        files: [],
+        show_version: false,
+    }, 80u64)
+    assert numbered.len() == 3u64
+    assert numbered[0] == "     1  alpha line"
+    assert numbered[1] == "     2  beta needle here"
+
+    let chopped = format_less_lines("0123456789abcdef\n", LessOptions {
+        line_numbers: false,
+        chop_long: true,
+        quit_if_one_screen: false,
+        quit_at_eof: false,
+        ignore_case: false,
+        init_search: .None,
+        files: [],
+        show_version: false,
+    }, 8u64)
+    assert chopped == ["01234567"]
+
+    assert find_line_match(numbered.view_of(), "NEEDLE", 0u64, true) == .Some(1u64)
+    assert find_line_match(numbered.view_of(), "NEEDLE", 0u64, false) == .None
+
+    let streamed = run_less_stream(numbered.view_of(), opts)
+    assert streamed == "     2  beta needle here\n     3  gamma very long line\n"
+
+    let page = render_less_page(numbered.view_of(), 0u64, 2u64, "test.txt")
+    assert page == "     1  alpha line\n     2  beta needle here\ntest.txt :"
+    let end_page = render_less_page(numbered.view_of(), 2u64, 2u64, "test.txt")
+    assert end_page == "     3  gamma very long line\n(END) "
+}

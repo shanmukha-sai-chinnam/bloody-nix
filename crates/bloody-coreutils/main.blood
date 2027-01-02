@@ -9,6 +9,7 @@ pub const VERSION: str = nix_util.version.cli_version("bloody-coreutils", "zero 
 pub fn applets() -> Vec<str> {
     [
         "tar", "gzip", "gunzip", "zcat",
+        "bzip2", "bunzip2", "bzcat",
         "xz", "unxz", "xzcat", "zstd", "unzstd", "zstdcat",
         "echo", "true", "false", "pwd", "cat", "ls", "mkdir", "rmdir", "rm",
         "cp", "mv", "ln", "chmod", "touch", "stat", "basename", "dirname",
@@ -16,7 +17,7 @@ pub fn applets() -> Vec<str> {
         "printenv", "env", "which", "hostname", "uname", "id",
         "sort", "uniq", "seq", "cut", "tee", "tr", "yes",
         "diff", "cmp", "patch", "find", "sed", "xargs",
-        "free", "ps", "jq", "awk",
+        "free", "ps", "jq", "awk", "less",
     ]
 }
 
@@ -315,6 +316,10 @@ priv fn run_compress_cmd(
         std.sys.Stdio.write_out("${VERSION}\n")?
         return 0u8
     }
+    if cmd_args.len() > 0u64 && (cmd_args[0] == "--help" || cmd_args[0] == "-h") {
+        std.sys.Stdio.write_out("usage: ${prog} [-d] [-c] [-k] [-1..-9] [--version] [--help] [file...]\n")?
+        return 0u8
+    }
     let opts = bloody_coreutils.archive_ops.parse_gzip_flags(
         cmd_args,
         invocation,
@@ -522,6 +527,15 @@ priv fn dispatch(cmd: str, cmd_args: [str]) -> u8 needs { std.sys.Env, std.sys.F
     }
     if cmd == "zcat" {
         return run_compress_cmd("zcat", cmd_args, .Gzip, .Zcat)?
+    }
+    if cmd == "bzip2" {
+        return run_compress_cmd("bzip2", cmd_args, .Bzip2, .Gzip)?
+    }
+    if cmd == "bunzip2" {
+        return run_compress_cmd("bunzip2", cmd_args, .Bzip2, .Gunzip)?
+    }
+    if cmd == "bzcat" {
+        return run_compress_cmd("bzcat", cmd_args, .Bzip2, .Zcat)?
     }
     if cmd == "xz" {
         return run_compress_cmd("xz", cmd_args, .Xz, .Gzip)?
@@ -1595,6 +1609,79 @@ priv fn dispatch(cmd: str, cmd_args: [str]) -> u8 needs { std.sys.Env, std.sys.F
         }
         std.sys.Stdio.write_out(out)?
         return rc
+    }
+    if cmd == "less" {
+        let opts = bloody_coreutils.less_ops.parse_less_flags(cmd_args) catch {
+            err => { std.sys.Stdio.eprintln(err.message()); return 2u8 }
+        }
+        if opts.show_version { std.sys.Stdio.write_out("${VERSION}\n")?; return 0u8 }
+        let cols: u64 = match std.sys.Env.var("COLUMNS") {
+            .Some(v) => nix_util.util.string_to_u64(v) ?? 80u64
+            .None => 80u64
+        }
+        let rows: u64 = match std.sys.Env.var("LINES") {
+            .Some(v) => nix_util.util.string_to_u64(v) ?? 24u64
+            .None => 24u64
+        }
+        let page_rows: u64 = if rows > 1u64 { rows - 1u64 } else { 1u64 }
+        let combined = std.bytes.Bytes.new()
+        let inputs: Vec<str> = if opts.files.is_empty() { ["-"] } else { opts.files.clone() }
+        for fi in 0u64..inputs.len() {
+            let bytes = bloody_coreutils.ops.read_input_bytes(inputs[fi]) catch {
+                err => { std.sys.Stdio.eprintln("less: ${err.message()}"); return 1u8 }
+            }
+            combined.push_bytes(bytes.view_of())
+        }
+        let lines = bloody_coreutils.less_ops.format_less_lines(combined.into_str_lossy(), opts, cols)
+        let interactive = std.sys.Stdio.is_tty(0i32) && std.sys.Stdio.is_tty(1i32)
+        if !interactive || (opts.quit_if_one_screen && lines.len() <= page_rows) {
+            std.sys.Stdio.write_out(bloody_coreutils.less_ops.run_less_stream(lines.view_of(), opts))?
+            return 0u8
+        }
+        let label = if opts.files.len() == 1u64 { opts.files[0].clone() } else { "" }
+        let top: u64 = match opts.init_search {
+            .Some(pat) => bloody_coreutils.less_ops.find_line_match(lines.view_of(), pat, 0u64, opts.ignore_case) ?? 0u64
+            .None => 0u64
+        }
+        let last_search: str = opts.init_search ?? ""
+        loop {
+            std.sys.Stdio.write_out(bloody_coreutils.less_ops.render_less_page(lines.view_of(), top, page_rows, label))?
+            if opts.quit_at_eof && top + page_rows >= lines.len() {
+                std.sys.Stdio.write_out("\n")?
+                return 0u8
+            }
+            let buf = std.bytes.Bytes.with_capacity(128u64)
+            let got = std.sys.Stdio.read_in_max(mut buf, 128u64) catch {
+                std.sys.IoError { .. } => { return 0u8 }
+            }
+            if got == 0u64 { return 0u8 }
+            let cmd_line = nix_util.util.trim(buf.into_str_lossy(), "\r\n")
+            if cmd_line == "q" || cmd_line == "Q" {
+                return 0u8
+            } else if cmd_line.is_empty() || cmd_line == "j" {
+                if top + 1u64 < lines.len() { top += 1u64 }
+            } else if cmd_line == " " || cmd_line == "f" {
+                if top + page_rows < lines.len() { top += page_rows }
+                else if opts.quit_at_eof { return 0u8 }
+            } else if cmd_line == "b" || cmd_line == "u" {
+                top = if top >= page_rows { top - page_rows } else { 0u64 }
+            } else if cmd_line == "k" {
+                if top > 0u64 { top -= 1u64 }
+            } else if cmd_line == "g" {
+                top = 0u64
+            } else if cmd_line == "G" {
+                top = if lines.len() > page_rows { lines.len() - page_rows } else { 0u64 }
+            } else if cmd_line.starts_with("/") && cmd_line.len() > 1u64 {
+                last_search = cmd_line[1u64..cmd_line.len()].clone()
+                if bloody_coreutils.less_ops.find_line_match(lines.view_of(), last_search, top, opts.ignore_case) is .Some(idx) {
+                    top = idx
+                }
+            } else if cmd_line == "n" && !last_search.is_empty() {
+                if bloody_coreutils.less_ops.find_line_match(lines.view_of(), last_search, top + 1u64, opts.ignore_case) is .Some(idx) {
+                    top = idx
+                }
+            }
+        }
     }
     std.sys.Stdio.eprintln("error: unknown command '${cmd}'\n${usage()}")
     1u8

@@ -1,0 +1,844 @@
+namespace nix_util.bzip2
+
+// Pure-Blood, zero-C-FFI bzip2 encoder and decoder (compatible with libbzip2 / GNU bzip2).
+// Supports BZh[1-9] headers, multi-block streams, concatenated streams, MSB-first IEEE CRC-32,
+// O(n log n) prefix-doubling BWT, MTF + RLE1/RLE2, length-limited canonical Huffman coding,
+// and strict `max_out` decompression limits.
+
+pub const DEFAULT_MAX_OUT: u64 = 67_108_864u64
+pub const DEFAULT_BLOCK_LEVEL: u8 = 9u8
+const GROUP_SIZE: u64 = 50u64
+const MAX_CODE_LEN: u8 = 20u8
+const ENC_MAX_CODE_LEN: u8 = 17u8
+
+/// Errors raised during bzip2 compression or decompression.
+@derive(Copy, Eq, Show)
+pub enum Error {
+    Malformed
+    Truncated
+    OutputTooLarge
+    ChecksumMismatch
+    UnsupportedRandomised
+}
+
+/// Formats a human-readable diagnostic message for `err`.
+pub fn Error.message(err: Error) -> str {
+    match err {
+        .Malformed => "bzip2: malformed stream"
+        .Truncated => "bzip2: unexpected end of input"
+        .OutputTooLarge => "bzip2: decompressed output exceeds maximum allowed size"
+        .ChecksumMismatch => "bzip2: CRC mismatch"
+        .UnsupportedRandomised => "bzip2: randomised blocks are not supported"
+    }
+}
+
+// MSB-first IEEE 802.3 CRC-32 used by bzip2 (polynomial 0x04C11DB7).
+priv fn crc32_update(crc: u32, byte: u8) -> u32 {
+    let c = crc ^ (byte.to_u32() << 24u32)
+    for _ in 0u64..8u64 {
+        if (c & 0x80000000u32) != 0u32 {
+            c = (c << 1u32) ^ 0x04C11DB7u32
+        } else {
+            c = c << 1u32
+        }
+    }
+    c
+}
+
+priv fn crc32_bytes(data: [u8]) -> u32 {
+    let c = 0xFFFFFFFFu32
+    for i in 0u64..data.len() {
+        c = crc32_update(c, data[i])
+    }
+    c ^ 0xFFFFFFFFu32
+}
+
+priv fn combine_crc(combined: u32, block_crc: u32) -> u32 {
+    ((combined << 1u32) | (combined >> 31u32)) ^ block_crc
+}
+
+priv struct BitWriter {
+    out: Vec<u8>
+    acc: u64
+    nb: u32
+}
+
+priv fn BitWriter.new() -> BitWriter {
+    BitWriter { out: Vec.new<u8>(), acc: 0u64, nb: 0u32 }
+}
+
+priv fn BitWriter.write_bits(mut bw: BitWriter, n: u32, val: u64) {
+    let masked = if n == 64u32 { val } else { val & ((1u64 << n.to_u64()) - 1u64) }
+    bw.acc = (bw.acc << n.to_u64()) | masked
+    bw.nb += n
+    while bw.nb >= 8u32 {
+        bw.nb -= 8u32
+        bw.out.push(((bw.acc >> bw.nb.to_u64()) & 255u64).to_u8())
+    }
+}
+
+priv fn BitWriter.write_byte(mut bw: BitWriter, b: u8) {
+    bw.write_bits(8u32, b.to_u64())
+}
+
+priv fn BitWriter.finish(move bw: BitWriter) -> Vec<u8> {
+    if bw.nb > 0u32 {
+        let shift = 8u32 - bw.nb
+        bw.out.push(((bw.acc << shift.to_u64()) & 255u64).to_u8())
+        bw.acc = 0u64
+        bw.nb = 0u32
+    }
+    bw.out
+}
+
+@derive(Copy)
+priv struct BitReader {
+    byte_pos: u64
+    acc: u64
+    nb: u32
+}
+
+priv fn BitReader.new() -> BitReader {
+    BitReader { byte_pos: 0u64, acc: 0u64, nb: 0u32 }
+}
+
+priv fn BitReader.read_bits(mut br: BitReader, data: [u8], n: u32) -> u64 fails { Error } {
+    while br.nb < n {
+        if br.byte_pos >= data.len() {
+            fail .Truncated
+        }
+        br.acc = (br.acc << 8u64) | data[br.byte_pos].to_u64()
+        br.byte_pos += 1u64
+        br.nb += 8u32
+    }
+    br.nb -= n
+    let mask = if n == 64u32 { 0xFFFFFFFFFFFFFFFFu64 } else { (1u64 << n.to_u64()) - 1u64 }
+    (br.acc >> br.nb.to_u64()) & mask
+}
+
+priv fn BitReader.align_byte(mut br: BitReader) {
+    let drop = br.nb & 7u32
+    if drop > 0u32 {
+        br.nb -= drop
+    }
+    while br.nb >= 8u32 && br.byte_pos > 0u64 {
+        br.nb -= 8u32
+        br.byte_pos -= 1u64
+    }
+    br.acc = 0u64
+    br.nb = 0u32
+}
+
+// Initial RLE1 encoding: runs of 4..259 identical bytes become 4 bytes + (len - 4).
+priv fn rle1_encode(data: [u8]) -> Vec<u8> {
+    let out = Vec.new<u8>()
+    let i: u64 = 0u64
+    while i < data.len() {
+        let b = data[i]
+        let run: u64 = 1u64
+        while i + run < data.len() && data[i + run] == b && run < 259u64 {
+            run += 1u64
+        }
+        if run < 4u64 {
+            for _ in 0u64..run {
+                out.push(b)
+            }
+        } else {
+            out.push(b)
+            out.push(b)
+            out.push(b)
+            out.push(b)
+            out.push((run - 4u64).to_u8())
+        }
+        i += run
+    }
+    out
+}
+
+// O(n log n) prefix-doubling cyclic Burrows-Wheeler Transform.
+// Returns `(bwt_bytes, orig_ptr)`.
+priv fn bwt_encode(src: [u8], single_byte: bool) -> (Vec<u8>, u64) {
+    let n = src.len()
+    if n == 0u64 {
+        return (Vec.new<u8>(), 0u64)
+    }
+    if single_byte || n == 1u64 {
+        let out = Vec.with_capacity<u8>(n)
+        for i in 0u64..n {
+            out.push(src[i])
+        }
+        return (out, 0u64)
+    }
+
+    let sa = Vec.with_capacity<u32>(n)
+    let tmp_sa = Vec.with_capacity<u32>(n)
+    let rank = Vec.with_capacity<u32>(n)
+    let new_rank = Vec.with_capacity<u32>(n)
+    let bucket_cap = if n < 256u64 { 256u64 } else { n }
+    let cnt = Vec.with_capacity<u64>(bucket_cap)
+    for _ in 0u64..bucket_cap { cnt.push(0u64) }
+
+    // Initial counting sort by single byte.
+    for i in 0u64..n {
+        let b = src[i].to_u64()
+        cnt[b] += 1u64
+        rank.push(b.to_u32())
+        new_rank.push(0u32)
+        sa.push(0u32)
+        tmp_sa.push(0u32)
+    }
+    let acc: u64 = 0u64
+    for b in 0u64..256u64 {
+        let c = cnt[b]
+        cnt[b] = acc
+        acc += c
+    }
+    for i in 0u64..n {
+        let b = src[i].to_u64()
+        sa[cnt[b]] = i.to_u32()
+        cnt[b] += 1u64
+    }
+
+    // Recompute compact ranks.
+    let classes: u32 = 1u32
+    new_rank[sa[0].to_u64()] = 0u32
+    for i in 1u64..n {
+        let cur = sa[i].to_u64()
+        let prev = sa[i - 1u64].to_u64()
+        if rank[cur] != rank[prev] {
+            classes += 1u32
+        }
+        new_rank[cur] = classes - 1u32
+    }
+    for i in 0u64..n { rank[i] = new_rank[i] }
+
+    let k: u64 = 1u64
+    while k < n && classes.to_u64() < n {
+        let cls_u = classes.to_u64()
+        for c in 0u64..cls_u { cnt[c] = 0u64 }
+        // Secondary key order: shifted backward by k (cyclic).
+        for i in 0u64..n {
+            let s = sa[i].to_u64()
+            let shifted = if s >= k { s - k } else { s + n - (k % n) }
+            if shifted >= n { shifted -= n }
+            tmp_sa[i] = shifted.to_u32()
+            cnt[rank[shifted].to_u64()] += 1u64
+        }
+        let sum: u64 = 0u64
+        for c in 0u64..cls_u {
+            let v = cnt[c]
+            cnt[c] = sum
+            sum += v
+        }
+        for i in 0u64..n {
+            let s = tmp_sa[i].to_u64()
+            let r = rank[s].to_u64()
+            sa[cnt[r]] = s.to_u32()
+            cnt[r] += 1u64
+        }
+
+        let next_classes: u32 = 1u32
+        new_rank[sa[0].to_u64()] = 0u32
+        let kmod = k % n
+        for i in 1u64..n {
+            let cur = sa[i].to_u64()
+            let prev = sa[i - 1u64].to_u64()
+            let cur2 = cur + kmod
+            if cur2 >= n { cur2 -= n }
+            let prev2 = prev + kmod
+            if prev2 >= n { prev2 -= n }
+            if rank[cur] != rank[prev] || rank[cur2] != rank[prev2] {
+                next_classes += 1u32
+            }
+            new_rank[cur] = next_classes - 1u32
+        }
+        for i in 0u64..n { rank[i] = new_rank[i] }
+        classes = next_classes
+        k = k * 2u64
+    }
+
+    let bwt = Vec.with_capacity<u8>(n)
+    let orig_ptr: u64 = 0u64
+    for i in 0u64..n {
+        let s = sa[i].to_u64()
+        if s == 0u64 {
+            orig_ptr = i
+            bwt.push(src[n - 1u64])
+        } else {
+            bwt.push(src[s - 1u64])
+        }
+    }
+    (bwt, orig_ptr)
+}
+
+// Length-limited canonical Huffman code lengths using repeated weight-halving (libbzip2 style).
+priv fn build_code_lengths(freqs: [u64]) -> Vec<u8> {
+    let alpha = freqs.len()
+    let weights = Vec.with_capacity<u64>(alpha)
+    for i in 0u64..alpha {
+        weights.push(if freqs[i] == 0u64 { 1u64 } else { freqs[i] })
+    }
+    let lengths = Vec.with_capacity<u8>(alpha)
+    for _ in 0u64..alpha { lengths.push(1u8) }
+
+    loop {
+        // Max nodes = 2 * alpha - 1 (<= 515).
+        let cap = alpha * 2u64
+        let node_w = Vec.with_capacity<u64>(cap)
+        let parent = Vec.with_capacity<i32>(cap)
+        let active = Vec.with_capacity<bool>(cap)
+        for i in 0u64..alpha {
+            node_w.push(weights[i])
+            parent.push(-1i32)
+            active.push(true)
+        }
+        let next_id = alpha
+        let remaining = alpha
+        while remaining > 1u64 {
+            let m1: i32 = -1i32
+            let m2: i32 = -1i32
+            for j in 0u64..next_id {
+                if !active[j] { continue }
+                if m1 < 0i32 || node_w[j] < node_w[m1.to_u64()] {
+                    m2 = m1
+                    m1 = j.to_i32()
+                } else if m2 < 0i32 || node_w[j] < node_w[m2.to_u64()] {
+                    m2 = j.to_i32()
+                }
+            }
+            let u1 = m1.to_u64()
+            let u2 = m2.to_u64()
+            active[u1] = false
+            active[u2] = false
+            parent[u1] = next_id.to_i32()
+            parent[u2] = next_id.to_i32()
+            node_w.push(node_w[u1] + node_w[u2])
+            parent.push(-1i32)
+            active.push(true)
+            next_id += 1u64
+            remaining -= 1u64
+        }
+
+        let max_len: u8 = 0u8
+        for i in 0u64..alpha {
+            let depth: u8 = 0u8
+            let cur = parent[i]
+            while cur >= 0i32 {
+                depth += 1u8
+                cur = parent[cur.to_u64()]
+            }
+            if depth == 0u8 { depth = 1u8 }
+            lengths[i] = depth
+            if depth > max_len { max_len = depth }
+        }
+        if max_len <= ENC_MAX_CODE_LEN {
+            return lengths
+        }
+        for i in 0u64..alpha {
+            weights[i] = 1u64 + (weights[i] >> 1u64)
+        }
+    }
+}
+
+priv fn assign_canonical_codes(lengths: [u8]) -> (Vec<u32>, u8, u8) {
+    let min_len: u8 = 255u8
+    let max_len: u8 = 0u8
+    for i in 0u64..lengths.len() {
+        let l = lengths[i]
+        if l < min_len { min_len = l }
+        if l > max_len { max_len = l }
+    }
+    let codes = Vec.with_capacity<u32>(lengths.len())
+    for _ in 0u64..lengths.len() { codes.push(0u32) }
+    let code: u32 = 0u32
+    let l = min_len
+    while l <= max_len {
+        for sym in 0u64..lengths.len() {
+            if lengths[sym] == l {
+                codes[sym] = code
+                code += 1u32
+            }
+        }
+        code = code << 1u32
+        l += 1u8
+    }
+    (codes, min_len, max_len)
+}
+
+priv fn write_block(mut bw: BitWriter, raw_block: [u8]) -> u32 {
+    let block_crc = crc32_bytes(raw_block)
+    let rle = rle1_encode(raw_block)
+
+    let in_use = Vec.with_capacity<bool>(256u64)
+    for _ in 0u64..256u64 { in_use.push(false) }
+    for i in 0u64..rle.len() {
+        in_use[rle[i].to_u64()] = true
+    }
+    let seq_to_unseq = Vec.new<u8>()
+    for b in 0u64..256u64 {
+        if in_use[b] {
+            seq_to_unseq.push(b.to_u8())
+        }
+    }
+    let n_in_use = seq_to_unseq.len()
+    let (bwt, orig_ptr) = bwt_encode(rle.view_of(), n_in_use == 1u64)
+
+    // MTF + RLE2 encode.
+    let mtf = Vec.with_capacity<u8>(n_in_use)
+    for i in 0u64..n_in_use { mtf.push(seq_to_unseq[i]) }
+    let alpha_size = n_in_use + 2u64
+    let eob = (n_in_use + 1u64).to_u16()
+    let mtfv = Vec.new<u16>()
+    let freqs = Vec.with_capacity<u64>(alpha_size)
+    for _ in 0u64..alpha_size { freqs.push(0u64) }
+
+    let run_len: u64 = 0u64
+    for i in 0u64..bwt.len() {
+        let target = bwt[i]
+        if mtf[0] == target {
+            run_len += 1u64
+        } else {
+            while run_len > 0u64 {
+                run_len -= 1u64
+                let sym = (run_len & 1u64).to_u16()
+                mtfv.push(sym)
+                freqs[sym.to_u64()] += 1u64
+                run_len = run_len >> 1u64
+            }
+            let pos: u64 = 1u64
+            while mtf[pos] != target {
+                pos += 1u64
+            }
+            let j = pos
+            while j > 0u64 {
+                mtf[j] = mtf[j - 1u64]
+                j -= 1u64
+            }
+            mtf[0] = target
+            let sym = (pos + 1u64).to_u16()
+            mtfv.push(sym)
+            freqs[sym.to_u64()] += 1u64
+        }
+    }
+    while run_len > 0u64 {
+        run_len -= 1u64
+        let sym = (run_len & 1u64).to_u16()
+        mtfv.push(sym)
+        freqs[sym.to_u64()] += 1u64
+        run_len = run_len >> 1u64
+    }
+    mtfv.push(eob)
+    freqs[eob.to_u64()] += 1u64
+
+    let lengths = build_code_lengths(freqs.view_of())
+    let (codes, _, _) = assign_canonical_codes(lengths.view_of())
+
+    // Block header: pi magic + block CRC + randomised=0 + 24-bit origPtr.
+    bw.write_bits(48u32, 0x314159265359u64)
+    bw.write_bits(32u32, block_crc.to_u64())
+    bw.write_bits(1u32, 0u64)
+    bw.write_bits(24u32, orig_ptr)
+
+    // Mapping table (16-group bitmap + sub-bitmaps).
+    let group_used: u16 = 0u16
+    for g in 0u64..16u64 {
+        let any = for j in 0u64..16u64 {
+            if in_use[g * 16u64 + j] { break true }
+        } else {
+            false
+        }
+        if any {
+            group_used = group_used | (1u16 << (15u16 - g.to_u16()))
+        }
+    }
+    bw.write_bits(16u32, group_used.to_u64())
+    for g in 0u64..16u64 {
+        if (group_used & (1u16 << (15u16 - g.to_u16()))) != 0u16 {
+            let sub: u16 = 0u16
+            for j in 0u64..16u64 {
+                if in_use[g * 16u64 + j] {
+                    sub = sub | (1u16 << (15u16 - j.to_u16()))
+                }
+            }
+            bw.write_bits(16u32, sub.to_u64())
+        }
+    }
+
+    // 2 Huffman groups (minimum required by libbzip2); selector 0 for all chunks.
+    let n_selectors = (mtfv.len() + GROUP_SIZE - 1u64) / GROUP_SIZE
+    bw.write_bits(3u32, 2u64)
+    bw.write_bits(15u32, n_selectors)
+    for _ in 0u64..n_selectors {
+        bw.write_bits(1u32, 0u64)
+    }
+
+    // Emit identical canonical length table for both groups (delta encoded).
+    for _ in 0u64..2u64 {
+        let curr = lengths[0]
+        bw.write_bits(5u32, curr.to_u64())
+        for sym in 0u64..alpha_size {
+            let target = lengths[sym]
+            while curr < target {
+                bw.write_bits(2u32, 2u64)
+                curr += 1u8
+            }
+            while curr > target {
+                bw.write_bits(2u32, 3u64)
+                curr -= 1u8
+            }
+            bw.write_bits(1u32, 0u64)
+        }
+    }
+
+    // Huffman-encoded MTF/RLE2 symbols.
+    for i in 0u64..mtfv.len() {
+        let sym = mtfv[i].to_u64()
+        bw.write_bits(lengths[sym].to_u32(), codes[sym].to_u64())
+    }
+
+    block_crc
+}
+
+/// Compresses `data` into a bzip2 stream using block size `level` (`1..=9`, default `9`).
+pub fn compress_with_level(data: [u8], level: u8) -> Vec<u8> {
+    let lvl = if level < 1u8 { 1u8 } else if level > 9u8 { 9u8 } else { level }
+    let max_raw = lvl.to_u64() * 100_000u64
+    // Leave headroom for worst-case RLE1 expansion (every 4-byte run adds 1 byte).
+    let raw_limit = (max_raw * 4u64) / 5u64
+    let bw = BitWriter.new()
+    bw.write_byte(66u8) // 'B'
+    bw.write_byte(90u8) // 'Z'
+    bw.write_byte(104u8) // 'h'
+    bw.write_byte(48u8 + lvl)
+
+    let combined: u32 = 0u32
+    let pos: u64 = 0u64
+    while pos < data.len() {
+        let end = pos + raw_limit
+        if end > data.len() { end = data.len() }
+        let block_crc = write_block(mut bw, data[pos..end])
+        combined = combine_crc(combined, block_crc)
+        pos = end
+    }
+
+    // Trailer: sqrt(pi) magic + combined CRC.
+    bw.write_bits(48u32, 0x177245385090u64)
+    bw.write_bits(32u32, combined.to_u64())
+    BitWriter.finish(move bw)
+}
+
+/// Compresses `data` into a bzip2 stream at default level `9`.
+pub fn compress(data: [u8]) -> Vec<u8> {
+    compress_with_level(data, DEFAULT_BLOCK_LEVEL)
+}
+
+priv struct HuffTable {
+    min_len: u8
+    max_len: u8
+    // Base/limit/perm canonical decoding tables indexed by bit length 0..21.
+    limit: Vec<i64>
+    base: Vec<i64>
+    perm: Vec<u16>
+}
+
+priv fn build_decode_table(lengths: [u8]) -> HuffTable fails { Error } {
+    let min_len: u8 = 255u8
+    let max_len: u8 = 0u8
+    for i in 0u64..lengths.len() {
+        let l = lengths[i]
+        if l < 1u8 || l > MAX_CODE_LEN { fail .Malformed }
+        if l < min_len { min_len = l }
+        if l > max_len { max_len = l }
+    }
+    let perm = Vec.with_capacity<u16>(lengths.len())
+    let base = Vec.with_capacity<i64>(23u64)
+    let limit = Vec.with_capacity<i64>(23u64)
+    for _ in 0u64..23u64 {
+        base.push(0i64)
+        limit.push(-1i64)
+    }
+    let l = min_len
+    while l <= max_len {
+        for sym in 0u64..lengths.len() {
+            if lengths[sym] == l {
+                perm.push(sym.to_u16())
+            }
+        }
+        l += 1u8
+    }
+    for i in 0u64..lengths.len() {
+        base[lengths[i].to_u64() + 1u64] += 1i64
+    }
+    for i in 1u64..23u64 {
+        base[i] += base[i - 1u64]
+    }
+    let vec: i64 = 0i64
+    let bl = min_len.to_u64()
+    while bl <= max_len.to_u64() {
+        vec += base[bl + 1u64] - base[bl]
+        limit[bl] = vec - 1i64
+        vec = vec << 1i64
+        bl += 1u64
+    }
+    let bl2 = min_len.to_u64() + 1u64
+    while bl2 <= max_len.to_u64() {
+        base[bl2] = ((limit[bl2 - 1u64] + 1i64) << 1i64) - base[bl2]
+        bl2 += 1u64
+    }
+    HuffTable { min_len: min_len, max_len: max_len, limit: limit, base: base, perm: perm }
+}
+
+priv fn decode_huff(mut br: BitReader, data: [u8], tbl: HuffTable) -> u16 fails { Error } {
+    let zn = tbl.min_len.to_u64()
+    let zvec = br.read_bits(data, tbl.min_len.to_u32())?.to_i64()
+    while zvec > tbl.limit[zn] {
+        zn += 1u64
+        if zn > tbl.max_len.to_u64() { fail .Malformed }
+        let bit = br.read_bits(data, 1u32)?.to_i64()
+        zvec = (zvec << 1i64) | bit
+    }
+    let idx = zvec - tbl.base[zn]
+    if idx < 0i64 || idx.to_u64() >= tbl.perm.len() { fail .Malformed }
+    tbl.perm[idx.to_u64()]
+}
+
+priv fn decode_block(
+    mut br: BitReader,
+    data: [u8],
+    max_block_size: u64,
+    mut out: Vec<u8>,
+    max_out: u64,
+) -> u32 fails { Error } {
+    let expected_crc = br.read_bits(data, 32u32)?.to_u32()
+    let randomised = br.read_bits(data, 1u32)?
+    if randomised != 0u64 {
+        fail .UnsupportedRandomised
+    }
+    let orig_ptr = br.read_bits(data, 24u32)?
+
+    // Mapping table.
+    let group_used = br.read_bits(data, 16u32)?.to_u16()
+    let seq_to_unseq = Vec.new<u8>()
+    for g in 0u64..16u64 {
+        if (group_used & (1u16 << (15u16 - g.to_u16()))) != 0u16 {
+            let sub = br.read_bits(data, 16u32)?.to_u16()
+            for j in 0u64..16u64 {
+                if (sub & (1u16 << (15u16 - j.to_u16()))) != 0u16 {
+                    seq_to_unseq.push((g * 16u64 + j).to_u8())
+                }
+            }
+        }
+    }
+    let n_in_use = seq_to_unseq.len()
+    if n_in_use == 0u64 { fail .Malformed }
+    let alpha_size = n_in_use + 2u64
+    let eob = (n_in_use + 1u64).to_u16()
+
+    let n_groups = br.read_bits(data, 3u32)?
+    if n_groups < 2u64 || n_groups > 6u64 { fail .Malformed }
+    let n_selectors = br.read_bits(data, 15u32)?
+    if n_selectors == 0u64 { fail .Malformed }
+
+    let selector_mtf = Vec.with_capacity<u8>(n_selectors)
+    for _ in 0u64..n_selectors {
+        let j: u64 = 0u64
+        while br.read_bits(data, 1u32)? == 1u64 {
+            j += 1u64
+            if j >= n_groups { fail .Malformed }
+        }
+        selector_mtf.push(j.to_u8())
+    }
+
+    // Undo MTF for selectors.
+    let pos_tbl = Vec.with_capacity<u8>(n_groups)
+    for v in 0u64..n_groups { pos_tbl.push(v.to_u8()) }
+    let selectors = Vec.with_capacity<u8>(n_selectors)
+    for i in 0u64..n_selectors {
+        let v = selector_mtf[i].to_u64()
+        let tmp = pos_tbl[v]
+        let j = v
+        while j > 0u64 {
+            pos_tbl[j] = pos_tbl[j - 1u64]
+            j -= 1u64
+        }
+        pos_tbl[0] = tmp
+        selectors.push(tmp)
+    }
+
+    // Decode Huffman code length tables.
+    let tables = Vec.with_capacity<HuffTable>(n_groups)
+    for _ in 0u64..n_groups {
+        let curr = br.read_bits(data, 5u32)?.to_u8()
+        if curr < 1u8 || curr > MAX_CODE_LEN { fail .Malformed }
+        let lengths = Vec.with_capacity<u8>(alpha_size)
+        for _ in 0u64..alpha_size {
+            loop {
+                if curr < 1u8 || curr > MAX_CODE_LEN { fail .Malformed }
+                let b = br.read_bits(data, 1u32)?
+                if b == 0u64 { break }
+                let dir = br.read_bits(data, 1u32)?
+                if dir == 0u64 { curr += 1u8 } else { curr -= 1u8 }
+            }
+            lengths.push(curr)
+        }
+        tables.push(build_decode_table(lengths.view_of())?)
+    }
+
+    // Decode Huffman -> reverse RLE2 + inverse MTF into `bwt`.
+    let mtf = Vec.with_capacity<u8>(n_in_use)
+    for i in 0u64..n_in_use { mtf.push(seq_to_unseq[i]) }
+    let bwt = Vec.new<u8>()
+    let group_no: u64 = 0u64
+    let group_pos: u64 = 0u64
+    let cur_sel: u64 = selectors[0].to_u64()
+    let es: u64 = 0u64
+    let weight: u64 = 1u64
+    let in_run = false
+
+    loop {
+        if group_pos == GROUP_SIZE {
+            group_pos = 0u64
+            group_no += 1u64
+            if group_no >= n_selectors { fail .Malformed }
+            cur_sel = selectors[group_no].to_u64()
+        }
+        group_pos += 1u64
+        let sym = decode_huff(mut br, data, tables[cur_sel])?
+        if sym == 0u16 || sym == 1u16 {
+            let add = (sym.to_u64() + 1u64) * weight
+            if add > max_block_size || es > max_block_size - add { fail .Malformed }
+            es += add
+            if bwt.len() + es > max_block_size { fail .Malformed }
+            if weight > max_block_size { fail .Malformed }
+            weight = weight * 2u64
+            in_run = true
+        } else {
+            if in_run {
+                let ch = mtf[0]
+                for _ in 0u64..es { bwt.push(ch) }
+                es = 0u64
+                weight = 1u64
+                in_run = false
+            }
+            if sym == eob { break }
+            if sym > eob { fail .Malformed }
+            let idx = (sym - 1u16).to_u64()
+            let ch = mtf[idx]
+            let j = idx
+            while j > 0u64 {
+                mtf[j] = mtf[j - 1u64]
+                j -= 1u64
+            }
+            mtf[0] = ch
+            if bwt.len() >= max_block_size { fail .Malformed }
+            bwt.push(ch)
+        }
+    }
+
+    let n = bwt.len()
+    if orig_ptr >= n { fail .Malformed }
+
+    // Inverse BWT via cumulative frequency table.
+    let cftab = Vec.with_capacity<u64>(256u64)
+    for _ in 0u64..256u64 { cftab.push(0u64) }
+    for i in 0u64..n {
+        cftab[bwt[i].to_u64()] += 1u64
+    }
+    let sum: u64 = 0u64
+    for b in 0u64..256u64 {
+        let c = cftab[b]
+        cftab[b] = sum
+        sum += c
+    }
+    let tt = Vec.with_capacity<u32>(n)
+    for _ in 0u64..n { tt.push(0u32) }
+    for i in 0u64..n {
+        let b = bwt[i].to_u64()
+        tt[cftab[b]] = i.to_u32()
+        cftab[b] += 1u64
+    }
+
+    // Reverse RLE1 + compute block CRC simultaneously.
+    let crc = 0xFFFFFFFFu32
+    let t = tt[orig_ptr].to_u64()
+    let last_byte: i32 = -1i32
+    let run_count: u32 = 0u32
+    let waiting_len = false
+    for _ in 0u64..n {
+        let b = bwt[t]
+        t = tt[t].to_u64()
+        if waiting_len {
+            waiting_len = false
+            run_count = 0u32
+            let lb = last_byte.to_u8()
+            let extra = b.to_u64()
+            if out.len() + extra > max_out { fail .OutputTooLarge }
+            for _ in 0u64..extra {
+                out.push(lb)
+                crc = crc32_update(crc, lb)
+            }
+            last_byte = -1i32
+        } else {
+            if out.len() >= max_out { fail .OutputTooLarge }
+            out.push(b)
+            crc = crc32_update(crc, b)
+            if b.to_i32() == last_byte {
+                run_count += 1u32
+                if run_count == 4u32 {
+                    waiting_len = true
+                }
+            } else {
+                last_byte = b.to_i32()
+                run_count = 1u32
+            }
+        }
+    }
+    if waiting_len { fail .Malformed }
+    let actual_crc = crc ^ 0xFFFFFFFFu32
+    if actual_crc != expected_crc {
+        fail .ChecksumMismatch
+    }
+    actual_crc
+}
+
+/// Decompresses one or more concatenated bzip2 streams with an explicit output limit.
+pub fn decompress_with_limit(data: [u8], max_out: u64) -> Vec<u8> fails { Error } {
+    if data.len() < 14u64 {
+        fail .Truncated
+    }
+    let out = Vec.new<u8>()
+    let br = BitReader.new()
+    while br.byte_pos < data.len() {
+        let b0 = br.read_bits(data, 8u32)?.to_u8()
+        let b1 = br.read_bits(data, 8u32)?.to_u8()
+        let b2 = br.read_bits(data, 8u32)?.to_u8()
+        let b3 = br.read_bits(data, 8u32)?.to_u8()
+        if b0 != 66u8 || b1 != 90u8 || b2 != 104u8 || b3 < 49u8 || b3 > 57u8 {
+            fail .Malformed
+        }
+        let max_block_size = (b3 - 48u8).to_u64() * 100_000u64
+        let combined: u32 = 0u32
+        loop {
+            let magic = br.read_bits(data, 48u32)?
+            if magic == 0x314159265359u64 {
+                let block_crc = decode_block(mut br, data, max_block_size, mut out, max_out)?
+                combined = combine_crc(combined, block_crc)
+            } else if magic == 0x177245385090u64 {
+                let expected_combined = br.read_bits(data, 32u32)?.to_u32()
+                if combined != expected_combined {
+                    fail .ChecksumMismatch
+                }
+                br.align_byte()
+                break
+            } else {
+                fail .Malformed
+            }
+        }
+    }
+    out
+}
+
+/// Decompresses a bzip2 stream with `DEFAULT_MAX_OUT` (64 MiB).
+pub fn decompress(data: [u8]) -> Vec<u8> fails { Error } {
+    decompress_with_limit(data, DEFAULT_MAX_OUT)?
+}

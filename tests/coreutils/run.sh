@@ -362,4 +362,38 @@ exit_out="$(printf 'a\nb\nc\n' | "$CU" awk -f "$WORK/prog.awk")" || exit_rc=$?
 [ "$exit_out" = "a" ] || fail "awk -f/exit output mismatch: got $exit_out"
 ok
 
+# bzip2 / bunzip2 / bzcat (pure Blood, zero C FFI, interop vs GNU/libbzip2)
+printf 'hello bzip2 world! hello bzip2 world! hello bzip2 world!\n' > "$WORK/bz.in"
+"$CU" bzip2 -c "$WORK/bz.in" > "$WORK/bz.blood.bz2"
+[ "$("$CU" bzcat "$WORK/bz.blood.bz2")" = "$(cat "$WORK/bz.in")" ] || fail "bzcat round-trip mismatch"
+if command -v bunzip2 >/dev/null 2>&1; then
+  bunzip2 -c "$WORK/bz.blood.bz2" > "$WORK/bz.gnu.out"
+  cmp -s "$WORK/bz.in" "$WORK/bz.gnu.out" || fail "system bunzip2 failed on bloody bzip2 output"
+fi
+if command -v bzip2 >/dev/null 2>&1; then
+  bzip2 -c "$WORK/bz.in" > "$WORK/bz.gnu.bz2"
+  "$CU" bunzip2 -c "$WORK/bz.gnu.bz2" > "$WORK/bz.blood.out"
+  cmp -s "$WORK/bz.in" "$WORK/bz.blood.out" || fail "bloody bunzip2 failed on system bzip2 output"
+fi
+: > "$WORK/bz.empty"
+"$CU" bzip2 -c "$WORK/bz.empty" > "$WORK/bz.empty.bz2"
+[ "$("$CU" bzcat "$WORK/bz.empty.bz2" | wc -c | tr -d ' ')" = "0" ] || fail "bzip2 empty round-trip mismatch"
+# Multi-block (>100KB) interop test when system bzip2/bunzip2 exist
+awk_gen() { i=0; while [ "$i" -lt 4000 ]; do printf 'line %04d: bloody-nix pure-blood bzip2 block test\n' "$i"; i=$((i + 1)); done; }
+awk_gen > "$WORK/bz.big"
+"$CU" bzip2 -1 -c "$WORK/bz.big" > "$WORK/bz.big.blood.bz2"
+"$CU" bzcat "$WORK/bz.big.blood.bz2" > "$WORK/bz.big.rt"
+cmp -s "$WORK/bz.big" "$WORK/bz.big.rt" || fail "bzip2 multi-block self round-trip mismatch"
+if command -v bunzip2 >/dev/null 2>&1; then
+  bunzip2 -c "$WORK/bz.big.blood.bz2" > "$WORK/bz.big.gnu"
+  cmp -s "$WORK/bz.big" "$WORK/bz.big.gnu" || fail "system bunzip2 failed on bloody multi-block bzip2"
+fi
+ok
+
+# less (pure Blood, zero C FFI, non-TTY stream mode)
+[ "$(printf 'alpha\nbeta\ngamma\n' | "$CU" less -N)" = "$(printf '     1  alpha\n     2  beta\n     3  gamma')" ] || fail "less -N mismatch"
+[ "$(printf 'abcdefghij\n' | COLUMNS=5 "$CU" less -S)" = "abcde" ] || fail "less -S mismatch"
+[ "$(printf 'one\ntwo match\nthree\n' | "$CU" less -i +/MATCH)" = "$(printf 'two match\nthree')" ] || fail "less -i +/pat mismatch"
+ok
+
 printf 'ok: coreutils differential suite passed (%d checks)\n' "$checks"

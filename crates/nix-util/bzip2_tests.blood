@@ -1,0 +1,99 @@
+namespace nix_util.bzip2
+
+test "bzip2 round-trips empty, repetitive, mixed, and binary payloads" {
+    let empty: [u8] = []
+    let c_empty = compress(empty)
+    assert c_empty.len() == 14u64
+    assert decompress(c_empty.view_of())?.len() == 0u64
+
+    let rep: [u8] = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    let c_rep = compress(rep)
+    assert c_rep.len() < rep.len()
+    let d_rep = decompress(c_rep.view_of())?
+    assert d_rep.len() == rep.len()
+    for i in 0u64..rep.len() { assert d_rep[i] == rep[i] }
+
+    let text: [u8] = "banana bandana bloody-nix bzip2 round-trip 0123456789! banana bandana bloody-nix!"
+    let c_text = compress_with_level(text, 1u8)
+    let d_text = decompress(c_text.view_of())?
+    assert std.text.from_utf8_slice(d_text.view_of())? == "banana bandana bloody-nix bzip2 round-trip 0123456789! banana bandana bloody-nix!"
+
+    // All 256 byte values including long RLE1 runs (>= 4 bytes).
+    let bin = Vec.new<u8>()
+    for b in 0u64..256u64 {
+        bin.push(b.to_u8())
+    }
+    for _ in 0u64..265u64 { bin.push(42u8) }
+    let c_bin = compress_with_level(bin.view_of(), 1u8)
+    let d_bin = decompress(c_bin.view_of())?
+    assert d_bin.len() == bin.len()
+    for i in 0u64..bin.len() { assert d_bin[i] == bin[i] }
+}
+
+test "bzip2 handles concatenated streams, max_out, and corrupted streams" {
+    let part1: [u8] = "first stream\n"
+    let part2: [u8] = "second stream\n"
+    let c1 = compress(part1)
+    let c2 = compress(part2)
+    let both = Vec.new<u8>()
+    for i in 0u64..c1.len() { both.push(c1[i]) }
+    for i in 0u64..c2.len() { both.push(c2[i]) }
+    let d_both = decompress(both.view_of())?
+    assert std.text.from_utf8_slice(d_both.view_of())? == "first stream\nsecond stream\n"
+
+    // max_out limit enforcement.
+    let too_big = try {
+        let _ = decompress_with_limit(both.view_of(), 5u64)?
+        false
+    } catch {
+        Error.OutputTooLarge => true
+        Error.Malformed => false
+        Error.Truncated => false
+        Error.ChecksumMismatch => false
+        Error.UnsupportedRandomised => false
+    }
+    assert too_big
+
+    // Corrupted magic rejected.
+    let bad: [u8] = "BZh900000000000000"
+    let bad_err = try {
+        let _ = decompress(bad)?
+        false
+    } catch {
+        Error.Malformed => true
+        Error.Truncated => false
+        Error.OutputTooLarge => false
+        Error.ChecksumMismatch => false
+        Error.UnsupportedRandomised => false
+    }
+    assert bad_err
+
+    // Corrupted CRC rejected.
+    let flipped = compress(part1)
+    let last = flipped.len() - 1u64
+    flipped[last] = flipped[last] ^ 0xFFu8
+    let crc_err = try {
+        let _ = decompress(flipped.view_of())?
+        false
+    } catch {
+        Error.ChecksumMismatch => true
+        Error.Malformed => false
+        Error.Truncated => false
+        Error.OutputTooLarge => false
+        Error.UnsupportedRandomised => false
+    }
+    assert crc_err
+
+    // Multi-block stream (> 80KB raw limit at level 1) round-trips cleanly.
+    let multi = Vec.with_capacity<u8>(110_000u64)
+    let pat: [u8] = "bloody-nix multi-block bzip2 test line 0123456789\n"
+    while multi.len() < 110_000u64 {
+        for j in 0u64..pat.len() {
+            multi.push(pat[j])
+        }
+    }
+    let c_multi = compress_with_level(multi.view_of(), 1u8)
+    let d_multi = decompress(c_multi.view_of())?
+    assert d_multi.len() == multi.len()
+    for i in 0u64..multi.len() { assert d_multi[i] == multi[i] }
+}

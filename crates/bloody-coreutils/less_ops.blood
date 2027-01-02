@@ -1,0 +1,185 @@
+namespace bloody_coreutils.less_ops
+
+// Zero-C-FFI pure-Blood `less` pager for BloodyOS.
+// Streams cleanly when stdout/stdin is not a TTY (or `-F` fits one screen);
+// provides a simple line-buffered pager loop on interactive TTYs.
+
+priv fn invalid_arg(msg: str) -> bloody_coreutils.ops.CoreError {
+    bloody_coreutils.ops.CoreError.InvalidArg { msg: msg.clone() }
+}
+
+/// Parsed CLI options for `less`.
+@derive(Eq, Show)
+pub struct LessOptions {
+    pub line_numbers: bool
+    pub chop_long: bool
+    pub quit_if_one_screen: bool
+    pub quit_at_eof: bool
+    pub ignore_case: bool
+    pub init_search: Option<str>
+    pub files: Vec<str>
+    pub show_version: bool
+}
+
+/// Parses `less` command-line arguments (excluding command name).
+pub fn parse_less_flags(args: [str]) -> LessOptions fails { bloody_coreutils.ops.CoreError } {
+    let line_numbers = false
+    let chop_long = false
+    let quit_if_one_screen = false
+    let quit_at_eof = false
+    let ignore_case = false
+    let init_search: Option<str> = .None
+    let files = Vec.new<str>()
+    let show_version = false
+
+    let after_ddash = false
+    for i in 0u64..args.len() {
+        let a = args[i]
+        if after_ddash || a == "-" {
+            files.push(a.clone())
+            continue
+        }
+        if a == "--" {
+            after_ddash = true
+        } else if a == "--version" || a == "-V" {
+            show_version = true
+        } else if a == "--LINE-NUMBERS" {
+            line_numbers = true
+        } else if a == "--chop-long-lines" {
+            chop_long = true
+        } else if a == "--quit-if-one-screen" {
+            quit_if_one_screen = true
+        } else if a == "--quit-at-eof" || a == "--QUIT-AT-EOF" {
+            quit_at_eof = true
+        } else if a == "--ignore-case" {
+            ignore_case = true
+        } else if a == "--no-init" || a == "--RAW-CONTROL-CHARS" || a == "--raw-control-chars" || a == "--squeeze-blank-lines" {
+            // Accepted for compatibility.
+        } else if a.starts_with("+/") && a.len() > 2u64 {
+            init_search = .Some(a[2u64..a.len()].clone())
+        } else if a.starts_with("-") && a.len() > 1u64 && !a.starts_with("--") {
+            let bv = std.bytes.of_str(a).view_of()
+            for k in 1u64..bv.len() {
+                let ch = bv[k]
+                if ch == 'N' { line_numbers = true }
+                else if ch == 'S' { chop_long = true }
+                else if ch == 'F' { quit_if_one_screen = true }
+                else if ch == 'e' || ch == 'E' { quit_at_eof = true }
+                else if ch == 'i' || ch == 'I' { ignore_case = true }
+                else if ch == 'X' || ch == 'R' || ch == 'r' || ch == 'n' || ch == 'c' || ch == 'C'
+                    || ch == 'q' || ch == 'Q' || ch == 'K' || ch == 'M' || ch == 'm'
+                    || ch == 'g' || ch == 'G' || ch == 's' || ch == 'J' || ch == 'U'
+                    || ch == 'w' || ch == 'W' || ch == '~' {
+                    // Accepted compatibility flags.
+                } else {
+                    fail invalid_arg("less: invalid option '${a}'")
+                }
+            }
+        } else if a.starts_with("--") {
+            fail invalid_arg("less: unrecognized option '${a}'")
+        } else {
+            files.push(a.clone())
+        }
+    }
+
+    LessOptions {
+        line_numbers: line_numbers,
+        chop_long: chop_long,
+        quit_if_one_screen: quit_if_one_screen,
+        quit_at_eof: quit_at_eof,
+        ignore_case: ignore_case,
+        init_search: init_search,
+        files: files,
+        show_version: show_version,
+    }
+}
+
+priv fn format_line_number(num: u64) -> str {
+    let s = "${num}"
+    if s.len() >= 6u64 {
+        return "${s}  "
+    }
+    let out = std.bytes.Bytes.with_capacity(8u64)
+    let pad = 6u64 - s.len()
+    for _ in 0u64..pad { out.push_byte(32u8) }
+    out.push_bytes(std.bytes.of_str(s).view_of())
+    out.push_byte(32u8)
+    out.push_byte(32u8)
+    out.into_str_lossy()
+}
+
+/// Formats `text` into display lines honoring `-N` (line numbers) and `-S` (truncate to `cols`).
+pub fn format_less_lines(text: str, opts: LessOptions, cols: u64) -> Vec<str> {
+    if text.is_empty() {
+        return Vec.new<str>()
+    }
+    let body = if text.ends_with("\n") { text[0u64..text.len() - 1u64].clone() } else { text.clone() }
+    let raw_lines = std.text.split(body, "\n")
+    let out = Vec.with_capacity<str>(raw_lines.len())
+    for i in 0u64..raw_lines.len() {
+        let line = if opts.line_numbers {
+            "${format_line_number(i + 1u64)}${raw_lines[i]}"
+        } else {
+            raw_lines[i].clone()
+        }
+        let final_line = if opts.chop_long && cols > 0u64 && line.len() > cols {
+            line[0u64..cols].clone()
+        } else {
+            line
+        }
+        out.push(final_line)
+    }
+    out
+}
+
+/// Searches `lines` starting at `start` for substring `pattern`, returning the matching line index.
+pub fn find_line_match(lines: [str], pattern: str, start: u64, ignore_case: bool) -> Option<u64> {
+    if pattern.is_empty() || start >= lines.len() {
+        return .None
+    }
+    let needle = if ignore_case { nix_util.util.to_lower(pattern) } else { pattern.clone() }
+    for i in start..lines.len() {
+        let hay = if ignore_case { nix_util.util.to_lower(lines[i]) } else { lines[i] }
+        if hay.contains(needle) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Renders one non-interactive stream output (for pipes, redirects, or `-F` fitting one screen).
+pub fn run_less_stream(lines: [str], opts: LessOptions) -> str {
+    let start: u64 = match opts.init_search {
+        .Some(pat) => match find_line_match(lines, pat, 0u64, opts.ignore_case) {
+            .Some(idx) => idx
+            .None => 0u64
+        }
+        .None => 0u64
+    }
+    let out = std.bytes.Bytes.new()
+    for i in start..lines.len() {
+        out.push_bytes(std.bytes.of_str(lines[i]).view_of())
+        out.push_byte(10u8)
+    }
+    out.into_str_lossy()
+}
+
+/// Renders one interactive screen page starting at line index `top` with height `page_rows`.
+pub fn render_less_page(lines: [str], top: u64, page_rows: u64, label: str) -> str {
+    let rows = if page_rows == 0u64 { 23u64 } else { page_rows }
+    let end = top + rows
+    if end > lines.len() { end = lines.len() }
+    let out = std.bytes.Bytes.new()
+    for i in top..end {
+        out.push_bytes(std.bytes.of_str(lines[i]).view_of())
+        out.push_byte(10u8)
+    }
+    if end >= lines.len() {
+        out.push_bytes(std.bytes.of_str("(END) ").view_of())
+    } else if !label.is_empty() {
+        out.push_bytes(std.bytes.of_str("${label} :").view_of())
+    } else {
+        out.push_byte(58u8)
+    }
+    out.into_str_lossy()
+}
