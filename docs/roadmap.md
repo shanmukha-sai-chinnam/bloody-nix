@@ -401,9 +401,10 @@ Single source of truth for active and recently closed work (updated in the same 
 - [x] **PR #44 (`feat/coreutils-awk`):** Added pure-Blood `awk` applet with division-vs-regex, left-assoc/compact arithmetic, and POSIX `BEGIN`-only stdin handling (`56 → 57` applets, `109/109` checks; pruned from `scripts/build_rootfs.sh`; `10/10` CI green).
 - [x] **PR #45 (`feat/coreutils-bzip2-less`):** Added pure-Blood `bzip2`/`bunzip2`/`bzcat` (also wired into `nix_util.compression`) and `less`, added `--help`/`-h` to compression applets, pruned from `scripts/build_rootfs.sh` (`57 → 61` applets, `111/111` checks; `10/10` CI green).
 - [x] **PR #46 (`refactor/extract-daemon-gc`):** Extracted `daemon_gc.blood` out of `daemon_server.blood` (`2,154 → 1,930` lines; `10/10` CI green).
+- [x] **PR #47 (`refactor/extract-thunk-helpers`):** Extracted `PrimOpId`, path/`NIX_PATH`, and `fmt_nix_f64` helpers into `thunk_helpers.blood` (`3,963 → 3,500` lines; `10/10` CI green).
 
 #### Open Queue (in order)
-- [ ] **Live Windows check — Antigravity-on-BloodyOS:** Import `bloodyos-wsl-x86_64-dev.tar.gz` via `wsl --import BloodyOS-Dev` on Windows and connect Antigravity directly; note upstream Blood gap (`std.sys.Command` lacks `stdin` inherit for `bloody-coreutils env` pipelines).
+- [ ] **Live Windows check — Antigravity-on-BloodyOS:** Import `bloodyos-wsl-x86_64-dev.tar.gz` via `wsl --import BloodyOS-Dev` on Windows and connect Antigravity directly; upstream Blood gap tracked at `anomalyco/blood#3224` (`std.sys.Process` lacks streaming `stdin`/`stdout`/`stderr` pipes for `bloody-coreutils env` pipelines; see also `#9956`).
 - [x] **Structured init logging (`std.Log` + `pkg/log`, zero FFI):** Wired `log.Stderr` + `log.Filter.By` into `bloody-init` (incl. `supervisor.run_service_once` + `log.Ring` test) and `bloody-switch` via `BLOODY_LOG` (default `warn`) and `BLOODY_LOG_FORMAT=text|pretty|json|auto` (`pkg/time` skipped for base rootfs since `/usr/share/zoneinfo` is intentionally unbundled).
 - [x] **Benchmark & adopt `std.BitSet` + `std.Map<u32, _>` (zero new deps):** `n = 4,096` × `100` rounds measured `std.BitSet` `1.4×` faster / `8×` denser than `Vec<bool>` (adopted in `daemon_server.blood` `order_dead_for_delete`), `std.IdSet` `1.1×` slower (skipped), and `std.Map<u32, _>` `23.6×` faster than `std.BTreeMap<u32, _>` (adopted for `thunk_eval.blood` `thunk_pos`).
 - [x] **Optional `pkg/*` reuse review (pure, non-frozen):** Audited against actual code and skipped all three to keep deps lean:
@@ -414,10 +415,26 @@ Single source of truth for active and recently closed work (updated in the same 
 - [x] **File-split follow-up:** Extracted `crates/nix-store-os/daemon_gc.blood` from `daemon_server.blood` and `crates/nix-expr/thunk_helpers.blood` from `thunk_eval.blood` (`3,963 → 3,500` lines; zero behavior changes).
 
 #### Post-`v0.5.0` Backlog
-- [ ] Extract `bloody-coreutils` into its own repository once Blood moves past rapid `v0.0.x` churn.
-- [ ] Adopt `pkg/http` + `pkg/tls` only once Blood marks them audited (drops `curl`/`openssl` from BloodyOS, unlocks HTTPS binary caches & S3).
+- [ ] **Next Blood toolchain upgrade (`anomalyco/blood` `dev`, 1,361+ commits ahead of pin):** Expected wins include Nix-shell `clang-NN` precedence fix (`#6743`), scheduler/channel ordering fixes (`#15664`–`#15667`), compiler/bench proof reuse (`#15684`, `#15685`, `#15699`, `#15704`), and speed-build loop bounds-check versioning (`#15715`); re-test `--engine native --dev` (`#59`/`#82`) before lifting the `ld.bfd` ban.
+- [ ] **Crypto/TLS backend evaluation (`crypto.awslc` + `tls.awslc` + `pkg/s3`/`s3.sigv4`):** Upstream replaced OpenSSL backends with pinned AWS-LC (`#12067`, `#15147`) and still marks pure-Blood `std.crypto` / `*.Unaudited` unaudited (`#10317`); evaluate `allow_ffi: true` AWS-LC opt-in only with explicit user approval (thin bindings remain unaudited; track `#13029` mutex scaling, `#13859` musl, and `#8025` wider HTTP TLS seam) to drop `curl`/`openssl` from BloodyOS and unlock HTTPS binary caches & S3.
+- [ ] **Extract `bloody-coreutils` (compare with upstream `blood-tools`):** Once Blood stabilizes past `v0.0.x` churn, decide what to extract vs deduplicate against upstream's standalone CLI apps (`bawk2`, `bjq`, `bdiff`, `bsed`, `bsort`, `bhash`, `bwc`); note upstream has no in-process `bzip2` (`#2810` closed not planned), so `nix_util.bzip2` remains our own.
 - [x] Replace remaining `2` non-crypto host tools in BloodyOS rootfs (`bzip2`, `less`) — pure-Blood `bzip2`/`bunzip2`/`bzcat` (also wired into `nix_util.compression`) and `less` (`57 → 61` applets; only `nano` + boundary tools remain).
-- [ ] Nightly `--tsan` lane once multi-threaded concurrency lands.
+- [ ] **Nightly `--tsan` lane:** Keep gated on multi-threaded concurrency plus upstream fixes for `#9134` (false `Channel` data race between `Thread.spawn` and tasks) and `#13516` (`ld.lld` 18 `--icf=safe` SIGSEGV with `--ubsan`/`--tsan`).
+- [ ] **Upstream Blood safety guardrails (ongoing):** Avoid `std.sys.Fs.Lock` (`#15676` unlinks lock path on release; `bloody-nix` has `0` usages and uses `nix_store_os.path_locks`), and use `std.SecureMap` (not `std.Map`) for any future hash map keyed on untrusted strings/inputs (per `.github/SECURITY.md`).
+
+#### Upstream Blood Watchlist (`anomalyco/blood`, checked `2027-01-02`)
+| Issue / PR | Status | Relevance to `bloody-nix` / BloodyOS |
+|---|---|---|
+| `#10317` | Open | Independent `std.crypto` audit & production-readiness roadmap |
+| `#12067` / `#15147` | Merged | Replaced `*.openssl` with `crypto.awslc` / `tls.awslc` (`allow_ffi: true`, thin bindings unaudited) |
+| `#13029` / `#13859` / `#8025` | Open | `tls.awslc` mutex scaling, musl target support, and wider `pkg/http` TLS seam |
+| `#3224` / `#9956` | Open | `std.sys.Process` streaming child stdio pipes (`bloody-coreutils env`) & `IoChild` unread output |
+| `#15676` | Open | `std.sys.Fs.Lock.release` unlinks lock path (avoid; we use `path_locks`) |
+| `#9134` / `#13516` | Open | `--tsan` false `Channel` race & `ld.lld` 18 `--icf=safe` SIGSEGV |
+| `#6743` / `#59` / `#82` | Closed | Nix-shell `clang-NN` selection fix & historical `ld.bfd` `--dev` TLS mismatch fixes |
+| `#15715` | Open | Speed-only BIR loop bounds-check versioning (`-54%` cycles on `Vec<f64>` matmul) |
+| `#15677` / `#15700` | Open | `blood test` repeated link-plan cost (`std.Tape` + `Fs`) & checked-int loop cost report |
+| `#2810` | Closed | No upstream `bzip2` package yet; `crates/nix-util/bzip2.blood` fills the gap |
 
 ### Explicit System Boundary (Out of Scope)
 Linux x86_64 only (no `macOS`/`BSD`/`Windows`), Linux kernel, `glibc`, `clang`/`lld`, TLS/crypto (`curl`/`openssl`/`ssh`, frozen until Blood marks `pkg/tls`/`std.crypto` audited), `busybox ash`, `ip`/`dhcpcd`, and `nixpkgs`.
