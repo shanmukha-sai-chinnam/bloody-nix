@@ -25,7 +25,7 @@
 
 - **184 modules · 452 / 452 library tests** across 7 library crates (`nix_util`, `nix_util_os`, `nix_store`, `nix_store_os`, `nix_expr`, `nix_builder`, `nix_fetchers`), `113` builtins (incl. POSIX ERE `match`/`split` via `pkg/regex`, `fromTOML` via `pkg/toml`, `filterSource`/`path`, `parseFlakeRef`/`flakeRefToString`), and zero C FFI in the pure crates.
 - **Verified parity** vs upstream Nix (`nix_util.version.NIX_PARITY_VERSION`) — 20-op Blood-native `nix-daemon` RPC (`worker_protocol 1.38`, incl. kernel-sandboxed `BuildDerivation`), pure-Blood `bsqlite` DBs + checksum-verified `std.MmapTable` index, `gzip`/`zstd`/`brotli`/`xz` compression, exact NAR/SRI hashes, and `300/300` `diff_fuzz.py` parity.
-- **Vanilla BloodyOS** — only the Nix, minimal `nixpkgs`, and NixOS layers needed to boot a declarative, reproducible base OS in Blood (`20M` WSL2 tarball, QEMU Linux `6.18.68` in `~3s`, **52** zero-FFI `bloody-coreutils` applets, Blood `bloody-stage1`, kernel `unshare`+`pivot_root` sandbox builder, `bloody-init` live control socket, **6/6 bit-for-bit** double-bootstrap on the pinned Blood toolchain in [`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
+- **Vanilla BloodyOS** — only the Nix, minimal `nixpkgs`, and NixOS layers needed to boot a declarative, reproducible base OS in Blood (`24M` WSL2 tarball + optional `wsl-x86_64-dev` Antigravity target, QEMU Linux `6.18.68` in `~3s`, **53** zero-FFI `bloody-coreutils` applets, Blood `bloody-stage1`, kernel `unshare`+`pivot_root` sandbox builder, `bloody-init` live control socket, **6/6 bit-for-bit** double-bootstrap on the pinned Blood toolchain in [`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
 
 ## Benchmarks (Current Snapshot in [docs/benchmarks.md](docs/benchmarks.md))
 

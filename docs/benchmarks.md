@@ -175,6 +175,8 @@ Measured on GitHub Actions (`ubuntu-latest`): PR #25 (cold, old DAG) vs PR #31 (
 | `build-bins` | *(3× duplicated)* | **`1m53s`** | built once |
 | `os-e2e` | `6m49s` | **`4m11s`** | **`1.6×`** |
 
+After gating clean-room `6/6` double-bootstrap to `main`/nightly/`workflow_dispatch` (PR #36), full 10/10 PR CI wall-clock dropped to **`2m57s`** (`build-bins` **`50s`**, `os-e2e` **`31s`** — **`14.4×`** faster than `7m25s`, `qemu-boot` **`43s`**, `guard` **`47s`**, `vm-tests` **`54s`**, `ubsan` **`59s`**, `asan` **`1m09s`**, `verify` **`1m39s`**).
+
 Local `scripts/test_suite.sh`: **`37s → 20s`** (parallel `coreutils` + `diff_fuzz`). `thunk_eval` `PrimOpId` O(1) enum jump table (PR #28, interleaved median of 11): `foldl'`+`isInt` **`12.12 ms → 8.68 ms` (`-28.4%`)**, `foldl'`+`+` **`6.04 ms → 5.65 ms` (`-6.5%`)**.
 
 ## Not Yet Benchmarked
