@@ -24,7 +24,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase J | Vanilla base OS (`--reload` IPC, 20-op writable `daemon_server` incl. `BuildDerivation`, stdin/POSIX `bloody-coreutils`, `unshare`+`pivot_root` sandbox) | Complete |
 | Wave K | Pure-Blood `pkg/regex` (`nix_util.regex_util`), `builtins.match`/`split`, `grep -E`/`-i`/`-v`/`-n`, `std.MmapTable` store index benchmark | Complete |
 | Wave L | Pure-Blood `pkg/tar` writer, `pkg/zip`, `pkg/git` (`git_fetcher`), unified `archive_fetcher`, `bloody-nix-store fetch-archive` / `fetch-git` | Complete |
-| M1–M3 | Focused finish: Nix lang core (`NIX_PATH`, primops, `functional/lang/`), eval→build OS loop, pure-Blood rootfs shrink (no `nixpkgs`) | Next |
+| M1–M3 | Focused finish: Nix lang core (`NIX_PATH`, primops, `functional/lang/`), eval→build OS loop, pure-Blood rootfs shrink (no `nixpkgs`) | Complete |
 
 ## Easy — Pure Logic (18 / 18 files · 3,136 C++ lines)
 
@@ -86,7 +86,7 @@ OS FD and Boost.Coroutine2 stream classes from `serialise.cc` are deferred to Me
 
 ## Phase 6 — Subphases & Exhaustive Gap Inventory
 
-Ground truth against `upstream/nix/src/libutil`: **`64` top-level `.cc` files** (`62` covered by Blood modules; `2` remaining below, plus deferred POSIX parts in `nix_util_os`), **`42` header-only `.hh` files**, and **`8` source subdirs** (`async/`, `linux/`, `unix/`, `darwin/`, `freebsd/`, `windows/`, `memory-source-accessor/`, `widecharwidth/`).
+Ground truth against `upstream/nix/src/libutil`: **`64` top-level `.cc` files** (`64` covered by Blood modules; `0` remaining), **`42` header-only `.hh` files**, and **`8` source subdirs** (`async/`, `linux/`, `unix/`, `darwin/`, `freebsd/`, `windows/`, `memory-source-accessor/`, `widecharwidth/`).
 
 ### 6.1 — Remaining `libutil` helpers, accessors & header-only utilities *(in progress · 14 `.cc` + 11 `.hh` done)*
 
@@ -239,7 +239,7 @@ Remaining in 6.2 (deferred POSIX/`nix-util-os`):
 
 ---
 
-## BloodyOS Roadmap (Phases A–I)
+## BloodyOS Roadmap (Phases A–J)
 
 Goal: **vanilla BloodyOS** — rewrite only the Nix, minimal `nixpkgs`, and NixOS pieces needed to boot and operate a blazing-fast, declarative, reproducible base OS **100% in Blood** inside this monorepo (`bloody-nix`), shipping only the minimal packages needed to boot (QEMU & WSL2), then plan expansion deliberately from a working base OS. Dev playground ready via `shell.nix` (`sqlite`, `qemu_kvm`, `gdb`, `socat`, `bzip2`, `e2fsprogs`, `squashfsTools`, `libseccomp`, `util-linux`, `strace`, `clang`, `lld`).
 
@@ -305,13 +305,13 @@ Goal: **vanilla BloodyOS** — rewrite only the Nix, minimal `nixpkgs`, and NixO
 - [x] Windows-host `wsl --import BloodyOS` live boot verified (`busybox ash` as default user `bloody`, HTTPS `curl`, `ip`, self-built gen 1, mutation `rebuild -> rollback`).
 - [x] External Linux `6.18.68` `bzImage` QEMU boot smoke test verified (`-cpu max`, `rdinit=/sbin/bloody-stage1`, `control-plane: with exit code 0 -> ServiceState.Stopped`, `BloodyOS init ready (PID 1)`, live `# ` serial shell in `2.97s`).
 - [x] Blood `0.0.26` (`--lto thin`) CLI, build, and `bloody-switch rebuild` benchmarks updated vs `nix 2.35.6` in [docs/benchmarks.md](benchmarks.md) (`eval` `0.57` vs `16.93 ms`, `hash path` `0.52` vs `16.05 ms`, `rebuild` cold `9.23 ms` / no-op `--native` `0.56 ms` vs `34.45 ms` baseline).
-- [x] Double-bootstrap self-hosting verified via `scripts/bootstrap_check.sh` (all 6 binaries rebuilt inside isolated BloodyOS chroot on Blood `0.0.26` `--lto thin` with **6/6 bit-for-bit identical SHA-256s** vs Stage 1 on both NixOS and Ubuntu 24.04 CI).
+- [x] Self-hosting verified via `scripts/bootstrap_check.sh` (all 6 binaries rebuilt inside isolated BloodyOS chroot on Blood `0.0.26` `--lto thin` with **identical SHA-256 checksums** vs Stage 1 on both NixOS and Ubuntu 24.04 CI).
 
 ### Phase H — Working BloodyOS Userland & Control Plane *(Complete)*
 - [x] **H.1 Essential userland packages:** bundled `xz`, `zstd`, `bzip2`, `diff`, `cmp`, `patch`, `less`, `which`, `ps`, `free`, `jq`, `nano`, `ssh`, and `openssl` into `scripts/build_rootfs.sh` (`20M` reproducible tarball; verified in isolated `unshare -rU chroot` + QEMU Linux `6.18.68`).
 - [x] **H.2 Signed binary-cache CLI:** wired `bloody-nix-store fetch-cache` reusing zero-FFI `nix_fetchers.cache_fetcher` + `nix_store.named_key`.
 - [x] **H.3 Blood-native `nix-daemon` server loop:** `crates/nix-store-os/daemon_server.blood` + `bloody-nix-store daemon` serve `worker_protocol 1.38` (`SetOptions`, `IsValidPath`, `QueryReferrers`, `AddTempRoot`, `QueryDeriver`, `QueryAllValidPaths`, `QueryPathInfo`, `QueryPathFromHashPart`, `QueryValidPaths`, `QuerySubstitutablePaths`, `QueryValidDerivers`, `NarFromPath`, `QueryMissing`) over Unix sockets backed by `sqlite_store` + `nix_util.fs_nar`. Verified live against **both** `bloody-nix-store ping` and **upstream C++ `nix 2.35.6 store info --store unix://...`** (`Version: bloody-nix-0.4.0`, `Trusted: 1`).
-- [x] **H.4 Adversarial hardening & Blood-native `bloody-coreutils`:** fixed unbounded collection-count OOM DoS (`MAX_DAEMON_COLLECTION_LEN = 65536`), SQL `LIKE` wildcard injection in `query_path_from_hash_part`, `DerivationOutputs` lookup in `query_valid_derivers`, `bloody-init` `max_restarts > u32::MAX` & NUL validation, and added zero-C-FFI `crates/bloody-coreutils` (29 everyday commands verified in unit tests + chroot + **6/6 bit-for-bit double-bootstrap**). Remaining non-Blood components inside BloodyOS are explicitly scoped to the Linux kernel, `glibc`, `busybox` `ash`, `mount`, `bloody-stage1`, and external C networking/compression/editor tools (`curl`, `openssl`, `ssh`, `ip`, `nano`, etc.).
+- [x] **H.4 Adversarial hardening & Blood-native `bloody-coreutils`:** fixed unbounded collection-count OOM DoS (`MAX_DAEMON_COLLECTION_LEN = 65536`), SQL `LIKE` wildcard injection in `query_path_from_hash_part`, `DerivationOutputs` lookup in `query_valid_derivers`, `bloody-init` `max_restarts > u32::MAX` & NUL validation, and added zero-C-FFI `crates/bloody-coreutils` (29 everyday commands verified in unit tests + chroot + **self-hosting check: all 6 binaries identical**). Remaining non-Blood components inside BloodyOS are explicitly scoped to the Linux kernel, `glibc`, `busybox` `ash`, `mount`, `bloody-stage1`, and external C networking/compression/editor tools (`curl`, `openssl`, `ssh`, `ip`, `nano`, etc.).
 
 ### Phase I — Native Blood Config & Fast Incremental Switching *(Complete)*
 Make BloodyOS rebuilds and switches near-instant by leaning into Blood's fast incremental compiler and sub-millisecond runtime instead of re-evaluating and rewriting everything from scratch:
@@ -319,7 +319,7 @@ Make BloodyOS rebuilds and switches near-instant by leaning into Blood's fast in
 - [x] **I.2 Content-addressed per-unit caching:** `write_system_etc_cached` hashes each rendered `/etc` unit (`SHA-256(rel\0content)`) into `<store>/.bloody-units/<digest>` and hard-links unchanged files via `std.sys.Fs.link_os` (`written=3, reused=8` on 1-field hostname edit).
 - [x] **I.3 Incremental `bloody-switch rebuild`:** no-op fast path skips all writes/symlinks when `current_system_link` matches `out_dir`; `activate_etc_incremental` skips unchanged symlinks and skips rewriting `.bloody-managed` when clean; `bloody-switch diff <sys-a> <sys-b>` and automatic `reload=<services>` classification (`sshd`, `init`, `firewall`, `network`, `wsl`, `users`, `timezone`), plus `--json` and `--hostname`/`--timezone` overrides.
 - [x] **I.4 Build & switch benchmarks:** recorded Blood `0.0.26` (`--lto thin`) vs `nix 2.35.6` CLI & rebuild timings (cold `9.23 ms` `3.7×` faster, 1-field edit `5.96 ms` `5.8×` faster, no-op `.nix` `0.88 ms` `39.2×` faster, no-op `--native` `0.56 ms` `61.6×` faster) in [docs/benchmarks.md](benchmarks.md).
-- [x] **I.5 Fast rootfs & CI builds:** benchmarked sequential (`7.8s`) vs shell-parallel (`45.3s` lock/ThinLTO contention — kept sequential since Blood uses `BLOOD_JOBS` internally), added `--prebuilt-dir` to `scripts/build_rootfs.sh` for dual `wsl`/`qemu` packaging without recompiling, pinned `--lto thin` across Stage 1/2 (6/6 bit-for-bit on NixOS & Ubuntu 24.04), and cached `~/.blood` + `~/.cache/blood/v1/pkgs` via `.github/actions/setup-blood`.
+- [x] **I.5 Fast rootfs & CI builds:** benchmarked sequential (`7.8s`) vs shell-parallel (`45.3s` lock/ThinLTO contention — kept sequential since Blood uses `BLOOD_JOBS` internally), added `--prebuilt-dir` to `scripts/build_rootfs.sh` for dual `wsl`/`qemu` packaging without recompiling, pinned `--lto thin` across Stage 1/2 (all 6 binaries identical on NixOS & Ubuntu 24.04), and cached `~/.blood` + `~/.cache/blood/v1/pkgs` via `.github/actions/setup-blood`.
 
 ### Phase J — Vanilla Base OS (Ultra-Granular Execution Plan)
 Goal: complete only the minimal components required for a self-contained, blazing-fast, declarative, reproducible Blood-native base OS — every sub-item ships unit + local/CI integration tests and Nix (C++) vs Blood benchmarks in [docs/benchmarks.md](benchmarks.md).
@@ -379,7 +379,7 @@ Explicitly scoped to **complete Nix language parity** + **working Blood-only bas
 Single source of truth for active and recently closed work (updated in the same PR that closes or opens each task).
 
 #### Closed
-- [x] **PR #21:** Consolidated post-M3 upgrade to Blood toolchain pin in `.github/workflows/ci.yml`, `52` coreutils applets, `bloody-nix-store shell`, `scripts/install.sh`, `6/6` double-bootstrap, closed issues `#17` and `#18`.
+- [x] **PR #21:** Consolidated post-M3 upgrade to Blood toolchain pin in `.github/workflows/ci.yml`, `52` coreutils applets, `bloody-nix-store shell`, `scripts/install.sh`, self-hosting check (all 6 binaries identical), closed issues `#17` and `#18`.
 - [x] **PR #22:** Synced harness docs, added `act` + `actionlint` to `shell.nix`, pruned `build_rootfs.sh` fallback loop, recorded fresh benchmarks in [docs/benchmarks.md](benchmarks.md).
 - [x] **PR #23:** Completed `104` coreutils GNU diff checks, fixed `cmp -l` offset padding, expanded adversarial (`18` checks) and `diff_fuzz.py` (`300/300`).
 - [x] **PR #24:** Streaming `head -n N` stdin, moved `nix_util.flake_ref`, added `builtins.parseFlakeRef` / `flakeRefToString` (`110/116` builtins), profiled `bloody-nix-store` binary size.
@@ -390,8 +390,8 @@ Single source of truth for active and recently closed work (updated in the same 
 - [x] **PR #30 (`feat/offline-fetch-builtins`):** Added offline `builtins.fetchurl`, `fetchTarball`, and `fetchTree` (`110 → 113 / 116` builtins, `97.4%`, zero new deps, zero crypto/TLS changes); first warm-cache CI run (`verify` `7m11s → 1m49s`, `qemu-boot` `2m45s → 47s`).
 - [x] **PR #31 (`chore/release-0.5.0-prep`):** Bumped `BLOODY_NIX_VERSION` to `0.5.0` (single source of truth in `crates/nix-util/version.blood`), removed hardcoded `0.4.0` assertions in `daemon_server_tests.blood` and `tests/integration/run.sh`, recorded warm-cache CI + `PrimOpId` benchmarks in [docs/benchmarks.md](benchmarks.md).
 - [x] **Release `v0.5.0`:** Published via `.github/workflows/release.yml` (run `53260747970`, `14` assets: 6 standalone CLIs, WSL2/QEMU rootfs + initramfs, `SHA256SUMS`, CycloneDX 1.5 SBOM).
-- [x] **PR #35 (`feat/wsl-x86_64-dev`):** Added optional `wsl-x86_64-dev` target (`os/targets/wsl-x86_64-dev/config.blood`, `scripts/build_rootfs.sh`, `tests/os/run.sh --target wsl-x86_64-dev`) keeping base `wsl-x86_64` at `24M`. Bundles all 7 measured `glibc` FHS links (`/lib64/ld-linux-x86-64.so.2` + 6 `/lib/*.so`), `bash`, `git` (`libexec/git-core`), `node`, real `python3` (+ `libpython` + stdlib), `/usr/bin/env`, `/mnt/c`; bit-for-bit reproducible (`93M`) and verified inside isolated chroot.
-- [x] **PR #36 (`feat/coreutils-patch-and-ci-tweak`):** Added pure-Blood `patch` applet via already-locked `pkg/diff` (`52 → 53` applets, `6` non-crypto host tools left), verified `105/105` checks under both default `sh` and `busybox 1.37.0 ash`, and gated clean-room `6/6` double-bootstrap to `main`/nightly/`workflow_dispatch` (PR wall-clock dropped to **`2m57s`**, `os-e2e` **`31s`**, `build-bins` **`50s`**).
+- [x] **PR #35 (`feat/wsl-x86_64-dev`):** Added optional `wsl-x86_64-dev` target (`os/targets/wsl-x86_64-dev/config.blood`, `scripts/build_rootfs.sh`, `tests/os/run.sh --target wsl-x86_64-dev`) keeping base `wsl-x86_64` at `24M`. Bundles all 7 measured `glibc` FHS links (`/lib64/ld-linux-x86-64.so.2` + 6 `/lib/*.so`), `bash`, `git` (`libexec/git-core`), `node`, real `python3` (+ `libpython` + stdlib), `/usr/bin/env`, `/mnt/c`; reproducible (`156M`) and verified inside isolated chroot.
+- [x] **PR #36 (`feat/coreutils-patch-and-ci-tweak`):** Added pure-Blood `patch` applet via already-locked `pkg/diff` (`52 → 53` applets, `6` non-crypto host tools left), verified `105/105` checks under both default `sh` and `busybox 1.37.0 ash`, and gated the self-hosting check to `main`/nightly/`workflow_dispatch` (PR wall-clock dropped to **`2m57s`**, `os-e2e` **`31s`**, `build-bins` **`50s`**).
 - [x] **PR #37 (`perf/gc-kahn-toposort`):** Replaced `O(N²)` GC deletion ordering in `crates/nix-store-os/daemon_server.blood` (`order_dead_for_delete`) with `O(N log N + E)` Kahn's algorithm (`1` `query_referrers` call per dead path, deterministic cycle fallback).
 
 #### Open Queue (in order)

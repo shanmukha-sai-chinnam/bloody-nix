@@ -10,7 +10,7 @@ Incremental port of [Nix](https://github.com/NixOS/nix) (C++) to [Blood](https:/
 ## Standing Rules
 
 - **NixOS-WSL only.** Never run dev/build/test commands on the Windows host.
-- **Never run bare `blood test` or `--engine native --dev`** (TLS link mismatch under `ld.bfd` 2.46 + `clang` 21). Enforced by `.agents/hooks/safety_gate.py`.
+- **Never run bare `blood test` or `--engine native --dev`** (TLS link mismatch under `ld.bfd` 2.46 + `clang` 23.1.7). Enforced by `.agents/hooks/safety_gate.py`.
 - **PR-only workflow.** Never push directly to `main`, push tags, or publish releases (`gh release create/upload/edit/delete`). Run Blood upgrades in a worktree on `upgrade/blood-<version>`. Isolated `subagent-*` worktrees may commit without doc sync (`coverage_audit.sh` still runs; parent syncs docs before pushing). Ask before merging PRs or publishing releases.
 - **Crypto/TLS freeze.** `crates/nix-util/crypto.blood` and `crates/nix-util/hash.blood` already use `std.crypto.*` (marked unaudited by Blood's `UPGRADE.md`). Do not add or swap `std.crypto`, `pkg/crypto`, `pkg/tls`, `pkg/jwt`, `pkg/bls`, `pkg/kzg`, `pkg/merkle`, or `pkg/secp256k1` without explicit user approval.
 - **Test integrity & parity.** Never weaken, skip, or delete tests. Preserve upstream Nix `2.35.6` parity. On Blood bugs, produce a minimal repro, draft an upstream issue, and hold the pin on the last good version.
@@ -23,7 +23,7 @@ Incremental port of [Nix](https://github.com/NixOS/nix) (C++) to [Blood](https:/
 ./scripts/check.sh                # full gate (writes verification stamp on exit 0)
 ./scripts/check.sh --fast         # rapid loop: check, lint, VM release tests
 ./scripts/check.sh --sanitizers   # adds --guard, --ubsan, --asan, VM fuzz lane
-./scripts/bootstrap_check.sh      # 6/6 bit-for-bit double-bootstrap (--lto thin)
+./scripts/bootstrap_check.sh      # self-hosting check: rebuild all 6 binaries identically (--lto thin)
 ./scripts/test_qemu.sh            # QEMU Linux serial boot smoke test
 python3 -B ./scripts/sync_stats.py --write   # sync doc/spec/tree counts
 ```
