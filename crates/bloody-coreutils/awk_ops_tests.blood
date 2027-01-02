@@ -27,3 +27,57 @@ test "awk prints fields with -F, matches regex, sums with BEGIN/END, and handles
     assert opts.vars.len() == 1u64
     assert opts.files == ["file.txt"]
 }
+
+test "awk handles division in braces, left-assoc/compact arithmetic, next, exit, and regex ops" {
+    let lines: [str; 3] = ["10:4:foo", "20:5:bar", "30:6:baz"]
+
+    // Division inside braces (must not be parsed as regex literal).
+    let (div_out, div_rc) = run_awk("{ print $1 / $2 }", lines, .Some(":"), [])?
+    assert div_rc == 0u8
+    assert div_out == "2.5\n4\n5\n"
+
+    // Left-associative arithmetic, precedence, and compact operators without spaces.
+    let (assoc_out, assoc_rc) = run_awk("BEGIN { print 10 - 3 - 2, 8 / 4 / 2, 2+3*4, $1/2 }", [], .None, [])?
+    assert assoc_rc == 0u8
+    assert assoc_out == "5 1 14 0\n"
+
+    let (compact_out, compact_rc) = run_awk("NR == 1 { print $2*2, $1/$2, -$2 }", lines, .Some(":"), [])?
+    assert compact_rc == 0u8
+    assert compact_out == "8 2.5 -4\n"
+
+    // Unary minus and scientific-notation exponent sign.
+    let (sci_out, sci_rc) = run_awk("BEGIN { print 10 * -2, 1e-1 + 0.9 }", [], .None, [])?
+    assert sci_rc == 0u8
+    assert sci_out == "-20 1\n"
+
+    // Regex match (~) and negated match (!~).
+    let (m_out, m_rc) = run_awk("$3 ~ /^b/ { print $3 }", lines, .Some(":"), [])?
+    assert m_rc == 0u8
+    assert m_out == "bar\nbaz\n"
+
+    let (nm_out, nm_rc) = run_awk("$3 !~ /^b/ { print $3 }", lines, .Some(":"), [])?
+    assert nm_rc == 0u8
+    assert nm_out == "foo\n"
+
+    // next skips remaining rules for the current record.
+    let (next_out, next_rc) = run_awk("NR == 2 { next } { print $3 }", lines, .Some(":"), [])?
+    assert next_rc == 0u8
+    assert next_out == "foo\nbaz\n"
+
+    // exit N halts processing and returns exit code N.
+    let (exit_out, exit_rc) = run_awk("NR == 2 { exit 7 } { print $3 }", lines, .Some(":"), [])?
+    assert exit_rc == 7u8
+    assert exit_out == "foo\n"
+
+    // Program file option (-f) parsing.
+    let fopts = parse_awk_flags(["-F", ":", "-f", "prog.awk", "in.txt"])?
+    assert fopts.field_sep == .Some(":")
+    assert fopts.program_file == .Some("prog.awk")
+    assert fopts.files == ["in.txt"]
+
+    // POSIX BEGIN-only programs do not need stdin/input files.
+    assert !program_needs_input("BEGIN { print 1+2 }")?
+    assert program_needs_input("END { print NR }")?
+    assert program_needs_input("{ print $1 }")?
+    assert !program_needs_input("")?
+}

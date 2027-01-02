@@ -116,6 +116,54 @@ priv struct AwkRule {
     stmts: Vec<str>
 }
 
+priv fn is_ascii_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+priv fn is_ident_byte(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8)
+        || (b >= 65u8 && b <= 90u8)
+        || (b >= 97u8 && b <= 122u8)
+        || b == 95u8
+}
+
+priv fn prev_non_ws_idx(bv: [u8], pos: u64) -> Option<u64> {
+    let j = pos
+    while j > 0u64 {
+        j -= 1u64
+        let pb = bv[j]
+        if pb != 32u8 && pb != 9u8 {
+            return .Some(j)
+        }
+    }
+    .None
+}
+
+// Distinguishes a regex literal opener `/` from division `/`.
+priv fn slash_starts_regex(bv: [u8], pos: u64) -> bool {
+    let .Some(j) = prev_non_ws_idx(bv, pos) else { return true }
+    let p = bv[j]
+    p == 40u8 || p == 123u8 || p == 125u8 || p == 59u8 || p == 10u8
+        || p == 44u8 || p == 61u8 || p == 126u8 || p == 33u8
+        || p == 60u8 || p == 62u8 || p == 43u8 || p == 45u8
+        || p == 42u8 || p == 47u8 || p == 38u8 || p == 124u8
+        || p == 63u8 || p == 58u8
+}
+
+// Returns true when `+`/`-` at `pos` is the sign of a scientific-notation exponent (e.g. `1e-5`).
+priv fn is_exponent_sign(bv: [u8], pos: u64) -> bool {
+    if pos < 2u64 { return false }
+    let prev = bv[pos - 1u64]
+    if prev != 101u8 && prev != 69u8 { return false }
+    if !is_ascii_digit(bv[pos - 2u64]) { return false }
+    let k = pos - 2u64
+    while k > 0u64 && (is_ascii_digit(bv[k - 1u64]) || bv[k - 1u64] == 46u8) {
+        k -= 1u64
+    }
+    if k == 0u64 { return true }
+    !is_ident_byte(bv[k - 1u64])
+}
+
 priv fn find_matching_brace(s: str, open_idx: u64) -> Option<u64> {
     let bv = std.bytes.of_str(s).view_of()
     let depth: u64 = 0u64
@@ -137,7 +185,7 @@ priv fn find_matching_brace(s: str, open_idx: u64) -> Option<u64> {
             continue
         }
         if b == 34u8 { in_str = true }
-        else if b == 47u8 { in_re = true }
+        else if b == 47u8 && slash_starts_regex(bv, i) { in_re = true }
         else if b == 123u8 { depth += 1u64 }
         else if b == 125u8 {
             depth -= 1u64
@@ -177,6 +225,8 @@ priv fn split_statements(body: str) -> Vec<str> {
             continue
         } else if b == 34u8 {
             in_str = true
+        } else if b == 47u8 && slash_starts_regex(bv, i) {
+            in_re = true
         } else if b == 59u8 || b == 10u8 {
             let s = nix_util.util.trim(body[start..i], " \t\r\n")
             if !s.is_empty() { out.push(s) }
@@ -214,7 +264,7 @@ priv fn parse_rules(program: str) -> Vec<AwkRule> fails { bloody_coreutils.ops.C
                 if b == 92u8 && i + 1u64 < bv.len() { i += 2u64; continue }
                 if b == 47u8 { in_re = false }
             } else if b == 34u8 { in_str = true }
-            else if b == 47u8 { in_re = true }
+            else if b == 47u8 && slash_starts_regex(bv, i) { in_re = true }
             else if b == 123u8 { found_brace = true; break }
             else if b == 10u8 || b == 59u8 { break }
             i += 1u64
@@ -339,7 +389,7 @@ priv fn find_top_op(expr: str, op: str) -> Option<u64> {
             continue
         }
         if b == 34u8 { in_str = true; i += 1u64; continue }
-        if b == 47u8 && (op != "/" && op != "!~") { in_re = true; i += 1u64; continue }
+        if b == 47u8 && op != "/" && slash_starts_regex(bv, i) { in_re = true; i += 1u64; continue }
         if b == 40u8 { depth += 1u64; i += 1u64; continue }
         if b == 41u8 { if depth > 0u64 { depth -= 1u64 }; i += 1u64; continue }
         if depth == 0u64 {
@@ -355,6 +405,55 @@ priv fn find_top_op(expr: str, op: str) -> Option<u64> {
         i += 1u64
     }
     .None
+}
+
+// Finds the rightmost top-level binary arithmetic operator matching `op1` or `op2`
+// so same-precedence operators evaluate left-to-right (e.g. `10 - 3 - 2 == 5`).
+priv fn find_last_arith_op(expr: str, op1: u8, op2: u8) -> Option<(u64, u8)> {
+    let bv = std.bytes.of_str(expr).view_of()
+    let depth: u64 = 0u64
+    let in_str = false
+    let in_re = false
+    let best: Option<(u64, u8)> = .None
+    let i: u64 = 0u64
+    while i < bv.len() {
+        let b = bv[i]
+        if in_str {
+            if b == 92u8 && i + 1u64 < bv.len() { i += 2u64; continue }
+            if b == 34u8 { in_str = false }
+            i += 1u64
+            continue
+        }
+        if in_re {
+            if b == 92u8 && i + 1u64 < bv.len() { i += 2u64; continue }
+            if b == 47u8 { in_re = false }
+            i += 1u64
+            continue
+        }
+        if b == 34u8 { in_str = true; i += 1u64; continue }
+        if b == 47u8 && slash_starts_regex(bv, i) { in_re = true; i += 1u64; continue }
+        if b == 40u8 { depth += 1u64; i += 1u64; continue }
+        if b == 41u8 { if depth > 0u64 { depth -= 1u64 }; i += 1u64; continue }
+        if depth == 0u64 && (b == op1 || b == op2) {
+            if b == 43u8 || b == 45u8 {
+                if !is_exponent_sign(bv, i) {
+                    if prev_non_ws_idx(bv, i) is .Some(pj) {
+                        let p = bv[pj]
+                        let is_unary = p == 40u8 || p == 44u8 || p == 43u8 || p == 45u8
+                            || p == 42u8 || p == 47u8 || p == 61u8 || p == 60u8
+                            || p == 62u8 || p == 33u8 || p == 126u8 || p == 36u8
+                        if !is_unary {
+                            best = .Some((i, b))
+                        }
+                    }
+                }
+            } else if i > 0u64 {
+                best = .Some((i, b))
+            }
+        }
+        i += 1u64
+    }
+    best
 }
 
 priv fn split_top_commas(s: str) -> Vec<str> {
@@ -379,7 +478,7 @@ priv fn split_top_commas(s: str) -> Vec<str> {
             if b == 92u8 && i + 1u64 < bv.len() { i += 2u64; continue }
             if b == 47u8 { in_re = false }
         } else if b == 34u8 { in_str = true }
-        else if b == 47u8 { in_re = true }
+        else if b == 47u8 && slash_starts_regex(bv, i) { in_re = true }
         else if b == 40u8 { depth += 1u64 }
         else if b == 41u8 { if depth > 0u64 { depth -= 1u64 } }
         else if b == 44u8 && depth == 0u64 {
@@ -452,20 +551,20 @@ priv fn eval_expr(st: AwkState, raw: str) -> str fails { bloody_coreutils.ops.Co
             return if ok { "1" } else { "0" }
         }
     }
-    // Arithmetic (+ - * /).
-    if find_top_op(s, " + ") is .Some(pos) {
-        return num_to_str(to_num(eval_expr(st, s[0u64..pos])?) + to_num(eval_expr(st, s[pos + 3u64..s.len()])?))
+    // Arithmetic (+ - lower precedence, * / higher precedence; left-associative, spaces optional).
+    if find_last_arith_op(s, 43u8, 45u8) is .Some((pos, op)) {
+        let lhs = to_num(eval_expr(st, s[0u64..pos])?)
+        let rhs = to_num(eval_expr(st, s[pos + 1u64..s.len()])?)
+        return num_to_str(if op == 43u8 { lhs + rhs } else { lhs - rhs })
     }
-    if find_top_op(s, " - ") is .Some(pos) {
-        return num_to_str(to_num(eval_expr(st, s[0u64..pos])?) - to_num(eval_expr(st, s[pos + 3u64..s.len()])?))
-    }
-    if find_top_op(s, " * ") is .Some(pos) {
-        return num_to_str(to_num(eval_expr(st, s[0u64..pos])?) * to_num(eval_expr(st, s[pos + 3u64..s.len()])?))
-    }
-    if find_top_op(s, " / ") is .Some(pos) {
-        let d = to_num(eval_expr(st, s[pos + 3u64..s.len()])?)
-        if d == 0.0f64 { return "0" }
-        return num_to_str(to_num(eval_expr(st, s[0u64..pos])?) / d)
+    if find_last_arith_op(s, 42u8, 47u8) is .Some((pos, op)) {
+        let lhs = to_num(eval_expr(st, s[0u64..pos])?)
+        let rhs = to_num(eval_expr(st, s[pos + 1u64..s.len()])?)
+        if op == 47u8 {
+            if rhs == 0.0f64 { return "0" }
+            return num_to_str(lhs / rhs)
+        }
+        return num_to_str(lhs * rhs)
     }
     // String literal.
     if s.starts_with("\"") && s.ends_with("\"") && s.len() >= 2u64 {
@@ -474,6 +573,13 @@ priv fn eval_expr(st: AwkState, raw: str) -> str fails { bloody_coreutils.ops.Co
     // Numeric literal.
     if is_numeric_str(s) {
         return s.clone()
+    }
+    // Unary minus/plus on non-literal expressions (e.g. -$2, -(1+2)).
+    if s.starts_with("-") && s.len() > 1u64 {
+        return num_to_str(0.0f64 - to_num(eval_expr(st, s[1u64..s.len()])?))
+    }
+    if s.starts_with("+") && s.len() > 1u64 {
+        return num_to_str(to_num(eval_expr(st, s[1u64..s.len()])?))
     }
     // Field reference ($0, $1, $NF, $(expr)).
     if s.starts_with("$") {
@@ -574,6 +680,18 @@ priv fn exec_stmt(mut st: AwkState, raw: str) fails { bloody_coreutils.ops.CoreE
         return ()
     }
     fail invalid_arg("awk: unsupported statement '${s}'")
+}
+
+/// Returns true when `program` has any non-`BEGIN` rule that reads input records.
+/// Matches POSIX `awk`: `BEGIN`-only programs exit without reading stdin or input files.
+pub fn program_needs_input(program: str) -> bool fails { bloody_coreutils.ops.CoreError } {
+    let rules = parse_rules(program)?
+    for ri in 0u64..rules.len() {
+        if rules[ri].kind != 1u8 {
+            return true
+        }
+    }
+    false
 }
 
 /// Runs `program` across `lines` (with optional `field_sep` and `-v` `init_vars`).

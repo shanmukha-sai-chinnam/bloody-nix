@@ -1570,18 +1570,23 @@ priv fn dispatch(cmd: str, cmd_args: [str]) -> u8 needs { std.sys.Env, std.sys.F
             }
             .None => opts.program.clone()
         }
-        let inputs: Vec<str> = if opts.files.is_empty() { ["-"] } else { opts.files.clone() }
+        let needs_input = bloody_coreutils.awk_ops.program_needs_input(program) catch {
+            err => { std.sys.Stdio.eprintln(err.message()); return 2u8 }
+        }
         let all_lines = Vec.new<str>()
-        for fi in 0u64..inputs.len() {
-            let bytes = bloody_coreutils.ops.read_input_bytes(inputs[fi]) catch {
-                err => { std.sys.Stdio.eprintln("awk: ${err.message()}"); return 2u8 }
-            }
-            let text = std.bytes.Bytes.from_vec(move bytes).into_str_lossy()
-            if !text.is_empty() {
-                let trimmed = if text.ends_with("\n") { text[0u64..text.len() - 1u64].clone() } else { text.clone() }
-                let ls = std.text.split(trimmed, "\n")
-                for li in 0u64..ls.len() {
-                    all_lines.push(ls[li].clone())
+        if needs_input {
+            let inputs: Vec<str> = if opts.files.is_empty() { ["-"] } else { opts.files.clone() }
+            for fi in 0u64..inputs.len() {
+                let bytes = bloody_coreutils.ops.read_input_bytes(inputs[fi]) catch {
+                    err => { std.sys.Stdio.eprintln("awk: ${err.message()}"); return 2u8 }
+                }
+                let text = std.bytes.Bytes.from_vec(move bytes).into_str_lossy()
+                if !text.is_empty() {
+                    let trimmed = if text.ends_with("\n") { text[0u64..text.len() - 1u64].clone() } else { text.clone() }
+                    let ls = std.text.split(trimmed, "\n")
+                    for li in 0u64..ls.len() {
+                        all_lines.push(ls[li].clone())
+                    }
                 }
             }
         }

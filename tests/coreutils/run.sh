@@ -350,6 +350,16 @@ ok
 [ "$(printf 'a:10\nb:20\na:30\n' | "$CU" awk -F: '/^a/ { print $2 }')" = "$(printf '10\n30')" ] || fail "awk -F: /re/ mismatch"
 [ "$(printf 'a:10\nb:20\na:30\n' | "$CU" awk -F: 'BEGIN { s = 0 } { s += $2 } END { print s }')" = "60" ] || fail "awk BEGIN/END sum mismatch"
 [ "$(printf 'hello world\nfoo bar\n' | "$CU" awk 'NR == 2 { print $1, $2 }')" = "foo bar" ] || fail "awk NR==2 mismatch"
+[ "$(printf '10:4\n' | "$CU" awk -F: '{ print $1 / $2, $1/$2, $2*2 }')" = "2.5 2.5 8" ] || fail "awk division/compact arithmetic mismatch"
+[ "$("$CU" awk 'BEGIN { print 10 - 3 - 2, 8 / 4 / 2, 2+3*4 }')" = "5 1 14" ] || fail "awk left-assoc/precedence mismatch"
+[ "$(printf 'foo\nbar\nbaz\n' | "$CU" awk '$1 ~ /^b/ { print $1 }')" = "$(printf 'bar\nbaz')" ] || fail "awk ~ mismatch"
+[ "$(printf 'foo\nbar\nbaz\n' | "$CU" awk '$1 !~ /^b/ { print $1 }')" = "foo" ] || fail "awk !~ mismatch"
+[ "$(printf '1\n2\n3\n' | "$CU" awk 'NR == 2 { next } { print $1 }')" = "$(printf '1\n3')" ] || fail "awk next mismatch"
+printf 'NR == 2 { exit 7 }\n{ print $1 }\n' > "$WORK/prog.awk"
+exit_rc=0
+exit_out="$(printf 'a\nb\nc\n' | "$CU" awk -f "$WORK/prog.awk")" || exit_rc=$?
+[ "$exit_rc" -eq 7 ] || fail "awk exit code mismatch: got $exit_rc"
+[ "$exit_out" = "a" ] || fail "awk -f/exit output mismatch: got $exit_out"
 ok
 
 printf 'ok: coreutils differential suite passed (%d checks)\n' "$checks"
