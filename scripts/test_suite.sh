@@ -174,10 +174,23 @@ BLOODY_NIX_EVAL="$EVAL_BIN" BLOODY_NIX_HASH="$HASH_BIN" BLOODY_NIX_STORE="$STORE
 echo "==> adversarial CLI & daemon security tests (tests/integration/adversarial.sh)"
 BLOODY_NIX_STORE="$STORE_BIN" ./tests/integration/adversarial.sh
 
-echo "==> differential coreutils vs GNU suite (tests/coreutils/run.sh)"
-./tests/coreutils/run.sh
+echo "==> differential coreutils vs GNU + grammar fuzzing (parallel)"
+BLOODY_COREUTILS="${BLOODY_COREUTILS:-}" ./tests/coreutils/run.sh >"$TMP_DIR/coreutils.log" 2>&1 &
+cu_pid=$!
+python3 ./scripts/diff_fuzz.py --eval-bin "$EVAL_BIN" --count 300 --seed 20261225 >"$TMP_DIR/diff_fuzz.log" 2>&1 &
+df_pid=$!
 
+cu_rc=0
+wait "$cu_pid" || cu_rc=$?
+df_rc=0
+wait "$df_pid" || df_rc=$?
+
+echo "==> differential coreutils vs GNU suite (tests/coreutils/run.sh)"
+cat "$TMP_DIR/coreutils.log"
 echo "==> differential grammar fuzzing (scripts/diff_fuzz.py)"
-python3 ./scripts/diff_fuzz.py --eval-bin "$EVAL_BIN" --count 300 --seed 20261225
+cat "$TMP_DIR/diff_fuzz.log"
+if [[ "$cu_rc" -ne 0 || "$df_rc" -ne 0 ]]; then
+  exit 1
+fi
 
 echo "ok: test_suite passed ($pass_count golden/store/lib checks + integration + diff fuzz, differential nix=$HAS_NIX)"

@@ -356,26 +356,50 @@ Incremental Nix language/store porting proceeds in lockstep with BloodyOS capabi
 | **Wave K** | Shared `nix_util.regex_util` (`pkg/regex`), `builtins.match` & `builtins.split` (`80` builtins) | `bloody-coreutils` `grep -E`/`-i`/`-v`/`-n`, `std.MmapTable` (`nix_store_os.mmap_index`) `1,024`-key benchmark | Complete |
 | **Wave L** | `pkg/tar` writer (`nix_util.tar_writer`), `pkg/zip` (`nix_util.zipfile`), `pkg/git` (`nix_fetchers.git_fetcher`) | Unified `archive_fetcher` (`.tar*`/`.zip`, `strip_root`, pre-write `narHash`) + `bloody-nix-store fetch-archive` / `fetch-git` | Complete |
 
-### Focused Finish Plan (M1–M3 · No `nixpkgs`)
+### Focused Finish Plan (M1–M3 · No `nixpkgs`) *(Complete)*
 
 Explicitly scoped to **complete Nix language parity** + **working Blood-only base OS** (no `nixpkgs` migration).
 
-- **M1 — Nix Language Core:**
-  - Wire existing `nix_expr.search_path` for `<name>` (`NIX_PATH`) resolution in `thunk_eval`.
-  - Add missing standard primops: `fromTOML` (`pkg/toml`), `readFileType`, `findFile`, `path`, `filterSource`, `hashFile`, `parseDrvName`/`compareVersions` (reuse `nix_store.names`), `splitVersion`, `seq`, `deepSeq`, `genericClosure`, `groupBy`, `partition`, `zipAttrsWith`, `functionArgs`, `intersectAttrs`, `removeAttrs`.
-  - Add context/pos builtins: `hasContext`, `getContext`, `appendContext`, `unsafeDiscardStringContext`, `unsafeGetAttrPos`.
-  - Exit gate: run `upstream/nix/tests/functional/lang/` (excluding flake/network/daemon tests) against `bloody-nix-eval`.
-- **M2 — Eval → Build OS Loop:**
-  - Wire `nix_fetchers.{archive_fetcher,git_fetcher}` into local `builtins.fetchTarball` / `builtins.fetchGit`.
-  - Add `bloody-nix-store build <file.nix>`: eval `.nix` → emit `.drv` → `Op.BuildDerivation` (`36`) in `unshare`+`pivot_root` sandbox → register in `sqlite_store` → activate via `bloody-switch`.
-- **M3 — Pure-Blood Rootfs Shrink:**
-  - Add `tar` (reuse `nix_util.{tarfile,tar_writer}`), `gzip`/`zstd`/`xz` (reuse `nix_util.compression`), `diff` (`pkg/diff`), `find`, and `sed` to `bloody-coreutils`.
-  - Replace the QEMU `bloody-stage1` initramfs mount/`switch_root` shim with a Blood binary reusing `nix_util_os.linux_namespaces`.
-  - Drop GNU `coreutils` and external archive tools from `scripts/build_rootfs.sh`.
-- **Explicit System Boundary (out of scope):** Linux x86_64 only (no `macOS`/`BSD`/`Windows`), Linux kernel, `glibc`, `clang`/`lld`, TLS/crypto (`curl`/`openssl`/`ssh`, frozen until Blood marks `pkg/tls`/`std.crypto` audited), `busybox ash`, `ip`/`dhcpcd`, and `nixpkgs`.
-- **End Goal (`0` runtime `*.nix`):** replace all `9` OS `.nix` files (`os/modules/*.nix`, `os/pkgs/default.nix`, `os/targets/*/config.nix`) with user-editable `config.blood` + `bloody.lock` (keeping `tests/{eval,lang,parse}/*.nix` as regression fixtures).
-- **Adopt from Blood vs Write Ourselves:** reuse `pkg/diff` (already locked via `pkg/git`) for `bloody-coreutils diff` and `pkg/log`/`pkg/time` where helpful; wait-and-adopt `pkg/http` + `pkg/tls` once audited by `anomalyco/blood`. Write only Nix/BloodyOS-specific pieces (`input_drvs`/`input_srcs` DAG in `build`, `config.blood` + `bloody.lock`, `find`/`sed`, Blood `bloody-stage1`).
-- **Remaining E2E Test Gaps:** wire `bloody-nix-store fetch-archive`, `fetch-git`, and `build` permanently into `tests/integration/run.sh`; swap GNU `tar`/`gzip` in `scripts/build_rootfs.sh` for `bloody-coreutils`.
+- [x] **M1 — Nix Language Core (`110 / 116` builtins, `94.8%`):**
+  - Wired `nix_expr.search_path` for `<name>` (`NIX_PATH`) resolution in `thunk_eval`.
+  - Added `fromTOML` (`pkg/toml`), `readFileType`, `findFile`, `path`, `filterSource`, `hashFile`, `parseDrvName`/`compareVersions` (reusing `nix_store.names`), `splitVersion`, `seq`, `deepSeq`, `genericClosure`, `groupBy`, `partition`, `zipAttrsWith`, `functionArgs`, `intersectAttrs`, `removeAttrs`, `parseFlakeRef`, and `flakeRefToString` (via `nix_util.flake_ref`).
+  - Added context/pos builtins: `hasContext`, `getContext`, `appendContext`, `unsafeDiscardStringContext`, `unsafeDiscardOutputDependency`, `addDrvOutputDependencies`, `unsafeGetAttrPos`, `getEnv`, `storePath`.
+  - Exit gate: `tests/lang/` (`9` suites), `109` CLI integration checks, `18` adversarial checks, `300/300` `scripts/diff_fuzz.py` cases vs `nix 2.35.6`.
+- [x] **M2 — Eval → Build OS Loop:**
+  - Wired `bloody-nix-store build <file.nix>` (eval → `.drv` → `Op.BuildDerivation` (`36`) in `unshare`+`pivot_root` sandbox → `sqlite_store` → `bloody-switch`) and `bloody-nix-store shell` (`--command` / interactive).
+  - Wired `bloody-nix-store fetch-archive` and `fetch-git` permanently into `tests/integration/run.sh` + adversarial security tests.
+- [x] **M3 — Pure-Blood Rootfs Shrink (`52` coreutils applets):**
+  - Added `tar`, `gzip`/`zstd`/`xz` (`un*`/`*cat`), `diff`, `cmp`, `find`, `sed`, `xargs`, `rmdir -p`, `realpath`, `yes`, `chmod` symbolic/`-R`, `wc -w`, `sort -n`, `uniq -d/-u`, and streaming stdin `head -n N` to `bloody-coreutils` (single source of truth: `applets()` / `--list-applets`).
+  - Verified all `52` applets with `104` GNU differential checks in `tests/coreutils/run.sh` (strict POSIX `sh`).
+  - Pruned already-swapped tools from `scripts/build_rootfs.sh` fallback loop.
+  - Replaced BloodyOS runtime `.nix` evaluation with `config.blood` + `bloody.lock` (`0` runtime `*.nix`; `tests/{eval,lang,parse}/*.nix` remain as regression fixtures).
+
+### Live Task Tracker (Open & Closed)
+
+Single source of truth for active and recently closed work (updated in the same PR that closes or opens each task).
+
+#### Closed
+- [x] **PR #21:** Consolidated post-M3 upgrade to Blood toolchain pin in `.github/workflows/ci.yml`, `52` coreutils applets, `bloody-nix-store shell`, `scripts/install.sh`, `6/6` double-bootstrap, closed issues `#17` and `#18`.
+- [x] **PR #22:** Synced harness docs, added `act` + `actionlint` to `shell.nix`, pruned `build_rootfs.sh` fallback loop, recorded fresh benchmarks in [docs/benchmarks.md](benchmarks.md).
+- [x] **PR #23:** Completed `104` coreutils GNU diff checks, fixed `cmp -l` offset padding, expanded adversarial (`18` checks) and `diff_fuzz.py` (`300/300`).
+- [x] **PR #24:** Streaming `head -n N` stdin, moved `nix_util.flake_ref`, added `builtins.parseFlakeRef` / `flakeRefToString` (`110/116` builtins), profiled `bloody-nix-store` binary size.
+- [x] **PR #25:** Centralized all versions in `crates/nix-util/version.blood`, enforced `.github/workflows/ci.yml` pin in `sync_stats.py`, de-versioned prose docs and skills.
+
+#### Open Queue (in order)
+- [ ] **PR #26 (`refactor/ssot-applets-and-bins`):** Single-source `applets()` / `--list-applets`, enforce identical 6-binary lists across `release_artifacts.sh` and `install.sh`, codify SSoT/portability rules in `.agents/`.
+- [ ] **PR #27 (`perf/ci-build-once-and-cache`):** Build-once `build-bins` artifact reused by `verify`, `os-e2e`, and `qemu-boot`; cache `~/.cache/blood/objs` (restore on PRs, save on `main`); split `vm-tests` out of `verify`; path-scope heavy jobs on PRs; run `coreutils` + `diff_fuzz` in parallel inside `test_suite.sh`.
+- [ ] **PR #28 (Optimization & file-split audit):** Split/optimize `crates/nix-expr/thunk_eval.blood` (`3,395` lines — replace linear `if name == "..."` primop dispatch with `PrimOpId` enum jump table and extract cohesive helpers); review `daemon_server.blood` (`2,115` lines).
+- [ ] **PR #29 (Optional offline builtins):** Local/offline `file://` parity for remaining `6` builtins (`fetchGit`, `fetchMercurial`, `fetchTarball`, `fetchTree`, `fetchurl`, `getFlake`) without touching frozen crypto/TLS.
+- [ ] **Release `v0.5.0`:** *Requires explicit user approval before tagging/publishing* (6 standalone binaries + WSL2 tarball + QEMU initramfs + `SHA256SUMS` + CycloneDX SBOM).
+
+#### Post-`v0.5.0` Backlog
+- [ ] Extract `bloody-coreutils` into its own repository once Blood moves past rapid `v0.0.x` churn.
+- [ ] Adopt `pkg/http` + `pkg/tls` only once Blood marks them audited (drops `curl`/`openssl` from BloodyOS, unlocks HTTPS binary caches & S3).
+- [ ] Replace remaining `7` non-crypto host tools in BloodyOS rootfs (`awk`, `bzip2`, `patch`, `less`, `ps`, `free`, `jq`) as needed.
+- [ ] Nightly `--tsan` lane once multi-threaded concurrency lands.
+
+### Explicit System Boundary (Out of Scope)
+Linux x86_64 only (no `macOS`/`BSD`/`Windows`), Linux kernel, `glibc`, `clang`/`lld`, TLS/crypto (`curl`/`openssl`/`ssh`, frozen until Blood marks `pkg/tls`/`std.crypto` audited), `busybox ash`, `ip`/`dhcpcd`, and `nixpkgs`.
 
 ### Deferred
 - Non-Linux platform backends (`darwin/` `140`, `freebsd/` `125`, `windows/` `1,805`).

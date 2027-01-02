@@ -2,16 +2,39 @@
 set -euo pipefail
 
 # Build release CLIs into dist/release/ and emit SHA256SUMS + CycloneDX 1.5 SBOM.
-# Usage: ./scripts/release_artifacts.sh [OUT_DIR]
+# Usage: ./scripts/release_artifacts.sh [--prebuilt-dir DIR] [OUT_DIR]
 
+CALLER_PWD="$PWD"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-OUT_DIR="${1:-$ROOT_DIR/dist/release}"
+PREBUILT_DIR=""
+OUT_DIR=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --prebuilt-dir)
+      [[ $# -ge 2 ]] || { echo "error: --prebuilt-dir requires a path" >&2; exit 1; }
+      if [[ "$2" == /* ]]; then PREBUILT_DIR="$2"; else PREBUILT_DIR="$CALLER_PWD/$2"; fi
+      shift 2
+      ;;
+    --help|-h)
+      echo "usage: ./scripts/release_artifacts.sh [--prebuilt-dir DIR] [OUT_DIR]"
+      exit 0
+      ;;
+    *)
+      OUT_DIR="$1"
+      shift
+      ;;
+  esac
+done
+
+OUT_DIR="${OUT_DIR:-$ROOT_DIR/dist/release}"
 mkdir -p "$OUT_DIR"
 
-command -v blood >/dev/null 2>&1 || { echo "error: blood not found on PATH" >&2; exit 1; }
 command -v python3 >/dev/null 2>&1 || { echo "error: python3 not found on PATH" >&2; exit 1; }
+if [[ -z "$PREBUILT_DIR" ]]; then
+  command -v blood >/dev/null 2>&1 || { echo "error: blood not found on PATH" >&2; exit 1; }
+fi
 
 TARGETS=(
   "bloody_nix_hash.main:bloody-nix-hash"
@@ -25,8 +48,15 @@ TARGETS=(
 for entry in "${TARGETS[@]}"; do
   target="${entry%%:*}"
   bin="${entry##*:}"
-  echo "==> building $bin ($target --release)"
-  blood build "$target" --release -o "$OUT_DIR/$bin"
+  if [[ -n "$PREBUILT_DIR" ]]; then
+    test -x "$PREBUILT_DIR/$bin" || { echo "error: missing prebuilt binary $PREBUILT_DIR/$bin" >&2; exit 1; }
+    echo "==> copying prebuilt $bin from $PREBUILT_DIR"
+    cp "$PREBUILT_DIR/$bin" "$OUT_DIR/$bin"
+    chmod 0755 "$OUT_DIR/$bin"
+  else
+    echo "==> building $bin ($target --release)"
+    blood build "$target" --release -o "$OUT_DIR/$bin"
+  fi
 done
 
 (

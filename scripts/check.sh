@@ -7,6 +7,8 @@ cd "$ROOT"
 FAST=0
 RUN_SANITIZERS=0
 SKIP_CLI=0
+SKIP_VM=0
+PREBUILT_DIR=""
 FILTER=""
 
 while [[ $# -gt 0 ]]; do
@@ -14,17 +16,24 @@ while [[ $# -gt 0 ]]; do
     --fast) FAST=1; shift ;;
     --sanitizers) RUN_SANITIZERS=1; shift ;;
     --skip-cli) SKIP_CLI=1; shift ;;
+    --skip-vm) SKIP_VM=1; shift ;;
+    --prebuilt-dir)
+      [[ $# -ge 2 ]] || { echo "error: --prebuilt-dir requires a path" >&2; exit 1; }
+      PREBUILT_DIR="$2"; shift 2
+      ;;
     --filter|-k)
       [[ $# -ge 2 ]] || { echo "error: --filter requires a pattern" >&2; exit 1; }
       FILTER="$2"; shift 2
       ;;
     --help|-h)
       cat <<'EOF'
-usage: ./scripts/check.sh [--fast] [--sanitizers] [--skip-cli] [--filter PAT]
-  --fast        rapid dev loop: check, lint, VM release tests (~8s)
-  --sanitizers  also run --guard, --ubsan, and --asan lanes
-  --skip-cli    skip building/running CLI smoke and test_suite.sh
-  --filter PAT  pass -k PAT to blood test lanes
+usage: ./scripts/check.sh [--fast] [--sanitizers] [--skip-cli] [--skip-vm] [--prebuilt-dir DIR] [--filter PAT]
+  --fast              rapid dev loop: check, lint, VM release tests (~8s)
+  --sanitizers        also run --guard, --ubsan, and --asan lanes
+  --skip-cli          skip building/running CLI smoke and test_suite.sh
+  --skip-vm           skip VM release tests (for CI when vm-tests runs in parallel)
+  --prebuilt-dir DIR  reuse prebuilt release binaries instead of rebuilding CLIs
+  --filter PAT        pass -k PAT to blood test lanes
 EOF
       exit 0
       ;;
@@ -69,7 +78,9 @@ blood --version
 
 run_stage "blood check" blood check
 run_stage "blood lint" blood lint
-run_stage "VM release tests" env BLOOD_TEST_VM=1 blood test --release "${TEST_ARGS[@]}"
+if [[ "$SKIP_VM" -eq 0 ]]; then
+  run_stage "VM release tests" env BLOOD_TEST_VM=1 blood test --release "${TEST_ARGS[@]}"
+fi
 
 if [[ "$FAST" -eq 1 ]]; then
   echo "ok: fast checks passed"
@@ -88,33 +99,56 @@ if [[ "$RUN_SANITIZERS" -eq 1 ]]; then
 fi
 
 if [[ "$SKIP_CLI" -eq 0 ]]; then
+  HASH_BIN="$TMP_CLI/bloody-nix-hash"
+  EVAL_BIN="$TMP_CLI/bloody-nix-eval"
+  STORE_BIN="$TMP_CLI/bloody-nix-store"
+  COREUTILS_BIN=""
+  if [[ -n "$PREBUILT_DIR" ]]; then
+    HASH_BIN="$PREBUILT_DIR/bloody-nix-hash"
+    EVAL_BIN="$PREBUILT_DIR/bloody-nix-eval"
+    STORE_BIN="$PREBUILT_DIR/bloody-nix-store"
+    COREUTILS_BIN="$PREBUILT_DIR/bloody-coreutils"
+  fi
+
   smoke_clis() {
-    blood build bloody_nix_hash.main --release -o "$TMP_CLI/bloody-nix-hash"
+    if [[ -z "$PREBUILT_DIR" ]]; then
+      blood build bloody_nix_hash.main --release -o "$HASH_BIN"
+    else
+      test -x "$HASH_BIN" || { echo "error: missing prebuilt $HASH_BIN" >&2; exit 1; }
+    fi
     printf 'abc' > "$TMP_CLI/abc.txt"
-    "$TMP_CLI/bloody-nix-hash" --version >/dev/null
+    "$HASH_BIN" --version >/dev/null
     local got_s256 got_b3 got_conv
-    got_s256="$("$TMP_CLI/bloody-nix-hash" file --type sha256 --sri "$TMP_CLI/abc.txt")"
+    got_s256="$("$HASH_BIN" file --type sha256 --sri "$TMP_CLI/abc.txt")"
     test "$got_s256" = "sha256-ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0="
-    got_b3="$("$TMP_CLI/bloody-nix-hash" file --type blake3 --sri "$TMP_CLI/abc.txt")"
+    got_b3="$("$HASH_BIN" file --type blake3 --sri "$TMP_CLI/abc.txt")"
     test "$got_b3" = "blake3-ZDezrDhGUTP/tjt1JzqNtUjFWEZdedsD/TWcbNW9nYU="
-    got_conv="$("$TMP_CLI/bloody-nix-hash" convert --from sri --to base32 "$got_s256")"
+    got_conv="$("$HASH_BIN" convert --from sri --to base32 "$got_s256")"
     test "$got_conv" = "1b8m03r63zqhnjf7l5wnldhh7c134ap5vpj0850ymkq1iyzicy5s"
-    ! "$TMP_CLI/bloody-nix-hash" path --type sha256 /dev/null 2>/dev/null
-    ! "$TMP_CLI/bloody-nix-hash" bogus 2>/dev/null
+    ! "$HASH_BIN" path --type sha256 /dev/null 2>/dev/null
+    ! "$HASH_BIN" bogus 2>/dev/null
 
-    blood build bloody_nix_eval.main --release -o "$TMP_CLI/bloody-nix-eval"
-    test "$("$TMP_CLI/bloody-nix-eval" --expr 'let x = 2; in { a = x + 3; b = [ 1 ] ++ [ 2 ]; }')" = "{ a = 5; b = [ 1 2 ]; }"
-    test "$("$TMP_CLI/bloody-nix-eval" --json --expr 'let x = 2; in { a = x + 3; b = [ 1 ] ++ [ 2 ]; }')" = '{"a":5,"b":[1,2]}'
-    ! "$TMP_CLI/bloody-nix-eval" --expr '1 / 0' 2>/dev/null
+    if [[ -z "$PREBUILT_DIR" ]]; then
+      blood build bloody_nix_eval.main --release -o "$EVAL_BIN"
+    else
+      test -x "$EVAL_BIN" || { echo "error: missing prebuilt $EVAL_BIN" >&2; exit 1; }
+    fi
+    test "$("$EVAL_BIN" --expr 'let x = 2; in { a = x + 3; b = [ 1 ] ++ [ 2 ]; }')" = "{ a = 5; b = [ 1 2 ]; }"
+    test "$("$EVAL_BIN" --json --expr 'let x = 2; in { a = x + 3; b = [ 1 ] ++ [ 2 ]; }')" = '{"a":5,"b":[1,2]}'
+    ! "$EVAL_BIN" --expr '1 / 0' 2>/dev/null
 
-    blood build bloody_nix_store.main --release -o "$TMP_CLI/bloody-nix-store"
-    "$TMP_CLI/bloody-nix-store" --version >/dev/null
-    "$TMP_CLI/bloody-nix-store" --help >/dev/null
-    ! "$TMP_CLI/bloody-nix-store" bogus 2>/dev/null
+    if [[ -z "$PREBUILT_DIR" ]]; then
+      blood build bloody_nix_store.main --release -o "$STORE_BIN"
+    else
+      test -x "$STORE_BIN" || { echo "error: missing prebuilt $STORE_BIN" >&2; exit 1; }
+    fi
+    "$STORE_BIN" --version >/dev/null
+    "$STORE_BIN" --help >/dev/null
+    ! "$STORE_BIN" bogus 2>/dev/null
   }
   run_stage "CLI builds & smoke tests" smoke_clis
   run_stage "golden, negative-span, and differential test suite" \
-    env BLOODY_NIX_EVAL="$TMP_CLI/bloody-nix-eval" BLOODY_NIX_HASH="$TMP_CLI/bloody-nix-hash" BLOODY_NIX_STORE="$TMP_CLI/bloody-nix-store" ./scripts/test_suite.sh
+    env BLOODY_NIX_EVAL="$EVAL_BIN" BLOODY_NIX_HASH="$HASH_BIN" BLOODY_NIX_STORE="$STORE_BIN" BLOODY_COREUTILS="$COREUTILS_BIN" ./scripts/test_suite.sh
 fi
 
 check_scripts_and_docs() {
@@ -137,7 +171,7 @@ PY
 run_stage "scripts, docs & asset checks" check_scripts_and_docs
 run_stage "coverage & smell audit" ./scripts/coverage_audit.sh
 
-if [[ "$SKIP_CLI" -eq 0 && -z "$FILTER" ]]; then
+if [[ "$SKIP_CLI" -eq 0 && "$SKIP_VM" -eq 0 && -z "$FILTER" ]]; then
   python3 -B ./scripts/verify_stamp.py write
 fi
 
