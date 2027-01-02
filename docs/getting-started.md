@@ -57,7 +57,7 @@ blood build bloody_nix_hash.main --release -o dist/bloody-nix-hash
 | `nix_util_os` | Tier C OS-isolated `libutil` (`12` modules) | included in suite |
 | `nix_store` | Zero-FFI `libstore` crate (`44` modules): paths, NAR/CA, ATerm, protocols, caches | included in suite |
 | `nix_store_os` | Tier C store OS layer: live `uds_remote_store`, `flock`, pure-Blood `bsqlite` DBs | included in suite |
-| `nix_expr` | Zero-FFI `libexpr` crate (`23` modules): lexer, parser, lazy `thunk_eval` VM, `StringContext` | included in suite |
+| `nix_expr` | Zero-FFI `libexpr` crate (`24` modules): lexer, parser, lazy `thunk_eval` VM, `StringContext` | included in suite |
 | `nix_builder` | Sandboxed Linux builder (`build_env`, `sandbox_plan`, `output_scanner`, `local_builder`) | included in suite |
 | `nix_fetchers` | Fetchers (`lockfile`, `cache_fetcher`, `archive_fetcher`, `git_fetcher`, `nar_bridge`, `castore`) | included in suite |
 | `bloody_nix_hash` | Standalone CLI (`file`, `path`, `convert`; zero C FFI) | 13 / 13 vs `nix 2.35.6` |
