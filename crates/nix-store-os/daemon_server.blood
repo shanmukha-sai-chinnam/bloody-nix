@@ -1149,11 +1149,10 @@ priv fn order_dead_for_delete(
     }
     // Build referrer -> referenced edges once: O(N log N + E) instead of O(N^2).
     let in_deg = Vec.with_capacity<u64>(n)
-    let emitted = Vec.with_capacity<bool>(n)
+    let emitted = std.BitSet.with_capacity(n)
     let children = Vec.with_capacity<Vec<u64>>(n)
     for _ in 0..n {
         in_deg.push(0u64)
-        emitted.push(false)
         children.push(Vec.new<u64>())
     }
     for i in 0..n {
@@ -1185,7 +1184,7 @@ priv fn order_dead_for_delete(
             q
         } else {
             // Cycle fallback: pick first un-emitted dead path.
-            while scan < n && emitted[scan] {
+            while scan < n && emitted.get(scan) {
                 scan += 1u64
             }
             if scan >= n {
@@ -1193,15 +1192,14 @@ priv fn order_dead_for_delete(
             }
             scan
         }
-        if emitted[next_idx] {
+        if !emitted.set(next_idx) {
             continue
         }
-        emitted[next_idx] = true
         ordered.push(nodes[next_idx].clone())
         let kids = children[next_idx].view_of()
         for k in 0..kids.len() {
             let ci = kids[k]
-            if !emitted[ci] && in_deg[ci] > 0u64 {
+            if !emitted.get(ci) && in_deg[ci] > 0u64 {
                 in_deg[ci] -= 1u64
                 if in_deg[ci] == 0u64 {
                     queue.push(ci)
