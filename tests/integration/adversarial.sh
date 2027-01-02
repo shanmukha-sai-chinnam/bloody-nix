@@ -248,4 +248,26 @@ PY
 wait "$DPID" || fail "daemon crashed on adversarial clients"
 ok
 
+echo "==> adversarial: shell & install.sh"
+# shell missing input must exit non-zero
+if "$STORE_BIN" shell --dry-run >/dev/null 2>&1; then
+  fail "shell accepted missing input"
+fi
+ok
+
+# install.sh must refuse tampered SHA256SUMS and leave prefix empty
+TAMPER_SRC="$TMP_DIR/tamper-release"
+TAMPER_PRE="$TMP_DIR/tamper-prefix"
+mkdir -p "$TAMPER_SRC" "$TAMPER_PRE"
+for b in bloody-nix-hash bloody-nix-eval bloody-nix-store bloody-switch bloody-init bloody-coreutils; do
+  printf 'fake-%s\n' "$b" > "$TAMPER_SRC/$b"
+done
+(cd "$TAMPER_SRC" && sha256sum bloody-* > SHA256SUMS)
+printf 'corrupted\n' > "$TAMPER_SRC/bloody-nix-hash"
+if "$ROOT/scripts/install.sh" --local-dir "$TAMPER_SRC" --prefix "$TAMPER_PRE" >/dev/null 2>&1; then
+  fail "install.sh accepted tampered binary"
+fi
+[ ! -e "$TAMPER_PRE/bin/bloody-nix-hash" ] || fail "install.sh wrote binary after checksum failure"
+ok
+
 echo "ok: adversarial CLI suite passed ($checks checks)"
