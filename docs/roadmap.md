@@ -396,7 +396,7 @@ Single source of truth for active and recently closed work (updated in the same 
 
 #### Open Queue (in order)
 - [ ] **Live Windows check — Antigravity-on-BloodyOS:** Import `bloodyos-wsl-x86_64-dev.tar.gz` via `wsl --import BloodyOS-Dev` on Windows and connect Antigravity directly; note upstream Blood gap (`std.sys.Command` lacks `stdin` inherit for `bloody-coreutils env` pipelines).
-- [ ] **Structured init logging:** Adopt `std.log` + `pkg/time` for structured `bloody-init` / `bloody-switch` logs and timezone formatting.
+- [x] **Structured init logging (`std.Log` + `pkg/log`, zero FFI):** Wired `log.Stderr` + `log.Filter.By` into `bloody-init` (incl. `supervisor.run_service_once` + `log.Ring` test) and `bloody-switch` via `BLOODY_LOG` (default `warn`) and `BLOODY_LOG_FORMAT=text|pretty|json|auto` (`pkg/time` skipped for base rootfs since `/usr/share/zoneinfo` is intentionally unbundled).
 - [ ] **Reuse unused Blood `pkg/*` & `std.*` (pure, non-frozen):**
   - `std.IdSet` / `std.BitSet` / `std.arena` → benchmark faster visited/mark sets in `store_closure`, `daemon_server` GC, and `thunk_eval`.
   - `pkg/cache` *(optional, verify Nix eviction parity)* → replace `crates/nix-util/lru_cache.blood`.

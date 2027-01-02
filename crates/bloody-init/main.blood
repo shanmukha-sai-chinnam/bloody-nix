@@ -14,6 +14,18 @@ namespace bloody_init
 
 pub const VERSION: str = nix_util.version.cli_version("bloody-init", "")
 
+priv fn stderr_log_config() -> (log.Stderr.Config, log.Filter.Spec) needs { std.sys.Env } {
+    let fmt: log.Stderr.Format = match std.sys.Env.var("BLOODY_LOG_FORMAT") {
+        .Some(raw) => if raw == "json" { .Json } else if raw == "pretty" { .Pretty } else if raw == "auto" { .Auto } else { .Text }
+        .None => .Text
+    }
+    let spec: log.Filter.Spec = match std.sys.Env.var("BLOODY_LOG") {
+        .Some(raw) => if raw.is_empty() { log.Filter.Spec.level(.Warn) } else { log.Filter.Spec.parse(raw) }
+        .None => log.Filter.Spec.level(.Warn)
+    }
+    (log.Stderr.Config { format: fmt, min_level: .Trace }, spec)
+}
+
 priv fn usage() -> str {
     "usage: bloody-init [--boot] | --stage1 [--dry-run] | --plan | --check <services.tsv> | --run <services.tsv> | --ctl-serve <sock> <services.tsv> [--max-requests N] | --ctl-ping <sock> | --ctl-reload <sock> <all|svc1,svc2> | --version"
 }
@@ -69,7 +81,7 @@ priv fn run_ctl_client(sock_path: str, msg: str) -> u8 needs { std.sys.Stdio, st
     if reply.starts_with("PONG") || reply.starts_with("OK") { 0u8 } else { 1u8 }
 }
 
-priv fn run_ctl_serve(sock_path: str, svc_path: str, max_reqs: u64) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Unix, std.sys.Process } {
+priv fn run_ctl_serve(sock_path: str, svc_path: str, max_reqs: u64) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Unix, std.sys.Process, std.Log } {
     std.sys.Fs.remove(sock_path) catch {
         err => {
             if err.kind != .NotFound {
@@ -84,6 +96,10 @@ priv fn run_ctl_serve(sock_path: str, svc_path: str, max_reqs: u64) -> u8 needs 
             return 1u8
         }
     }
+    std.Log.log(.Info, "bloody-init", "ctl listening", [
+        std.log.Field.Str("socket", sock_path),
+        std.log.Field.Uint("max_requests", max_reqs),
+    ])
     let handled: u64 = 0u64
     while max_reqs == 0u64 || handled < max_reqs {
         let client = std.sys.Unix.accept(listener) catch {
@@ -99,11 +115,17 @@ priv fn run_ctl_serve(sock_path: str, svc_path: str, max_reqs: u64) -> u8 needs 
             std.sys.IoError { .. } => .None
         }
         let reply = match line_opt {
-            .None => "ERR read failed\n"
+            .None => {
+                std.Log.log(.Warn, "bloody-init", "ctl read failed", [std.log.Field.Str("socket", sock_path)])
+                "ERR read failed\n"
+            }
             .Some(line) => try {
                 let cmd = bloody_init.supervisor.parse_ctl_command(line)?
                 match cmd {
-                    .Ping => "PONG\n"
+                    .Ping => {
+                        std.Log.log(.Debug, "bloody-init", "ctl command", [std.log.Field.Str("op", "PING")])
+                        "PONG\n"
+                    }
                     .Reload { targets } => {
                         let text = std.sys.Fs.read_text(svc_path) catch {
                             std.sys.IoError { kind, path } => { fail bloody_init.supervisor.InitError.Io { op: "read", err: std.sys.IoError { kind: kind, path: path } } }
@@ -114,15 +136,25 @@ priv fn run_ctl_serve(sock_path: str, svc_path: str, max_reqs: u64) -> u8 needs 
                         for s in 0u64..picked.len() {
                             let _ = bloody_init.supervisor.run_service_once(picked[s], 0u32)?
                         }
+                        std.Log.log(.Info, "bloody-init", "ctl reload complete", [
+                            std.log.Field.Uint("count", picked.len()),
+                        ])
                         "OK ${picked.len()} reloaded\n"
                     }
                 }
             } catch {
-                err => "ERR ${err.message()}\n"
+                err => {
+                    let msg = err.message()
+                    std.Log.log(.Warn, "bloody-init", "ctl command failed", [std.log.Field.Str("error", msg)])
+                    "ERR ${msg}\n"
+                }
             }
         }
         std.sys.Fs.write_all(client, std.bytes.of_str(reply).view_of()) catch {
             werr => {
+                std.Log.log(.Warn, "bloody-init", "ctl reply write failed", [
+                    std.log.Field.Str("error", nix_util.error.io_kind_label(werr.kind)),
+                ])
                 std.sys.Stdio.eprintln("warn: ctl reply write failed (${nix_util.error.io_kind_label(werr.kind)})")
             }
         }
@@ -130,10 +162,11 @@ priv fn run_ctl_serve(sock_path: str, svc_path: str, max_reqs: u64) -> u8 needs 
         handled += 1u64
     }
     std.sys.Fs.close_quiet(move listener)
+    std.Log.log(.Info, "bloody-init", "ctl shutdown", [std.log.Field.Uint("handled", handled)])
     0u8
 }
 
-priv fn run_services_file(path: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+priv fn run_services_file(path: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.Log } fails { std.sys.IoError } {
     let text = std.sys.Fs.read_text(path) catch {
         std.sys.IoError { .. } => {
             std.sys.Stdio.eprintln("error: cannot read '${path}'")
@@ -162,18 +195,23 @@ priv fn run_services_file(path: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, st
     0u8
 }
 
-priv fn run_boot() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+priv fn run_boot() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.Log } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("BloodyOS booting (${VERSION})\n")?
     let mounts = bloody_init.supervisor.early_boot_mounts()
+    std.Log.log(.Info, "bloody-init", "booting", [
+        std.log.Field.Str("version", VERSION),
+        std.log.Field.Uint("mounts", mounts.len()),
+    ])
     for i in 0..mounts.len() {
         std.sys.Stdio.write_out("plan: mount -t ${mounts[i].fs_type} ${mounts[i].source} ${mounts[i].target}\n")?
     }
     let _ = run_services_file("/etc/bloody/services.tsv")?
+    std.Log.log(.Info, "bloody-init", "init ready", [std.log.Field.Bool("pid1", true)])
     std.sys.Stdio.write_out("BloodyOS init ready (PID 1)\n")?
     0u8
 }
 
-priv fn run_stage1_mode(dry_run: bool) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { std.sys.IoError } {
+priv fn run_stage1_mode(dry_run: bool) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.Log } fails { std.sys.IoError } {
     let mounts = bloody_init.stage1.order_stage1_mounts(bloody_init.supervisor.early_boot_mounts().view_of())
     if dry_run {
         let plan = bloody_init.stage1.format_stage1_plan(mounts.view_of())
@@ -190,8 +228,7 @@ priv fn run_stage1_mode(dry_run: bool) -> u8 needs { std.sys.Env, std.sys.Stdio,
     bloody_init.stage1.exec_handoff_shell(bloody_init.stage1.DEFAULT_HANDOFF_SHELL)
 }
 
-fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Unix } fails { std.sys.IoError } {
-    let args = std.os.args()
+priv fn dispatch(args: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Unix, std.Log } fails { std.sys.IoError } {
     if std.os.argv0_bytes() is .Some(argv0_b) {
         if bloody_init.stage1.is_stage1_argv0(argv0_b.into_str_lossy()) {
             let dry = args.len() > 0u64 && args[0] == "--dry-run"
@@ -267,4 +304,12 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process,
     }
     std.sys.Stdio.eprintln(usage())
     1u8
+}
+
+fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Unix, std.sys.Clock } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let (log_cfg, filter_spec) = stderr_log_config()
+    provide { std.Log.Null, log.Stderr(log_cfg), log.Filter.By(move filter_spec) } {
+        dispatch(args.view_of())?
+    }
 }
