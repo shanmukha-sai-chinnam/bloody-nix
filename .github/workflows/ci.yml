@@ -74,7 +74,7 @@ jobs:
       matrix:
         include:
           - lane: guard
-            cmd: blood test --engine native --release --guard || (blood test --failed --engine native --release --guard --show-output; exit 1)
+            cmd: blood test --engine native --release --guard
           - lane: ubsan
             cmd: blood test --engine native --release --ubsan
           - lane: asan

@@ -46,7 +46,7 @@ test "run_shell realizes a derivation and runs --command and --dry-run" {
         let db_path = tmp.join("store.sqlite")?
         let nix_file = tmp.join("tool.nix")?
         let marker = tmp.join("ran.txt")?
-        let expr = "derivation {\n  name = \"sh-tool\";\n  system = \"x86_64-linux\";\n  builder = \"/bin/sh\";\n  args = [ \"-c\" \"mkdir -p $$out/bin && printf '#!/bin/sh\\necho from-bloody-shell\\n' > $$out/bin/hello-sh && chmod +x $$out/bin/hello-sh\" ];\n}\n"
+        let expr = "derivation {\n  name = \"sh-tool\";\n  system = \"x86_64-linux\";\n  PATH = \"/run/current-system/sw/bin:/usr/bin:/bin\";\n  builder = \"/bin/sh\";\n  args = [ \"-c\" \"mkdir -p $$out/bin && printf '#!/bin/sh\\necho from-bloody-shell\\n' > $$out/bin/hello-sh && chmod +x $$out/bin/hello-sh\" ];\n}\n"
         std.sys.Fs.write(nix_file, std.bytes.of_str(expr))?
 
         let dry = parse_shell_args(
