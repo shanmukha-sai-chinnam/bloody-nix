@@ -46,10 +46,12 @@ pkgs.mkShell {
     squashfsTools
     libseccomp
 
-    # Debugging & profiling
+    # Debugging, profiling & local CI validation
     gdb
     strace
     diffutils
+    act
+    actionlint
   ];
 
   shellHook = ''

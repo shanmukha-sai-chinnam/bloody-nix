@@ -204,13 +204,11 @@ if [[ -n "$COREUTILS_BIN" ]]; then
   done
 fi
 
-# Bundle essential interactive POSIX tools, compression, inspection, editor,
-# networking/TLS, and crypto tools (minimal working OS set, not full nixpkgs).
+# Bundle remaining external POSIX/compression/inspection/editor/network/TLS tools
+# (cp/cat/rm/grep/sed/find/xargs/xz/zstd/diff/cmp/which are symlinked to bloody-coreutils above).
 for tool in \
-  cp cat rm \
-  grep sed awk find xargs \
-  xz zstd bzip2 \
-  diff cmp patch less which ps free jq nano \
+  awk bzip2 \
+  patch less ps free jq nano \
   curl ip ssh openssl; do
   if [[ -e "$BIN_DIR/$tool" || -L "$BIN_DIR/$tool" ]]; then
     continue

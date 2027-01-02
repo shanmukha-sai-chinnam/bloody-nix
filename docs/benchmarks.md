@@ -1,6 +1,27 @@
 # Benchmarks
 
-## Fresh Snapshot (`2026-12-30` · `blood 0.0.26` vs `nix 2.36.1+1` · `clang 23.1.7` · `--release --lto thin`)
+## Blood `0.0.30` vs `0.0.26` vs `nix 2.36.1+1` (`2027-01-02` · `clang 23.1.7` · `--release --lto thin`)
+
+Measured on NixOS-WSL (`30×` median for Blood CLIs/no-ops, `15×` median for `nix 2.36.1+1` baseline; startup + execution):
+
+| Metric | Blood `0.0.26` | Blood `0.0.30` | Change / vs `nix 2.36.1+1` |
+| --- | ---: | ---: | --- |
+| `bloody-nix-hash` size | 376.6 KiB | 382.1 KiB | `+1.5%` |
+| `bloody-nix-eval` size | 2,031.0 KiB | **1,840.8 KiB** | **`-9.4%`** |
+| `bloody-nix-store` size | 8,615.2 KiB | **7,760.1 KiB** | **`-9.9%`** |
+| `bloody-switch` size | 2,446.8 KiB | **2,023.0 KiB** | **`-17.3%`** |
+| `bloody-init` size | 539.5 KiB | **334.3 KiB** | **`-38.0%`** |
+| `eval --expr` (let/list) | 1.16 ms | **0.92 ms** | **`-20.7%` · `27.9×` vs `nix` (25.68 ms)** |
+| `eval --expr` (`fromTOML`) | 1.18 ms | **0.94 ms** | **`-20.3%` · `27.1×` vs `nix` (25.46 ms)** |
+| `eval --file wsl-x86_64/config.nix` | 1.59 ms | **1.29 ms** | **`-18.9%` · `19.9×` vs `nix` (25.69 ms)** |
+| `hash path sha256 crates/nix-builder` | 1.42 ms | **1.01 ms** | **`-28.9%` · `22.9×` vs `nix` (23.13 ms)** |
+| `bloody-coreutils true` | 0.90 ms | **0.73 ms** | **`-18.9%`** |
+| `bloody-switch rebuild --native` cold | 17.03 ms | **10.67 ms** | **`-37.3%`** |
+| `bloody-switch rebuild --native` no-op | 1.56 ms | **0.87 ms** | **`-44.2%`** |
+
+*(Trade-off: cold `--lto thin` compile time is ~2–3× slower on `v0.0.30`.)*
+
+## Earlier Snapshot (`2026-12-30` · `blood 0.0.26` vs `nix 2.36.1+1` · `clang 23.1.7` · `--release --lto thin`)
 
 Measured on NixOS-WSL (`30×` median for CLIs/coreutils/no-ops, `10×` for `build` and Nix rebuild baseline; startup + execution):
 

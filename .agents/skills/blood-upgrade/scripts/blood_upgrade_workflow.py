@@ -6,7 +6,7 @@ Invoke with:
       ScriptPath="/home/damathryxx64/bnix/.agents/skills/blood-upgrade/scripts/blood_upgrade_workflow.py",
       Description="Upgrade bloody-nix to Blood <target_version>",
       Args={
-          "base_version": "v0.0.26",
+          "base_version": "v0.0.30",
           "target_version": "v0.0.27",
           "worktree_path": "/home/damathryxx64/bnix-upgrade-v0.0.27",
           "crates": [],           # optional explicit override; empty uses reader output

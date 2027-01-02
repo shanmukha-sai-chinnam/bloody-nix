@@ -36,6 +36,8 @@ nix develop                       # reproducible flake shell (or: nix-shell)
 ./scripts/release_artifacts.sh    # release CLIs + SHA256SUMS + CycloneDX 1.5 SBOM -> dist/release/
 ./scripts/cleanup.sh              # preview local artifact/cache cleanup (add --apply [--old-toolchains])
 ./scripts/bench.sh                # build time, CLI throughput, and peak RSS
+actionlint .github/workflows/*.yml # validate GitHub Actions YAML locally
+act -j verify -P ubuntu-latest=catthehacker/ubuntu:act-latest  # run verify CI job locally (requires Docker)
 ```
 
 > On NixOS-WSL (`ld.bfd` binutils `2.46` + `clang 23.1.7`), bare `blood test` (`--engine native --dev`) hits a TLS link mismatch in `libblood_std`. Use `./scripts/check.sh` or `--release`.

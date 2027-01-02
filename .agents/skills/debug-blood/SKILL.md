@@ -15,7 +15,7 @@ description: >-
    - Memory / UB: `blood test '<name>' --engine native --release --guard` (or `--ubsan` / `--asan`)
    - Eval mismatch: `bloody-nix-eval --expr '<e>'` vs `nix eval --expr '<e>'` (or `python3 ./scripts/diff_fuzz.py --eval-bin <bin> --seed <S>`)
 
-2. **Check known Blood `0.0.26` gotchas first**
+2. **Check known Blood `0.0.30` gotchas first**
    - Bare `blood test` (`--engine native --dev`) hits an `ld.bfd` TLS link mismatch on NixOS-WSL; always use `--release` or `--engine vm`.
    - `use_after_move`: `.clone()` values reused after struct construction or moves.
    - `FormatError`: match `nix_util.FormatError { kind, .. } => kind == nix_util.FormatErrorKind.OddLength`.
