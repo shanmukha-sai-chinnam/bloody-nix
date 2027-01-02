@@ -53,16 +53,22 @@ test "run_shell realizes a derivation and runs --command and --dry-run" {
             ["--store", store_dir.clone(), "--db", db_path.clone(), "--no-sandbox", "--dry-run", "--command", "hello-sh", nix_file.clone()],
             "/nix/store",
         )?
-        let dry_rc = provide { std.sys.Stdio.Capture } {
-            let rc = run_shell(dry) catch {
-                err => {
-                    std.sys.Stdio.eprintln("dry_run failed: ${err.message()}")
-                    fail err
-                }
+        let (dry_rc, dry_err) = provide { std.sys.Stdio.Capture } {
+            let res: (u8, str) = try {
+                let rc = run_shell(dry)?
+                let out = std.sys.Stdio.Capture.stdout_text()?
+                assert out.contains("PATH=") && out.contains("exec /bin/sh -c hello-sh")
+                (rc, "")
+            } catch {
+                ShellCmdError.Usage { message } => (255u8, message)
+                ShellCmdError.Build { err: b } => (255u8, b.message())
+                ShellCmdError.Exec { message } => (255u8, message)
+                std.Malformed { .. } => (255u8, "invalid utf-8 in dry-run stdout")
             }
-            let out = std.sys.Stdio.Capture.stdout_text()?
-            assert out.contains("PATH=") && out.contains("exec /bin/sh -c hello-sh")
-            rc
+            res
+        }
+        if dry_rc != 0u8 {
+            std.sys.Stdio.write_out("DIAG dry_run: ${dry_err}\n")?
         }
         assert dry_rc == 0u8
 
@@ -72,7 +78,7 @@ test "run_shell realizes a derivation and runs --command and --dry-run" {
         )?
         let exec_rc = run_shell(exec_args) catch {
             err => {
-                std.sys.Stdio.eprintln("exec failed: ${err.message()}")
+                std.sys.Stdio.write_out("DIAG exec: ${err.message()}\n")?
                 fail err
             }
         }

@@ -228,10 +228,25 @@ pub fn run_shell(parsed: ShellArgs) -> u8 needs { std.os.Libc, std.sys.Env, std.
         .None => std.sys.command(shell_bin)
     }
     cmd.env = .Some(env_vec)
-    cmd.stdout = .Inherit
-    cmd.stderr = .Inherit
+    let capture_cmd = parsed.command is .Some(_)
+    if !capture_cmd {
+        cmd.stdout = .Inherit
+        cmd.stderr = .Inherit
+    }
     let res = std.sys.Process.run_status(cmd) catch {
         err => { fail .Exec { message: "failed to spawn shell '${err.path}': ${nix_util.error.io_kind_label(err.kind)}" } }
+    }
+    if capture_cmd {
+        if !res.stdout.is_empty() {
+            std.sys.Stdio.write_out(res.stdout) catch {
+                err => { fail .Exec { message: "write shell stdout: ${err.path}" } }
+            }
+        }
+        if !res.stderr.is_empty() {
+            std.sys.Stdio.write_err_bytes(res.stderr) catch {
+                err => { fail .Exec { message: "write shell stderr: ${err.path}" } }
+            }
+        }
     }
     match res.status {
         .Code { code } => code
