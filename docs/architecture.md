@@ -147,6 +147,7 @@ bloody-nix/
     │   ├── string_context.blood
     │   ├── symbol_table.blood
     │   ├── thunk_eval.blood
+    │   ├── thunk_helpers.blood
     │   ├── value.blood
     │   ├── value_to_xml.blood
     │   ├── fuzz_tests.blood

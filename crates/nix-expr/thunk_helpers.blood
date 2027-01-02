@@ -1,0 +1,474 @@
+namespace nix_expr.thunk_helpers
+
+// Cohesive, VM-independent helpers extracted from `nix_expr.thunk_eval`:
+// - `PrimOpId` enum (O(1) dispatch, SSoT for builtin name & arity)
+// - Nix path / `NIX_PATH` search-path helpers
+// - Nix float formatting (`fmt_nix_f64`)
+
+/// Strongly-typed identifier for every built-in primop (O(1) dispatch, SSoT for name/arity).
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum PrimOpId {
+    Throw
+    Abort
+    Seq
+    DeepSeq
+    TryEval
+    TypeOf
+    IsNull
+    IsInt
+    IsBool
+    IsString
+    IsList
+    IsAttrs
+    IsFunction
+    Length
+    Head
+    Tail
+    ElemAt
+    AttrNames
+    AttrValues
+    HasAttr
+    GetAttr
+    HasContext
+    GetContext
+    AppendContext
+    UnsafeDiscardStringContext
+    UnsafeDiscardOutputDependency
+    AddDrvOutputDependencies
+    GetEnv
+    StorePath
+    StringLength
+    Substring
+    Map
+    IsFloat
+    IsPath
+    Floor
+    Ceil
+    ToString
+    AddErrorContext
+    Add
+    Sub
+    Mul
+    Div
+    BitAnd
+    BitOr
+    BitXor
+    LessThan
+    Elem
+    ConcatLists
+    ConcatMap
+    GenList
+    Filter
+    All
+    Any
+    FoldlPrime
+    ListToAttrs
+    RemoveAttrs
+    IntersectAttrs
+    CatAttrs
+    MapAttrs
+    Partition
+    GroupBy
+    ZipAttrsWith
+    Sort
+    ConcatStringsSep
+    ReplaceStrings
+    Match
+    Split
+    BaseNameOf
+    DirOf
+    CompareVersions
+    ParseDrvName
+    SplitVersion
+    HashString
+    ConvertHash
+    ToPath
+    Trace
+    TraceVerbose
+    Warn
+    Break
+    HashFile
+    FindFile
+    GenericClosure
+    Placeholder
+    FunctionArgs
+    ToJSON
+    FromJSON
+    FromTOML
+    UnsafeGetAttrPos
+    ToXML
+    ToFile
+    Derivation
+    DerivationStrict
+    PathExists
+    ReadFile
+    ReadFileType
+    ReadDir
+    ParseFlakeRef
+    FlakeRefToString
+    FilterSource
+    Path
+    Fetchurl
+    FetchTarball
+    FetchTree
+    Import
+    ScopedImport
+}
+
+pub fn PrimOpId.name(op: PrimOpId) -> str {
+    match op {
+        .Throw => "throw"
+        .Abort => "abort"
+        .Seq => "seq"
+        .DeepSeq => "deepSeq"
+        .TryEval => "tryEval"
+        .TypeOf => "typeOf"
+        .IsNull => "isNull"
+        .IsInt => "isInt"
+        .IsBool => "isBool"
+        .IsString => "isString"
+        .IsList => "isList"
+        .IsAttrs => "isAttrs"
+        .IsFunction => "isFunction"
+        .Length => "length"
+        .Head => "head"
+        .Tail => "tail"
+        .ElemAt => "elemAt"
+        .AttrNames => "attrNames"
+        .AttrValues => "attrValues"
+        .HasAttr => "hasAttr"
+        .GetAttr => "getAttr"
+        .HasContext => "hasContext"
+        .GetContext => "getContext"
+        .AppendContext => "appendContext"
+        .UnsafeDiscardStringContext => "unsafeDiscardStringContext"
+        .UnsafeDiscardOutputDependency => "unsafeDiscardOutputDependency"
+        .AddDrvOutputDependencies => "addDrvOutputDependencies"
+        .GetEnv => "getEnv"
+        .StorePath => "storePath"
+        .StringLength => "stringLength"
+        .Substring => "substring"
+        .Map => "map"
+        .IsFloat => "isFloat"
+        .IsPath => "isPath"
+        .Floor => "floor"
+        .Ceil => "ceil"
+        .ToString => "toString"
+        .AddErrorContext => "addErrorContext"
+        .Add => "add"
+        .Sub => "sub"
+        .Mul => "mul"
+        .Div => "div"
+        .BitAnd => "bitAnd"
+        .BitOr => "bitOr"
+        .BitXor => "bitXor"
+        .LessThan => "lessThan"
+        .Elem => "elem"
+        .ConcatLists => "concatLists"
+        .ConcatMap => "concatMap"
+        .GenList => "genList"
+        .Filter => "filter"
+        .All => "all"
+        .Any => "any"
+        .FoldlPrime => "foldl'"
+        .ListToAttrs => "listToAttrs"
+        .RemoveAttrs => "removeAttrs"
+        .IntersectAttrs => "intersectAttrs"
+        .CatAttrs => "catAttrs"
+        .MapAttrs => "mapAttrs"
+        .Partition => "partition"
+        .GroupBy => "groupBy"
+        .ZipAttrsWith => "zipAttrsWith"
+        .Sort => "sort"
+        .ConcatStringsSep => "concatStringsSep"
+        .ReplaceStrings => "replaceStrings"
+        .Match => "match"
+        .Split => "split"
+        .BaseNameOf => "baseNameOf"
+        .DirOf => "dirOf"
+        .CompareVersions => "compareVersions"
+        .ParseDrvName => "parseDrvName"
+        .SplitVersion => "splitVersion"
+        .HashString => "hashString"
+        .ConvertHash => "convertHash"
+        .ToPath => "toPath"
+        .Trace => "trace"
+        .TraceVerbose => "traceVerbose"
+        .Warn => "warn"
+        .Break => "break"
+        .HashFile => "hashFile"
+        .FindFile => "findFile"
+        .GenericClosure => "genericClosure"
+        .Placeholder => "placeholder"
+        .FunctionArgs => "functionArgs"
+        .ToJSON => "toJSON"
+        .FromJSON => "fromJSON"
+        .FromTOML => "fromTOML"
+        .UnsafeGetAttrPos => "unsafeGetAttrPos"
+        .ToXML => "toXML"
+        .ToFile => "toFile"
+        .Derivation => "derivation"
+        .DerivationStrict => "derivationStrict"
+        .PathExists => "pathExists"
+        .ReadFile => "readFile"
+        .ReadFileType => "readFileType"
+        .ReadDir => "readDir"
+        .ParseFlakeRef => "parseFlakeRef"
+        .FlakeRefToString => "flakeRefToString"
+        .FilterSource => "filterSource"
+        .Path => "path"
+        .Fetchurl => "fetchurl"
+        .FetchTarball => "fetchTarball"
+        .FetchTree => "fetchTree"
+        .Import => "import"
+        .ScopedImport => "scopedImport"
+    }
+}
+
+pub fn PrimOpId.arity(op: PrimOpId) -> u64 {
+    match op {
+        .Throw => 1u64
+        .Abort => 1u64
+        .Seq => 2u64
+        .DeepSeq => 2u64
+        .TryEval => 1u64
+        .TypeOf => 1u64
+        .IsNull => 1u64
+        .IsInt => 1u64
+        .IsBool => 1u64
+        .IsString => 1u64
+        .IsList => 1u64
+        .IsAttrs => 1u64
+        .IsFunction => 1u64
+        .Length => 1u64
+        .Head => 1u64
+        .Tail => 1u64
+        .ElemAt => 2u64
+        .AttrNames => 1u64
+        .AttrValues => 1u64
+        .HasAttr => 2u64
+        .GetAttr => 2u64
+        .HasContext => 1u64
+        .GetContext => 1u64
+        .AppendContext => 2u64
+        .UnsafeDiscardStringContext => 1u64
+        .UnsafeDiscardOutputDependency => 1u64
+        .AddDrvOutputDependencies => 1u64
+        .GetEnv => 1u64
+        .StorePath => 1u64
+        .StringLength => 1u64
+        .Substring => 3u64
+        .Map => 2u64
+        .IsFloat => 1u64
+        .IsPath => 1u64
+        .Floor => 1u64
+        .Ceil => 1u64
+        .ToString => 1u64
+        .AddErrorContext => 2u64
+        .Add => 2u64
+        .Sub => 2u64
+        .Mul => 2u64
+        .Div => 2u64
+        .BitAnd => 2u64
+        .BitOr => 2u64
+        .BitXor => 2u64
+        .LessThan => 2u64
+        .Elem => 2u64
+        .ConcatLists => 1u64
+        .ConcatMap => 2u64
+        .GenList => 2u64
+        .Filter => 2u64
+        .All => 2u64
+        .Any => 2u64
+        .FoldlPrime => 3u64
+        .ListToAttrs => 1u64
+        .RemoveAttrs => 2u64
+        .IntersectAttrs => 2u64
+        .CatAttrs => 2u64
+        .MapAttrs => 2u64
+        .Partition => 2u64
+        .GroupBy => 2u64
+        .ZipAttrsWith => 2u64
+        .Sort => 2u64
+        .ConcatStringsSep => 2u64
+        .ReplaceStrings => 3u64
+        .Match => 2u64
+        .Split => 2u64
+        .BaseNameOf => 1u64
+        .DirOf => 1u64
+        .CompareVersions => 2u64
+        .ParseDrvName => 1u64
+        .SplitVersion => 1u64
+        .HashString => 2u64
+        .ConvertHash => 1u64
+        .ToPath => 1u64
+        .Trace => 2u64
+        .TraceVerbose => 2u64
+        .Warn => 2u64
+        .Break => 1u64
+        .HashFile => 2u64
+        .FindFile => 2u64
+        .GenericClosure => 1u64
+        .Placeholder => 1u64
+        .FunctionArgs => 1u64
+        .ToJSON => 1u64
+        .FromJSON => 1u64
+        .FromTOML => 1u64
+        .UnsafeGetAttrPos => 2u64
+        .ToXML => 1u64
+        .ToFile => 2u64
+        .Derivation => 1u64
+        .DerivationStrict => 1u64
+        .PathExists => 1u64
+        .ReadFile => 1u64
+        .ReadFileType => 1u64
+        .ReadDir => 1u64
+        .ParseFlakeRef => 1u64
+        .FlakeRefToString => 1u64
+        .FilterSource => 2u64
+        .Path => 1u64
+        .Fetchurl => 1u64
+        .FetchTarball => 1u64
+        .FetchTree => 1u64
+        .Import => 1u64
+        .ScopedImport => 2u64
+    }
+}
+
+/// Returns the parent directory of `p` after trimming trailing slashes.
+pub fn path_parent_dir(p: str) -> str {
+    let bytes = std.bytes.of_str(p)
+    let bv = bytes.view_of()
+    let end = bv.len()
+    while end > 1u64 && bv[end - 1u64] == '/' {
+        end -= 1u64
+    }
+    nix_util.file_system.dir_of(p[0..end]) ?? "."
+}
+
+/// Resolves a Nix path literal `raw` relative to `base_dir`, canonicalizing absolute paths.
+pub fn resolve_nix_path(base_dir: str, raw: str) -> str {
+    if raw.starts_with("/") {
+        return raw.clone()
+    }
+    if base_dir.is_empty() || base_dir == "." {
+        return raw.clone()
+    }
+    let joined = if base_dir.ends_with("/") {
+        "${base_dir}${raw}"
+    } else {
+        "${base_dir}/${raw}"
+    }
+    if !joined.starts_with("/") {
+        return joined
+    }
+    let cp = nix_util.canon_path.parse(joined) catch {
+        nix_util.canon_path.BadCanonPath { .. } => { return joined }
+    }
+    cp.abs().clone()
+}
+
+/// Splits a colon-separated `NIX_PATH` environment string into a `LookupPath`.
+pub fn parse_nix_path_env(raw: str) -> nix_expr.search_path.LookupPath {
+    let parts = Vec.new<str>()
+    let bytes = std.bytes.of_str(raw)
+    let bv = bytes.view_of()
+    let start: u64 = 0u64
+    for i in 0..bv.len() {
+        if bv[i] == ':' {
+            if i > start {
+                parts.push(raw[start..i].clone())
+            }
+            start = i + 1u64
+        }
+    }
+    if bv.len() > start {
+        parts.push(raw[start..bv.len()].clone())
+    }
+    nix_expr.search_path.parse(parts)
+}
+
+/// Joins a search-path base directory with a matched suffix.
+pub fn join_lookup_candidate(base: str, suffix: str) -> str {
+    if suffix.is_empty() {
+        return base.clone()
+    }
+    if base.is_empty() {
+        return suffix.clone()
+    }
+    if base.ends_with("/") {
+        "${base}${suffix}"
+    } else {
+        "${base}/${suffix}"
+    }
+}
+
+/// Checks whether search-path element `elem` resolves `name` to an existing path.
+pub fn resolve_search_elem(
+    elem: nix_expr.search_path.Elem,
+    name: str,
+) -> Option<str> needs { std.sys.Fs } {
+    if elem.prefix.suffix_if_match(name) is .Some(suffix) {
+        let candidate = join_lookup_candidate(elem.path, suffix)
+        let exists = std.sys.Fs.exists(candidate) catch {
+            std.sys.IoError { .. } => false
+        }
+        if exists {
+            return .Some(candidate)
+        }
+    }
+    .None
+}
+
+/// Resolves a Nix search path name (e.g. `"foo"` or `"foo/sub.nix"`) against
+/// `lookup`, returning the first matching existing filesystem path.
+pub fn resolve_lookup_path(
+    lookup: nix_expr.search_path.LookupPath,
+    name: str,
+) -> Option<str> needs { std.sys.Fs } {
+    for i in 0..lookup.elements.len() {
+        if resolve_search_elem(lookup.elements[i], name) is .Some(found) {
+            return .Some(found)
+        }
+    }
+    .None
+}
+
+/// Formats an IEEE-754 float matching Nix's display rules (no trailing fractional zeros).
+pub fn fmt_nix_f64(x: f64) -> str {
+    if x == 0.0 {
+        return "0"
+    }
+    let abs_x = if x < 0.0 { -x } else { x }
+    if abs_x >= 1.0e15 {
+        return std.text.fmt_f64_sci(x, 0u64)
+    }
+    let floored = std.f64.floor(x)
+    if x == floored {
+        return "${x.to_i64()}"
+    }
+    let s = "${x}"
+    let bytes = std.bytes.of_str(s)
+    let bv = bytes.view_of()
+    let has_dot = for i in 0..bv.len() {
+        if bv[i] == '.' {
+            break true
+        }
+        if bv[i] == 'e' || bv[i] == 'E' {
+            break false
+        }
+    } else {
+        false
+    }
+    if !has_dot {
+        return s
+    }
+    let end = bv.len()
+    while end > 0u64 && bv[end - 1u64] == '0' {
+        end -= 1u64
+    }
+    if end > 0u64 && bv[end - 1u64] == '.' {
+        end -= 1u64
+    }
+    s[0..end].clone()
+}
