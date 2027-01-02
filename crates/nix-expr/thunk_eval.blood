@@ -461,7 +461,7 @@ pub struct Vm {
     priv fs_enabled: bool
     priv lookup_path: nix_expr.search_path.LookupPath
     priv thunks: Vec<ThunkState>
-    priv thunk_pos: std.BTreeMap<u32, (u32, nix_expr.lexer.Span)>
+    priv thunk_pos: std.Map<u32, (u32, nix_expr.lexer.Span)>
     priv envs: Vec<EnvFrame>
     priv drv_masked_hashes: std.BTreeMap<str, str>
     priv import_cache: std.BTreeMap<str, LazyVal>
@@ -3761,7 +3761,7 @@ pub fn new_vm_with_lookup(
         fs_enabled: fs_enabled,
         lookup_path: move lookup_path,
         thunks: Vec.new<ThunkState>(),
-        thunk_pos: std.BTreeMap.new<u32, (u32, nix_expr.lexer.Span)>(),
+        thunk_pos: std.Map.new<u32, (u32, nix_expr.lexer.Span)>(),
         envs: Vec.new<EnvFrame>(),
         drv_masked_hashes: std.BTreeMap.new<str, str>(),
         import_cache: std.BTreeMap.new<str, LazyVal>(),

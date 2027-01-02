@@ -179,6 +179,19 @@ After gating the self-hosting check (rebuild all 6 binaries identically) to `mai
 
 Local `scripts/test_suite.sh`: **`37s → 20s`** (parallel `coreutils` + `diff_fuzz`). `thunk_eval` `PrimOpId` O(1) enum jump table (PR #28, interleaved median of 11): `foldl'`+`isInt` **`12.12 ms → 8.68 ms` (`-28.4%`)**, `foldl'`+`+` **`6.04 ms → 5.65 ms` (`-6.5%`)**.
 
+PR #41 CI (`53281653307`, warm `v0.0.30` caches): `Detect Changes` `4s`, `Build Binaries` `1m07s`, `BloodyOS E2E` **`27s`**, `QEMU Boot` **`43s`**, `VM Tests` `49s`, `Checks & Nix Parity` **`1m18s`**, `Sanitizers (fuzz/ubsan/guard/asan)` `29s`/`53s`/`1m06s`/`1m09s`.
+
+### Blood `0.0.30` Mark-Set & Integer-Map Micro-Benchmarks (`n = 4,096`, `100` rounds, `--release`)
+
+| Data Structure | Time (`100` rounds) | Ratio / Decision |
+|---|---:|---|
+| `Vec<bool>` | `350 µs` | baseline |
+| `std.BitSet` | **`248 µs`** | **`1.4×` faster, `8×` denser — adopted in `daemon_server` GC `order_dead_for_delete`** |
+| `std.IdSet` | `380 µs` | `1.1×` slower than `Vec<bool>` for dense `N` — skipped |
+| `std.BTreeMap<u32, u64>` | `46,765 µs` | baseline |
+| `std.Map<u32, u64>` | **`1,982 µs`** | **`23.6×` faster — adopted for `thunk_eval.thunk_pos`** |
+| `Vec<Option<u64>>` | **`528 µs`** | **`88.6×` faster (dense tables only)** |
+
 ## Not Yet Benchmarked
 
 Large-tree filesystem I/O, BLAKE3 (`std.hash.Blake3`) vs C `libblake3`, Ed25519 vs OpenSSL, large `nixpkgs`-scale evaluation/GC, and `std.compress.zstd`.

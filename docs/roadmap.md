@@ -393,12 +393,15 @@ Single source of truth for active and recently closed work (updated in the same 
 - [x] **PR #35 (`feat/wsl-x86_64-dev`):** Added optional `wsl-x86_64-dev` target (`os/targets/wsl-x86_64-dev/config.blood`, `scripts/build_rootfs.sh`, `tests/os/run.sh --target wsl-x86_64-dev`) keeping base `wsl-x86_64` at `24M`. Bundles all 7 measured `glibc` FHS links (`/lib64/ld-linux-x86-64.so.2` + 6 `/lib/*.so`), `bash`, `git` (`libexec/git-core`), `node`, real `python3` (+ `libpython` + stdlib), `/usr/bin/env`, `/mnt/c`; reproducible (`156M`) and verified inside isolated chroot.
 - [x] **PR #36 (`feat/coreutils-patch-and-ci-tweak`):** Added pure-Blood `patch` applet via already-locked `pkg/diff` (`52 → 53` applets, `6` non-crypto host tools left), verified `105/105` checks under both default `sh` and `busybox 1.37.0 ash`, and gated the self-hosting check to `main`/nightly/`workflow_dispatch` (PR wall-clock dropped to **`2m57s`**, `os-e2e` **`31s`**, `build-bins` **`50s`**).
 - [x] **PR #37 (`perf/gc-kahn-toposort`):** Replaced `O(N²)` GC deletion ordering in `crates/nix-store-os/daemon_server.blood` (`order_dead_for_delete`) with `O(N log N + E)` Kahn's algorithm (`1` `query_referrers` call per dead path, deterministic cycle fallback).
+- [x] **PR #39 (`docs,ci`):** Rewrote `README.md` into a human-first landing page, aligned GitHub About, and renamed CI job display labels plainly.
+- [x] **PR #40 (`chore/de-jargon-and-align`):** Completed Round 2 de-jargon cleanup and fixed remaining count/version drift across `AGENTS.md`, `docs/`, `tests/README.md`, and `.agents/skills/`.
+- [x] **PR #41 (`feat/structured-init-logging`):** Wired zero-FFI `std.Log` + `pkg/log` into `bloody-init` and `bloody-switch` (`BLOODY_LOG`, `BLOODY_LOG_FORMAT`, default `warn`; `10/10` CI green, `BloodyOS E2E` `27s`).
 
 #### Open Queue (in order)
 - [ ] **Live Windows check — Antigravity-on-BloodyOS:** Import `bloodyos-wsl-x86_64-dev.tar.gz` via `wsl --import BloodyOS-Dev` on Windows and connect Antigravity directly; note upstream Blood gap (`std.sys.Command` lacks `stdin` inherit for `bloody-coreutils env` pipelines).
 - [x] **Structured init logging (`std.Log` + `pkg/log`, zero FFI):** Wired `log.Stderr` + `log.Filter.By` into `bloody-init` (incl. `supervisor.run_service_once` + `log.Ring` test) and `bloody-switch` via `BLOODY_LOG` (default `warn`) and `BLOODY_LOG_FORMAT=text|pretty|json|auto` (`pkg/time` skipped for base rootfs since `/usr/share/zoneinfo` is intentionally unbundled).
-- [ ] **Reuse unused Blood `pkg/*` & `std.*` (pure, non-frozen):**
-  - `std.IdSet` / `std.BitSet` / `std.arena` → benchmark faster visited/mark sets in `store_closure`, `daemon_server` GC, and `thunk_eval`.
+- [x] **Benchmark & adopt `std.BitSet` + `std.Map<u32, _>` (zero new deps):** `n = 4,096` × `100` rounds measured `std.BitSet` `1.4×` faster / `8×` denser than `Vec<bool>` (adopted in `daemon_server.blood` `order_dead_for_delete`), `std.IdSet` `1.1×` slower (skipped), and `std.Map<u32, _>` `23.6×` faster than `std.BTreeMap<u32, _>` (adopted for `thunk_eval.blood` `thunk_pos`).
+- [ ] **Optional `pkg/*` reuse (pure, non-frozen):**
   - `pkg/cache` *(optional, verify Nix eviction parity)* → replace `crates/nix-util/lru_cache.blood`.
   - `pkg/graph` *(optional, verify ordering parity)* → replace hand-written DAG/cycle/topo sort in `store_closure.blood`.
   - `pkg/config` *(optional)* → `.env`/TOML settings with secret redaction for daemon/OS config.
