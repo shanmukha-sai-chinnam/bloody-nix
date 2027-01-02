@@ -50,7 +50,7 @@ def count_builtins(root):
     path = os.path.join(root, "crates/nix-expr/thunk_eval.blood")
     with open(path, encoding="utf-8") as f:
         text = f.read()
-    reg = len(re.findall(r'register_primop\(mut vm, mut builtins, "[^"]+",', text))
+    reg = len(re.findall(r'register_primop\(mut vm, mut builtins, \.[A-Za-z0-9_]+\)', text))
     ins = len(re.findall(r'builtins\.insert\("[^"]+",', text))
     return reg + ins
 
