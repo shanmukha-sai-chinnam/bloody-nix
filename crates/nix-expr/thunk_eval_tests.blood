@@ -953,3 +953,65 @@ test "thunk_eval: builtins.parseFlakeRef and builtins.flakeRefToString match Nix
         assert is_type_error("builtins.flakeRefToString 42")
     }
 }
+
+test "thunk_eval: offline builtins.fetchurl, fetchTarball, fetchTree match Nix 2.35.6" {
+    provide { std.sys.SystemFs } {
+        let base = "/tmp"
+        let tmp = "/tmp/bnix-offline-fetch-test"
+        if std.sys.Fs.exists(tmp)? {
+            std.sys.Fs.remove_tree(tmp)?
+        }
+        std.sys.Fs.make_dir_all("${tmp}/pkg/topdir")?
+        std.sys.Fs.write("${tmp}/hi.txt", std.bytes.of_str("hello offline\n"))?
+        std.sys.Fs.write("${tmp}/pkg/topdir/a.txt", std.bytes.of_str("abc"))?
+
+        let url_out = eval_str_lazy_with_nix_path("builtins.fetchurl \"file://${tmp}/hi.txt\"", base, "")?
+        assert url_out == .Str { value: "/nix/store/93sr5scyjpfqzmbxkqy6whjxcpm80s06-hi.txt" }
+        let url_attr = eval_str_lazy_with_nix_path(
+            "builtins.fetchurl { url = \"file://${tmp}/hi.txt\"; name = \"custom\"; sha256 = \"sha256-Fy+cg7be9vREBpxkhVm8pfZEUeJ0zE4EUOhqxdeHGGk=\"; }",
+            base,
+            "",
+        )?
+        assert url_attr == .Str { value: "/nix/store/wfl1jbgj62clz7v7dcfaz5vw23cq5pa9-custom" }
+        assert is_thrown_with_nix_path("builtins.fetchurl { url = \"file://${tmp}/hi.txt\"; sha256 = \"sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\"; }", base, "")
+        assert is_thrown_with_nix_path("builtins.fetchurl \"https://example.com/a\"", base, "")
+
+        // Build an in-memory .tar.gz with single top-level directory `topdir/`
+        let tar_entries = Vec.new<nix_util.tar_writer.TarOutEntry>()
+        tar_entries.push(nix_util.tar_writer.TarOutEntry.dir("topdir"))
+        tar_entries.push(nix_util.tar_writer.TarOutEntry.file("topdir/a.txt", std.bytes.of_str("abc").view_of()))
+        let tar_raw = nix_util.tar_writer.create_tar_bytes(tar_entries.view_of())?
+        let gz = nix_util.compression.compress(.Gzip, tar_raw.view_of())?
+        std.sys.Fs.write("${tmp}/src.tar.gz", gz)?
+        let tb_out = eval_str_lazy_with_nix_path("builtins.fetchTarball \"file://${tmp}/src.tar.gz\"", base, "")?
+        assert tb_out == .Str { value: "/nix/store/lhk5x2aqdhn96yslqg2hg9qlyfj1y466-source" }
+        let tb_attr = eval_str_lazy_with_nix_path(
+            "builtins.fetchTarball { url = \"file://${tmp}/src.tar.gz\"; sha256 = \"sha256-frRO/a/HGh4KwCVZW3qJo36cqMPB92GxCPyRxMKwX54=\"; }",
+            base,
+            "",
+        )?
+        assert tb_attr == .Str { value: "/nix/store/lhk5x2aqdhn96yslqg2hg9qlyfj1y466-source" }
+        assert is_thrown_with_nix_path("builtins.fetchTarball { url = \"file://${tmp}/src.tar.gz\"; sha256 = \"sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\"; }", base, "")
+        assert is_thrown_with_nix_path("builtins.fetchTarball \"https://example.com/a.tar.gz\"", base, "")
+
+        let ft_out = eval_str_lazy_with_nix_path(
+            "let t = builtins.fetchTree { type = \"path\"; path = \"${tmp}/pkg/topdir\"; }; in { outPath = t.outPath; narHash = t.narHash; }",
+            base,
+            "",
+        )?
+        assert ft_out == .Attrs {
+            entries: [
+                ("narHash", .Str { value: "sha256-frRO/a/HGh4KwCVZW3qJo36cqMPB92GxCPyRxMKwX54=" }),
+                ("outPath", .Str { value: "/nix/store/lhk5x2aqdhn96yslqg2hg9qlyfj1y466-source" }),
+            ],
+        }
+        let ft_str = eval_str_lazy_with_nix_path("(builtins.fetchTree \"path:${tmp}/pkg/topdir\").outPath", base, "")?
+        assert ft_str == .Str { value: "/nix/store/lhk5x2aqdhn96yslqg2hg9qlyfj1y466-source" }
+        assert is_thrown_with_nix_path("builtins.fetchTree \"github:NixOS/nixpkgs\"", base, "")
+        assert is_thrown_with_nix_path("builtins.fetchTree { type = \"github\"; }", base, "")
+
+        if std.sys.Fs.exists(tmp)? {
+            std.sys.Fs.remove_tree(tmp)?
+        }
+    }
+}

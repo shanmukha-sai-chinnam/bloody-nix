@@ -173,6 +173,9 @@ pub enum PrimOpId {
     FlakeRefToString
     FilterSource
     Path
+    Fetchurl
+    FetchTarball
+    FetchTree
     Import
     ScopedImport
 }
@@ -279,6 +282,9 @@ pub fn PrimOpId.name(op: PrimOpId) -> str {
         .FlakeRefToString => "flakeRefToString"
         .FilterSource => "filterSource"
         .Path => "path"
+        .Fetchurl => "fetchurl"
+        .FetchTarball => "fetchTarball"
+        .FetchTree => "fetchTree"
         .Import => "import"
         .ScopedImport => "scopedImport"
     }
@@ -386,6 +392,9 @@ pub fn PrimOpId.arity(op: PrimOpId) -> u64 {
         .FlakeRefToString => 1u64
         .FilterSource => 2u64
         .Path => 1u64
+        .Fetchurl => 1u64
+        .FetchTarball => 1u64
+        .FetchTree => 1u64
         .Import => 1u64
         .ScopedImport => 2u64
     }
@@ -1015,7 +1024,7 @@ priv fn load_filtered_nar_node(
     }
 }
 
-priv fn eval_add_path(
+priv fn eval_add_path_full(
     mut vm: Vm,
     name: str,
     path: str,
@@ -1023,7 +1032,7 @@ priv fn eval_add_path(
     recursive: bool,
     expected_hash: Option<nix_util.hash.Hash>,
     span: nix_expr.lexer.Span,
-) -> LazyVal needs { std.sys.Fs } fails { LazyEvalError } {
+) -> (LazyVal, nix_util.hash.Hash) needs { std.sys.Fs } fails { LazyEvalError } {
     if name.is_empty() {
         fail .Thrown { message: "store path name cannot be empty" }
     }
@@ -1057,7 +1066,235 @@ priv fn eval_add_path(
     }
     let out_ctx = nix_expr.string_context.empty()
     out_ctx.insert(.Opaque { path: sp.clone() })
+    (mk_str(store.print_store_path(sp), out_ctx), computed)
+}
+
+priv fn eval_add_path(
+    mut vm: Vm,
+    name: str,
+    path: str,
+    filter_opt: Option<LazyVal>,
+    recursive: bool,
+    expected_hash: Option<nix_util.hash.Hash>,
+    span: nix_expr.lexer.Span,
+) -> LazyVal needs { std.sys.Fs } fails { LazyEvalError } {
+    let (val, _) = eval_add_path_full(mut vm, name, path, filter_opt, recursive, expected_hash, span)?
+    val
+}
+
+priv fn strip_file_url(url: str) -> Option<str> {
+    if url.starts_with("file://") {
+        let rest = url[7..url.len()].clone()
+        return .Some(rest)
+    }
+    if url.starts_with("/") {
+        return .Some(url.clone())
+    }
+    .None
+}
+
+priv fn detect_tar_algo(path: str) -> nix_util.compression_algo.CompressionAlgo {
+    if path.ends_with(".tar.gz") || path.ends_with(".tgz") {
+        return .Gzip
+    }
+    if path.ends_with(".tar.xz") || path.ends_with(".txz") {
+        return .Xz
+    }
+    if path.ends_with(".tar.zst") || path.ends_with(".tzst") {
+        return .Zstd
+    }
+    .None
+}
+
+priv fn parse_fetch_args(
+    mut vm: Vm,
+    builtin_name: str,
+    arg: LazyVal,
+    span: nix_expr.lexer.Span,
+) -> (str, Option<str>, Option<nix_util.hash.Hash>) needs { std.sys.Fs } fails { LazyEvalError } {
+    match arg {
+        .Str { bytes, .. } => (require_utf8(bytes.view_of(), builtin_name)?, .None, .None)
+        .Attrs { entries } => {
+            let pairs = entries.entries_cloned()
+            let url_opt: Option<str> = .None
+            let name_opt: Option<str> = .None
+            let expected_opt: Option<nix_util.hash.Hash> = .None
+            for i in 0u64..pairs.len() {
+                let (k, tid) = pairs[i]
+                if k == "url" {
+                    let (u, _) = coerce_str_with_ctx(force_whnf(mut vm, tid)?, span)?
+                    url_opt = .Some(u)
+                } else if k == "name" {
+                    let (n, _) = coerce_str_with_ctx(force_whnf(mut vm, tid)?, span)?
+                    name_opt = .Some(n)
+                } else if k == "sha256" {
+                    let (hs, _) = coerce_str_with_ctx(force_whnf(mut vm, tid)?, span)?
+                    let eh = nix_util.hash.parse_any(hs, .Some(.SHA256)) catch {
+                        err => { fail .Thrown { message: "builtins.${builtin_name}: invalid sha256 '${hs}': ${err}" } }
+                    }
+                    expected_opt = .Some(eh)
+                } else {
+                    fail .Thrown { message: "unsupported argument '${k}' to 'builtins.${builtin_name}'" }
+                }
+            }
+            let .Some(u) = url_opt else {
+                fail .AttrMissing { name: "url", line: span.line, col: span.col }
+            }
+            (u, name_opt, expected_opt)
+        }
+        other => fail .TypeError { expected: "string or set", got: other.type_name(), line: span.line, col: span.col }
+    }
+}
+
+priv fn eval_fetchurl(
+    mut vm: Vm,
+    arg: LazyVal,
+    span: nix_expr.lexer.Span,
+) -> LazyVal needs { std.sys.Fs } fails { LazyEvalError } {
+    if !vm.fs_enabled {
+        fail .Thrown { message: "filesystem access disabled in pure eval_str_lazy" }
+    }
+    let (url, name_opt, expected_opt) = parse_fetch_args(mut vm, "fetchurl", arg, span)?
+    let .Some(local_path) = strip_file_url(url) else {
+        fail .Thrown { message: "builtins.fetchurl: remote URL disabled in offline mode (TLS/HTTP frozen): '${url}'" }
+    }
+    let out_name = match name_opt {
+        .Some(n) => if n.is_empty() { nix_util.file_system.base_name_of(local_path) } else { n }
+        .None => nix_util.file_system.base_name_of(local_path)
+    }
+    eval_add_path(mut vm, out_name, local_path, .None, false, expected_opt, span)?
+}
+
+priv fn eval_fetch_tarball(
+    mut vm: Vm,
+    arg: LazyVal,
+    span: nix_expr.lexer.Span,
+) -> LazyVal needs { std.sys.Fs } fails { LazyEvalError } {
+    if !vm.fs_enabled {
+        fail .Thrown { message: "filesystem access disabled in pure eval_str_lazy" }
+    }
+    let (url, name_opt, expected_opt) = parse_fetch_args(mut vm, "fetchTarball", arg, span)?
+    let .Some(local_path) = strip_file_url(url) else {
+        fail .Thrown { message: "builtins.fetchTarball: remote URL disabled in offline mode (TLS/HTTP frozen): '${url}'" }
+    }
+    let raw = std.sys.Fs.read(local_path) catch {
+        err => { fail .Thrown { message: "builtins.fetchTarball: cannot read '${local_path}': ${err}" } }
+    }
+    let algo = detect_tar_algo(local_path)
+    let max_out = 128u64 * 1024u64 * 1024u64
+    let (acc, _) = nix_util.tarfile.unpack_tar_compressed_to_memory(algo, raw.view_of(), max_out) catch {
+        err => { fail .Thrown { message: "builtins.fetchTarball: ${err.message()}" } }
+    }
+    let root_cp = nix_util.canon_path.root()
+    let entries = acc.read_directory(root_cp) catch {
+        err => { fail .Thrown { message: "builtins.fetchTarball: ${err}" } }
+    }
+    if entries.len() == 1u64 {
+        if entries[0].entry_type is .Some(.Directory) {
+            root_cp.push(entries[0].name.as_str()) catch {
+                err => { fail .Thrown { message: "builtins.fetchTarball: ${err}" } }
+            }
+        }
+    }
+    let node = acc.get_nar_node(root_cp) catch {
+        err => { fail .Thrown { message: "builtins.fetchTarball: ${err}" } }
+    }
+    let computed = (nix_util.nar.hash_nar_node(node, .SHA256) catch {
+        err => { fail .Thrown { message: "builtins.fetchTarball: ${err}" } }
+    }).hash
+    if expected_opt is .Some(eh) {
+        if computed != eh {
+            fail .Thrown { message: "hash mismatch in file downloaded from '${url}': expected ${eh.to_str(.SRI, true)}, got ${computed.to_str(.SRI, true)}" }
+        }
+    }
+    let out_name = match name_opt {
+        .Some(n) => if n.is_empty() { "source" } else { n }
+        .None => "source"
+    }
+    let store = nix_store.store_dir_config.default_config()
+    let sp = store.make_fixed_output_path(out_name, .NixArchive, computed, nix_store.content_address.empty_refs()) catch {
+        err => { fail .Thrown { message: "${err.message()}" } }
+    }
+    let out_ctx = nix_expr.string_context.empty()
+    out_ctx.insert(.Opaque { path: sp.clone() })
     mk_str(store.print_store_path(sp), out_ctx)
+}
+
+priv fn eval_fetch_tree(
+    mut vm: Vm,
+    arg: LazyVal,
+    span: nix_expr.lexer.Span,
+) -> LazyVal needs { std.sys.Fs } fails { LazyEvalError } {
+    if !vm.fs_enabled {
+        fail .Thrown { message: "filesystem access disabled in pure eval_str_lazy" }
+    }
+    let local_path_opt: Option<str> = .None
+    let expected_opt: Option<nix_util.hash.Hash> = .None
+    match arg {
+        .Str { bytes, .. } => {
+            let raw = require_utf8(bytes.view_of(), "fetchTree")?
+            if raw.starts_with("path:") {
+                let p = raw[5..raw.len()].clone()
+                local_path_opt = .Some(p)
+            } else if strip_file_url(raw) is .Some(p) {
+                local_path_opt = .Some(p)
+            } else {
+                let fref = nix_util.flake_ref.parse(raw) catch {
+                    err => { fail .Thrown { message: "builtins.fetchTree: ${err.message()}" } }
+                }
+                if fref.attrs.get_cloned("type") == .Some("path") {
+                    if fref.attrs.get_cloned("path") is .Some(p) {
+                        local_path_opt = .Some(p)
+                    } else {
+                        fail .AttrMissing { name: "path", line: span.line, col: span.col }
+                    }
+                } else {
+                    fail .Thrown { message: "builtins.fetchTree: remote URL disabled in offline mode (TLS/HTTP frozen): '${raw}'" }
+                }
+            }
+        }
+        .Attrs { entries } => {
+            let pairs = entries.entries_cloned()
+            let kind_opt: Option<str> = .None
+            for i in 0u64..pairs.len() {
+                let (k, tid) = pairs[i]
+                if k == "type" {
+                    let (t, _) = coerce_str_with_ctx(force_whnf(mut vm, tid)?, span)?
+                    kind_opt = .Some(t)
+                } else if k == "path" {
+                    let (p, _) = coerce_str_with_ctx(force_whnf(mut vm, tid)?, span)?
+                    local_path_opt = .Some(p)
+                } else if k == "narHash" {
+                    let (hs, _) = coerce_str_with_ctx(force_whnf(mut vm, tid)?, span)?
+                    let eh = nix_util.hash.parse_any(hs, .Some(.SHA256)) catch {
+                        err => { fail .Thrown { message: "builtins.fetchTree: invalid narHash '${hs}': ${err}" } }
+                    }
+                    expected_opt = .Some(eh)
+                } else if k == "lastModified" || k == "lastModifiedDate" || k == "revCount" {
+                    let _ = force_whnf(mut vm, tid)?
+                } else {
+                    fail .Thrown { message: "builtins.fetchTree: unsupported attribute '${k}' in offline mode" }
+                }
+            }
+            let .Some(kind) = kind_opt else {
+                fail .AttrMissing { name: "type", line: span.line, col: span.col }
+            }
+            if kind != "path" {
+                fail .Thrown { message: "builtins.fetchTree: remote type '${kind}' disabled in offline mode (TLS/HTTP frozen)" }
+            }
+        }
+        other => fail .TypeError { expected: "string or set", got: other.type_name(), line: span.line, col: span.col }
+    }
+    let .Some(p) = local_path_opt else {
+        fail .AttrMissing { name: "path", line: span.line, col: span.col }
+    }
+    let (out_path_val, computed) = eval_add_path_full(mut vm, "source", p, .None, true, expected_opt, span)?
+    let out = std.BTreeMap.new<str, ThunkId>()
+    let _ = out.insert("outPath", alloc_val(mut vm, out_path_val))
+    let _ = out.insert("narHash", alloc_val(mut vm, mk_str_plain(computed.to_str(.SRI, true))))
+    let _ = out.insert("lastModified", alloc_val(mut vm, .Int { value: 0i64 }))
+    let _ = out.insert("lastModifiedDate", alloc_val(mut vm, mk_str_plain("19700101000000")))
+    .Attrs { entries: out }
 }
 
 priv fn apply_primop(
@@ -2617,6 +2854,18 @@ priv fn apply_primop(
             }
             return eval_add_path(mut vm, out_name, p, filter_opt, recursive, expected_opt, span)?
         }
+        .Fetchurl => {
+            let av = force_whnf(mut vm, args[0])?
+            return eval_fetchurl(mut vm, av, span)?
+        }
+        .FetchTarball => {
+            let av = force_whnf(mut vm, args[0])?
+            return eval_fetch_tarball(mut vm, av, span)?
+        }
+        .FetchTree => {
+            let av = force_whnf(mut vm, args[0])?
+            return eval_fetch_tree(mut vm, av, span)?
+        }
         .ScopedImport => {
             let sv = force_whnf(mut vm, args[0])?
             let .Attrs { entries: scope_entries } = sv else {
@@ -3620,6 +3869,9 @@ pub fn new_vm_with_lookup(
     register_primop(mut vm, mut builtins, .FlakeRefToString)
     register_primop(mut vm, mut builtins, .FilterSource)
     register_primop(mut vm, mut builtins, .Path)
+    register_primop(mut vm, mut builtins, .Fetchurl)
+    register_primop(mut vm, mut builtins, .FetchTarball)
+    register_primop(mut vm, mut builtins, .FetchTree)
     register_primop(mut vm, mut builtins, .Import)
     register_primop(mut vm, mut builtins, .ScopedImport)
     let _ = builtins.insert("storeDir", alloc_val(mut vm, mk_str_plain("/nix/store")))
