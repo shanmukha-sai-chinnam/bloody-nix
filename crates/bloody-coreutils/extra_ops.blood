@@ -1085,3 +1085,150 @@ pub fn split_xargs_tokens(input: [u8], nul_sep: bool) -> Vec<str> {
     }
     out
 }
+
+/// Parsed options for `patch` (single-file unified diffs via `pkg/diff`).
+@derive(Eq, Show)
+pub struct PatchOpts {
+    pub input_file: Option<str>
+    pub output_file: Option<str>
+    pub strip_level: u64
+    pub silent: bool
+    pub show_version: bool
+}
+
+/// Parses flags for `patch [-i file] [-o out] [-pN|-p N] [-s|--silent] [--version|-v] [file]`.
+pub fn parse_patch_flags(args: [str]) -> (PatchOpts, Option<str>) fails { bloody_coreutils.ops.CoreError } {
+    let opts = PatchOpts {
+        input_file: .None,
+        output_file: .None,
+        strip_level: 0u64,
+        silent: false,
+        show_version: false,
+    }
+    let target: Option<str> = .None
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "--" {
+            if i + 1u64 < args.len() {
+                target = .Some(args[i + 1u64].clone())
+            }
+            if i + 2u64 < args.len() {
+                fail invalid_arg("patch: unexpected extra operand '${args[i + 2u64]}'")
+            }
+            break
+        } else if a == "--version" || a == "-v" {
+            opts.show_version = true
+        } else if a == "-s" || a == "--silent" || a == "--quiet" {
+            opts.silent = true
+        } else if a == "-i" || a == "--input" {
+            if i + 1u64 >= args.len() {
+                fail invalid_arg("patch: -i requires a filename")
+            }
+            opts.input_file = .Some(args[i + 1u64].clone())
+            i += 1u64
+        } else if a == "-o" || a == "--output" {
+            if i + 1u64 >= args.len() {
+                fail invalid_arg("patch: -o requires a filename")
+            }
+            opts.output_file = .Some(args[i + 1u64].clone())
+            i += 1u64
+        } else if a == "-p" || a == "--strip" {
+            if i + 1u64 >= args.len() {
+                fail invalid_arg("patch: -p requires a non-negative integer")
+            }
+            let .Some(n) = nix_util.util.string_to_u64(args[i + 1u64]) else {
+                fail invalid_arg("patch: invalid strip count '${args[i + 1u64]}'")
+            }
+            opts.strip_level = n
+            i += 1u64
+        } else if a.starts_with("-p") && a.len() > 2u64 {
+            let num_s = a[2u64..a.len()].clone()
+            let .Some(n) = nix_util.util.string_to_u64(num_s) else {
+                fail invalid_arg("patch: invalid strip count '${num_s}'")
+            }
+            opts.strip_level = n
+        } else if a.starts_with("-") && a.len() > 1u64 {
+            fail invalid_arg("patch: unsupported option '${a}'")
+        } else {
+            if target is .Some(_) {
+                fail invalid_arg("patch: unexpected extra operand '${a}'")
+            }
+            target = .Some(a.clone())
+        }
+        i += 1u64
+    }
+    (opts, target)
+}
+
+/// Strips `strip_n` leading slash-delimited components from a patch header path.
+pub fn strip_patch_prefix(path: str, strip_n: u64) -> str fails { bloody_coreutils.ops.CoreError } {
+    let bv = std.bytes.of_str(path).view_of()
+    // Stop at tab (timestamp separator in unified diff headers).
+    let end = bv.len()
+    for i in 0u64..bv.len() {
+        if bv[i] == 9u8 {
+            end = i
+            break
+        }
+    }
+    let clean = path[0u64..end].clone()
+    let cb = std.bytes.of_str(clean).view_of()
+    let pos: u64 = 0u64
+    let stripped: u64 = 0u64
+    while stripped < strip_n {
+        while pos < cb.len() && cb[pos] != 47u8 {
+            pos += 1u64
+        }
+        if pos >= cb.len() {
+            fail invalid_arg("patch: cannot strip ${strip_n} components from '${clean}'")
+        }
+        while pos < cb.len() && cb[pos] == 47u8 {
+            pos += 1u64
+        }
+        stripped += 1u64
+    }
+    let out = clean[pos..cb.len()].clone()
+    if out.is_empty() || out.starts_with("../") || out.contains("/../") || out == ".." {
+        fail invalid_arg("patch: unsafe target path '${out}'")
+    }
+    out
+}
+
+/// Extracts the target filename from a unified diff header (`+++ ` line).
+pub fn extract_patch_target(patch: [u8], strip_n: u64) -> Option<str> fails { bloody_coreutils.ops.CoreError } {
+    let rows = diff.patch_rows(patch)
+    loop {
+        match diff.PatchRows.next(mut rows) {
+            .None => { return .None }
+            .Some(row) => match row {
+                .NewFile { label, .. } => {
+                    let buf = std.bytes.Bytes.new()
+                    buf.push_bytes(patch[label.start..label.end])
+                    let s = buf.into_str_lossy()
+                    if s == "/dev/null" {
+                        continue
+                    }
+                    return .Some(strip_patch_prefix(s, strip_n)?)
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Applies a single-file unified diff using `pkg/diff`.
+pub fn apply_patch_bytes(base: [u8], patch: [u8]) -> Vec<u8> fails { bloody_coreutils.ops.CoreError } {
+    let res = diff.apply_unified(base, patch) catch {
+        diff.PatchError.NotAPatch => { fail invalid_arg("patch: input is not a unified diff") }
+        diff.PatchError.BadHunk { at } => { fail invalid_arg("patch: malformed hunk near line ${at}") }
+        diff.PatchError.Mismatch { at } => { fail invalid_arg("patch: hunk failed to apply near line ${at}") }
+        diff.PatchError.MultiFile { at } => { fail invalid_arg("patch: multi-file patches not yet supported (line ${at})") }
+    }
+    let out = Vec.with_capacity<u8>(res.len())
+    let rv = res.view_of()
+    for i in 0u64..rv.len() {
+        out.push(rv[i])
+    }
+    out
+}

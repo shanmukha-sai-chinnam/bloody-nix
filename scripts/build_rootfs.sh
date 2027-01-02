@@ -205,7 +205,7 @@ fi
 # (cp/cat/rm/grep/sed/find/xargs/xz/zstd/diff/cmp/which are symlinked to bloody-coreutils above).
 for tool in \
   awk bzip2 \
-  patch less ps free jq nano \
+  less ps free jq nano \
   curl ip ssh openssl; do
   if [[ -e "$BIN_DIR/$tool" || -L "$BIN_DIR/$tool" ]]; then
     continue
