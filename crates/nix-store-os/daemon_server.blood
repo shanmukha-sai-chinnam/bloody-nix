@@ -1134,39 +1134,80 @@ priv fn order_dead_for_delete(
     snap: nix_store.store_db.StoreDb,
     dead: [str],
 ) -> Vec<str> {
-    let remaining = std.BTreeMap.new<str, bool>()
+    // Sort + dedup via BTreeMap to match prior deterministic ordering.
+    let idx_map = std.BTreeMap.new<str, u64>()
     for i in 0..dead.len() {
-        let _ = remaining.insert(dead[i].clone(), true)
+        let _ = idx_map.insert(dead[i].clone(), 0u64)
     }
-    let ordered = Vec.with_capacity<str>(dead.len())
-    while !remaining.is_empty() {
-        let ents = remaining.entries_cloned()
-        let picked: Option<str> = .None
-        for i in 0..ents.len() {
-            let candidate = ents[i].0
-            let sp_opt = snap.store_cfg.maybe_parse_store_path(candidate)
-            let blocked = match sp_opt {
-                .None => false
-                .Some(sp) => {
-                    let refs = snap.query_referrers(sp)
-                    for j in 0..refs.len() {
-                        if refs[j] != candidate && remaining.contains(refs[j]) {
-                            break true
-                        }
-                    } else {
-                        false
+    let ents = idx_map.entries_cloned()
+    let n = ents.len()
+    let nodes = Vec.with_capacity<str>(n)
+    let id_of = std.BTreeMap.new<str, u64>()
+    for i in 0..n {
+        nodes.push(ents[i].0.clone())
+        let _ = id_of.insert(ents[i].0.clone(), i)
+    }
+    // Build referrer -> referenced edges once: O(N log N + E) instead of O(N^2).
+    let in_deg = Vec.with_capacity<u64>(n)
+    let emitted = Vec.with_capacity<bool>(n)
+    let children = Vec.with_capacity<Vec<u64>>(n)
+    for _ in 0..n {
+        in_deg.push(0u64)
+        emitted.push(false)
+        children.push(Vec.new<u64>())
+    }
+    for i in 0..n {
+        if snap.store_cfg.maybe_parse_store_path(nodes[i]) is .Some(sp) {
+            let refs = snap.query_referrers(sp)
+            for j in 0..refs.len() {
+                if refs[j] != nodes[i] {
+                    if id_of.get_cloned(refs[j]) is .Some(ri) {
+                        children[ri].push(i)
+                        in_deg[i] += 1u64
                     }
                 }
             }
-            if !blocked {
-                picked = .Some(candidate.clone())
+        }
+    }
+    let queue = Vec.with_capacity<u64>(n)
+    for i in 0..n {
+        if in_deg[i] == 0u64 {
+            queue.push(i)
+        }
+    }
+    let ordered = Vec.with_capacity<str>(n)
+    let head: u64 = 0u64
+    let scan: u64 = 0u64
+    while ordered.len() < n {
+        let next_idx: u64 = if head < queue.len() {
+            let q = queue[head]
+            head += 1u64
+            q
+        } else {
+            // Cycle fallback: pick first un-emitted dead path.
+            while scan < n && emitted[scan] {
+                scan += 1u64
+            }
+            if scan >= n {
                 break
             }
+            scan
         }
-        // Fallback for reference cycles among dead paths.
-        let next = picked ?? ents[0].0.clone()
-        let _ = remaining.remove(next)
-        ordered.push(next)
+        if emitted[next_idx] {
+            continue
+        }
+        emitted[next_idx] = true
+        ordered.push(nodes[next_idx].clone())
+        let kids = children[next_idx].view_of()
+        for k in 0..kids.len() {
+            let ci = kids[k]
+            if !emitted[ci] && in_deg[ci] > 0u64 {
+                in_deg[ci] -= 1u64
+                if in_deg[ci] == 0u64 {
+                    queue.push(ci)
+                }
+            }
+        }
     }
     ordered
 }
