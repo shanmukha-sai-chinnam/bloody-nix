@@ -33,6 +33,7 @@ env:
 
 jobs:
   changes:
+    name: Detect Changes
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -63,6 +64,7 @@ jobs:
           fi
 
   build-bins:
+    name: Build Binaries
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -108,6 +110,7 @@ jobs:
           if-no-files-found: error
 
   verify:
+    name: Checks & Nix Parity
     needs: [build-bins]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -162,6 +165,7 @@ jobs:
           key: blood-objs-${{ runner.os }}-${{ env.BLOOD_VERSION }}-verify-${{ hashFiles('package.lock') }}-${{ github.sha }}
 
   vm-tests:
+    name: VM Tests
     needs: [changes]
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
@@ -212,7 +216,7 @@ jobs:
             cmd: blood test --engine native --release --asan
           - lane: fuzz
             cmd: blood test --engine vm -k "fuzz:"
-    name: sanitizers (${{ matrix.lane }})
+    name: Sanitizers (${{ matrix.lane }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -243,6 +247,7 @@ jobs:
           key: blood-objs-${{ runner.os }}-${{ env.BLOOD_VERSION }}-${{ matrix.lane }}-${{ hashFiles('package.lock') }}-${{ github.sha }}
 
   os-e2e:
+    name: BloodyOS E2E
     needs: [build-bins]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -282,11 +287,12 @@ jobs:
       - name: Run BloodyOS E2E suite (determinism, parity, chaos switch/gc, chroot)
         run: ./tests/os/run.sh --prebuilt-dir /tmp/bnix-prebuilt
 
-      - name: Run 6/6 bit-for-bit double-bootstrap self-hosting check
+      - name: Verify self-hosting (rebuild all 6 binaries identically)
         if: github.event_name != 'pull_request'
         run: ./scripts/bootstrap_check.sh --prebuilt-dir /tmp/bnix-prebuilt
 
   qemu-boot:
+    name: QEMU Boot
     needs: [build-bins]
     runs-on: ubuntu-latest
     timeout-minutes: 10

@@ -232,14 +232,9 @@ def main():
         os.path.join(root, "README.md"),
         [
             (
-                "Highlights summary",
-                r"- \*\*\d+ modules · \d+ / \d+ library tests\*\* .*?, `\d+` builtins",
-                f"- **{total_m} modules · {total_t} / {total_t} library tests** across {crate_n} library crates (`nix_util`, `nix_util_os`, `nix_store`, `nix_store_os`, `nix_expr`, `nix_builder`, `nix_fetchers`), `{builtin_n}` builtins",
-            ),
-            (
-                "Phase 6 row",
-                r"\| Phase 6 \| .*? \| \d+ modules · \d+ / \d+ tests \|",
-                f"| Phase 6 | {phase6_summary} | {total_m} modules · {total_t} / {total_t} tests |",
+                "At a Glance summary",
+                r"- \*\*\d+ modules · \d+ / \d+ library tests\*\* · \*\*\d+ builtins\*\*",
+                f"- **{total_m} modules · {total_t} / {total_t} library tests** · **{builtin_n} builtins**",
             ),
         ],
         write,
