@@ -79,19 +79,49 @@ Download `bloodyos-wsl-x86_64.tar.gz` from [Releases](https://github.com/shanmuk
 ./scripts/bootstrap_check.sh                    # Self-hosting check: rebuild all 6 binaries inside BloodyOS and verify identical SHA-256 checksums
 ```
 
-The base tarball (`24 MB`, reproducible) self-builds generation 1 via `bloody-switch rebuild` and bundles all 6 Blood binaries (incl. `61` `bloody-coreutils` applets), declarative `/etc` (12 files incl. `services.tsv`, `fstab`, `nsswitch.conf`, `profile` with `SSL_CERT_FILE`, `generateResolvConf = true`, CA bundle), `/share/bloody/os/`, static `busybox` `/bin/sh`, `mount`, GNU `coreutils`, `nano`, `curl`, `ip`, `ssh`, `openssl`, glibc NSS DNS libs, and runtime ELF libs. For headless dev servers (such as Antigravity), build `--target wsl-x86_64-dev` (`156 MB`, adds `bash`, `git`, `node`, `python3`, `/usr/bin/env`, `/mnt/c`, and glibc FHS loader links).
+The base tarball (`24 MB`, reproducible) self-builds generation 1 via `bloody-switch rebuild` and bundles all 6 Blood binaries (incl. `61` `bloody-coreutils` applets), declarative `/etc` (12 files incl. `services.tsv`, `fstab`, `nsswitch.conf`, `profile` with `SSL_CERT_FILE`, `generateResolvConf = true`, CA bundle), `/share/bloody/os/`, static `busybox` `/bin/sh`, `mount`, GNU `coreutils`, `nano`, `curl`, `ip`, `ssh`, `openssl`, glibc NSS DNS libs, and runtime ELF libs. For headless dev servers (such as Antigravity), build `--target wsl-x86_64-dev` (`154 MB`, adds `bash`, `git`, `node`, `python3`, `/usr/bin/env`, `/mnt/c`, and glibc FHS loader links).
 
-### Import & Verify (Windows PowerShell)
+### Import & Verify Base `BloodyOS` (Windows PowerShell)
+
+Download to `$HOME\Downloads` (avoids `curl: (23)` write errors if PowerShell starts in `C:\WINDOWS\System32`):
 
 ```powershell
-wsl --import BloodyOS C:\BloodyOS .\bloodyos-wsl-x86_64.tar.gz
+curl.exe -fsSL -o "$HOME\Downloads\bloodyos-wsl-x86_64.tar.gz" `
+  https://github.com/shanmukha-sai-chinnam/bloody-nix/releases/latest/download/bloodyos-wsl-x86_64.tar.gz
+wsl --import BloodyOS C:\BloodyOS "$HOME\Downloads\bloodyos-wsl-x86_64.tar.gz"
 wsl -d BloodyOS
 ```
 
-Quick smoke test inside BloodyOS:
+### Build & Import `BloodyOS-Dev` (WSL2 dev image for Antigravity)
+
+`bloodyos-wsl-x86_64-dev.tar.gz` is built locally (not published in Releases) so the base tarball stays `24 MB`.
+
+```sh
+# 1. In NixOS-WSL (rebuild after upgrading bloody-nix):
+nix develop --command ./scripts/build_rootfs.sh --target wsl-x86_64-dev --out dist/os
+```
+
+```powershell
+# 2. In Windows PowerShell (unregister first when replacing an older import):
+wsl --unregister BloodyOS-Dev   # only if already imported
+wsl --import BloodyOS-Dev C:\BloodyOS-Dev \\wsl.localhost\NixOS\home\<user>\bnix\dist\os\bloodyos-wsl-x86_64-dev.tar.gz
+wsl -d BloodyOS-Dev
+```
+
+### Smoke Test Inside BloodyOS / BloodyOS-Dev
+
+Declarative OS files live under `/etc/` (and `/share/bloody/os/`). `bloody-coreutils` uses `--version` or `-V` (not `-v`).
 
 ```sh
 . /etc/profile
+bloody-coreutils --version
+bloody-coreutils --list-applets | wc -w          # expect: 61
+printf 'a:10\nb:20\n' | awk -F: '{ s += $2 } END { print s }'
+printf 'hello\n' | bzip2 -c | bzcat
+printf 'one\ntwo\n' | less -N
+free -h && ps -e | head -n 5
+printf '{"ok":true}\n' | jq -r '.ok'
+
 bloody-switch list-generations
 bloody-switch rebuild --store /tmp/s --profile /tmp/p/system --current /tmp/cur --etc /tmp/etc --native wsl-x86_64
 curl -fsSI https://github.com | head -n 3
@@ -102,7 +132,9 @@ bloody-switch rollback --profile /tmp/p/system --current /tmp/cur --etc /tmp/etc
 rm -rf /tmp/s /tmp/p /tmp/cur /tmp/etc
 ```
 
-Remove afterward (from PowerShell): `wsl --unregister BloodyOS`.
+On `BloodyOS-Dev`, also confirm the dev closure: `bash --version && git --version && node --version && python3 --version && ls -ld /mnt/c /lib64/ld-linux-x86-64.so.2`.
+
+Remove afterward (from PowerShell): `wsl --unregister BloodyOS` (or `wsl --unregister BloodyOS-Dev`).
 
 ## BloodyOS on QEMU
 

@@ -41,10 +41,12 @@ Measured on NixOS-WSL (`--release --lto thin`, cold process startup + execution;
 
 ## Try It
 
-On Windows PowerShell (grab `bloodyos-wsl-x86_64.tar.gz` from [Releases](https://github.com/shanmukha-sai-chinnam/bloody-nix/releases/latest)):
+On Windows PowerShell (downloads `bloodyos-wsl-x86_64.tar.gz` from [Releases](https://github.com/shanmukha-sai-chinnam/bloody-nix/releases/latest) into `$HOME\Downloads` so it works even from `C:\WINDOWS\System32`):
 
 ```powershell
-wsl --import BloodyOS C:\BloodyOS .\bloodyos-wsl-x86_64.tar.gz
+curl.exe -fsSL -o "$HOME\Downloads\bloodyos-wsl-x86_64.tar.gz" `
+  https://github.com/shanmukha-sai-chinnam/bloody-nix/releases/latest/download/bloodyos-wsl-x86_64.tar.gz
+wsl --import BloodyOS C:\BloodyOS "$HOME\Downloads\bloodyos-wsl-x86_64.tar.gz"
 wsl -d BloodyOS
 ```
 
