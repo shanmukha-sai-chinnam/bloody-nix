@@ -34,6 +34,5 @@ jobs:
           acl-audit: 'true'
           sarif: 'nether-ward.sarif'
           upload-sarif: 'true'
-          # Non-blocking until baseline suppresses known regex false positives
-          # (e.g. rm -rf /tmp/*, env:-bound GH context vars, doc ../../ snippets).
+          # Non-blocking until a baseline suppresses known regex false positives.
           fail-on-critical: 'false'
