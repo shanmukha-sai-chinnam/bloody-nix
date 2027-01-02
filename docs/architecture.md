@@ -34,6 +34,7 @@ bloody-nix/
 ├── .github/workflows/
 │   ├── blood-release-watch.yml
 │   ├── ci.yml
+│   ├── nether-ward.yml
 │   └── release.yml
 ├── scripts/
 │   ├── check.sh

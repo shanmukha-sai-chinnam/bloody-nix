@@ -12,3 +12,15 @@ Include:
 - Commit SHA and Blood toolchain version (`blood --version`)
 - Minimal reproducing input or test case
 - Expected behavior (e.g., `nix 2.35.6` / RFC output) vs observed output
+
+## Unaudited Cryptography & TLS Surface
+
+Upstream Blood (`.github/SECURITY.md`) marks pure-Blood `std.crypto.*`, `std.hash.Blake3`, and `*.Unaudited` unaudited (tracking roadmap: `anomalyco/blood#10317`). In `bloody-nix`, those primitives are currently used in exactly three modules:
+
+- `crates/nix-util/crypto.blood` — `std.crypto.ed25519_{verify_bytes,public,keygen,sign_bytes}`
+- `crates/nix-util/hash.blood` — `std.crypto.{md5,sha1,sha256,sha512}` and `std.hash.Blake3`
+- `crates/nix-store/named_key.blood` — `std.crypto.ed25519_{verify_bytes,public,sign_bytes}`
+
+No `pkg/{crypto,tls,jwt,bls,kzg,merkle,secp256k1}` packages are imported. Adding or swapping crypto/TLS backends (including upstream's AWS-LC `crypto.awslc` / `tls.awslc` bindings, `anomalyco/blood#12067`) is frozen until explicitly approved.
+
+Runtime TLS/network boundaries in BloodyOS remain delegated to system `curl`, `openssl`, and `ssh`.

@@ -130,7 +130,11 @@ pick_shell() {
     return 0
   fi
   local cand
-  for cand in $(compgen -G '/nix/store/*-busybox-*/bin/busybox' | LC_ALL=C sort || true); do
+  local -a cands=()
+  shopt -s nullglob
+  cands=(/nix/store/*-busybox-*/bin/busybox)
+  shopt -u nullglob
+  for cand in $(printf '%s\n' "${cands[@]}" | LC_ALL=C sort); do
     if [[ -x "$cand" ]] && ! ldd "$cand" >/dev/null 2>&1; then
       printf '%s\n' "$cand"
       return 0
@@ -168,7 +172,11 @@ pick_mount() {
       return 0
     fi
   fi
-  for cand in $(compgen -G '/nix/store/*-util-linux-*-mount/bin/mount' | LC_ALL=C sort || true); do
+  local -a mount_cands=()
+  shopt -s nullglob
+  mount_cands=(/nix/store/*-util-linux-*-mount/bin/mount)
+  shopt -u nullglob
+  for cand in $(printf '%s\n' "${mount_cands[@]}" | LC_ALL=C sort); do
     if [[ -r "$cand" && -x "$cand" ]]; then
       printf '%s\n' "$cand"
       return 0
@@ -189,7 +197,10 @@ done
 
 # Bundle multi-call GNU coreutils (ls, cat, id, uname, env, mkdir, ...) when present.
 COREUTILS_BIN=""
-for cand in $(compgen -G '/nix/store/*-coreutils-[0-9]*/bin/coreutils' | LC_ALL=C sort || true); do
+shopt -s nullglob
+COREUTILS_CANDS=(/nix/store/*-coreutils-[0-9]*/bin/coreutils)
+shopt -u nullglob
+for cand in $(printf '%s\n' "${COREUTILS_CANDS[@]}" | LC_ALL=C sort); do
   if [[ -r "$cand" && -x "$cand" ]]; then
     COREUTILS_BIN="$cand"
     break

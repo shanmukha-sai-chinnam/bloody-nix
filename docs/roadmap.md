@@ -402,6 +402,8 @@ Single source of truth for active and recently closed work (updated in the same 
 - [x] **PR #45 (`feat/coreutils-bzip2-less`):** Added pure-Blood `bzip2`/`bunzip2`/`bzcat` (also wired into `nix_util.compression`) and `less`, added `--help`/`-h` to compression applets, pruned from `scripts/build_rootfs.sh` (`57 → 61` applets, `111/111` checks; `10/10` CI green).
 - [x] **PR #46 (`refactor/extract-daemon-gc`):** Extracted `daemon_gc.blood` out of `daemon_server.blood` (`2,154 → 1,930` lines; `10/10` CI green).
 - [x] **PR #47 (`refactor/extract-thunk-helpers`):** Extracted `PrimOpId`, path/`NIX_PATH`, and `fmt_nix_f64` helpers into `thunk_helpers.blood` (`3,963 → 3,500` lines; `10/10` CI green).
+- [x] **PR #48 (`docs/roadmap-upstream-blood-intel`):** Folded verified `anomalyco/blood` (`dev`) findings and watchlist table into `docs/roadmap.md` (`sync_stats.py --check` green).
+- [x] **PR #49 (`fix/audit-low-items`):** Tightened `bzip2.blood` `max_out` overflow guard and replaced 6 `bloody-switch` test catch-alls with `?` (`10/10` CI green).
 
 #### Open Queue (in order)
 - [ ] **Live Windows check — Antigravity-on-BloodyOS:** Import `bloodyos-wsl-x86_64-dev.tar.gz` via `wsl --import BloodyOS-Dev` on Windows and connect Antigravity directly; upstream Blood gap tracked at `anomalyco/blood#3224` (`std.sys.Process` lacks streaming `stdin`/`stdout`/`stderr` pipes for `bloody-coreutils env` pipelines; see also `#9956`).

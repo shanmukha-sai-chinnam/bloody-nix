@@ -104,7 +104,10 @@ if [[ "$CLANG_REAL" == /nix/store/* ]] && command -v nix-store >/dev/null 2>&1; 
     fi
   done
   # Ensure /lib64/ld-linux-x86-64.so.2 and glibc DT_NEEDED libs exist inside the chroot for the blood binary.
-  GLIBC_LD="$(compgen -G "$STAGE1/nix/store/*-glibc-*/lib/ld-linux-x86-64.so.2" | LC_ALL=C sort | head -n1 || true)"
+  shopt -s nullglob
+  GLIBC_CANDS=("$STAGE1"/nix/store/*-glibc-*/lib/ld-linux-x86-64.so.2)
+  shopt -u nullglob
+  GLIBC_LD="$(printf '%s\n' "${GLIBC_CANDS[@]}" | LC_ALL=C sort | head -n1 || true)"
   if [[ -n "$GLIBC_LD" ]]; then
     mkdir -p "$STAGE1/lib64"
     ln -sfn "${GLIBC_LD#"$STAGE1"}" "$STAGE1/lib64/ld-linux-x86-64.so.2"
@@ -136,6 +139,7 @@ cat >> "$MOUNT_SCRIPT" <<EOF
 echo "==> 3. Build Stage 2 binaries INSIDE BloodyOS chroot"
 chroot "$STAGE1" /bin/sh -eu -c '
   export HOME=/tmp/bhome
+  export TMPDIR=/tmp
   export PATH="$STAGE1_BLOOD_PATH"
   export XDG_CACHE_HOME=/tmp/bhome/.cache
   cd /src

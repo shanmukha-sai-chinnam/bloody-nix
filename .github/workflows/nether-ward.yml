@@ -1,0 +1,38 @@
+name: nether-ward
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '23 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+concurrency:
+  group: nether-ward-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scan:
+    name: Nether Ward Security Scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Run Nether Ward Scanner
+        uses: shanmukha-sai-chinnam/nether-ward@7417644350205000b8b8e3cbe8c109a85a101412 # v0.3.0
+        with:
+          path: '.'
+          sast: 'true'
+          entropy: 'true'
+          acl-audit: 'true'
+          sarif: 'nether-ward.sarif'
+          upload-sarif: 'true'
+          # Non-blocking until a baseline suppresses known regex false positives.
+          fail-on-critical: 'false'
