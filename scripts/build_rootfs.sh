@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Assemble a deterministic BloodyOS control-plane rootfs for wsl-x86_64 or qemu-x86_64.
+# Assemble a deterministic BloodyOS control-plane rootfs for wsl-x86_64, wsl-x86_64-dev, or qemu-x86_64.
 # Usage:
-#   ./scripts/build_rootfs.sh [--target wsl-x86_64|qemu-x86_64] [--out DIR] [--hostname NAME] [--shell PATH] [--prebuilt-dir DIR]
+#   ./scripts/build_rootfs.sh [--target wsl-x86_64|wsl-x86_64-dev|qemu-x86_64] [--out DIR] [--hostname NAME] [--shell PATH] [--prebuilt-dir DIR]
 
 CALLER_PWD="$PWD"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -40,9 +40,14 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$TARGET" in
-  wsl-x86_64|qemu-x86_64) ;;
-  *) echo "error: unsupported target '$TARGET' (expected wsl-x86_64 or qemu-x86_64)" >&2; exit 1 ;;
+  wsl-x86_64|wsl-x86_64-dev|qemu-x86_64) ;;
+  *) echo "error: unsupported target '$TARGET' (expected wsl-x86_64, wsl-x86_64-dev, or qemu-x86_64)" >&2; exit 1 ;;
 esac
+
+BASE_TARGET="$TARGET"
+if [[ "$TARGET" == "wsl-x86_64-dev" ]]; then
+  BASE_TARGET="wsl-x86_64"
+fi
 
 if [[ -z "$PREBUILT_DIR" ]]; then
   command -v blood >/dev/null 2>&1 || { echo "error: blood not found on PATH" >&2; exit 1; }
@@ -85,7 +90,7 @@ else
 fi
 
 # Generate pure-Blood / JSON declarative OS config (zero runtime *.nix in BloodyOS).
-"$BIN_DIR/bloody-switch" init-config "$TARGET" "$ROOTFS/share/bloody/os" >/dev/null
+"$BIN_DIR/bloody-switch" init-config "$BASE_TARGET" "$ROOTFS/share/bloody/os" >/dev/null
 cp "$ROOT_DIR/os/targets/$TARGET/config.blood" "$ROOTFS/share/bloody/os/config.blood"
 
 # Render initial system generation natively via bloody-switch rebuild --native
@@ -95,7 +100,7 @@ REBUILD_OUT="$("$BIN_DIR/bloody-switch" rebuild \
   --profile "$ROOTFS/nix/var/nix/profiles/system" \
   --current "$ROOTFS/run/current-system" \
   --etc "$ROOTFS/etc" \
-  --native "$TARGET")"
+  --native "$BASE_TARGET")"
 echo "$REBUILD_OUT"
 SYS_GEN1="$(printf '%s\n' "$REBUILD_OUT" | sed -n 's/.*(\([^)]*\)).*/\1/p')"
 test -n "$SYS_GEN1" && test -d "$SYS_GEN1" || { echo "error: could not determine gen1 path from: $REBUILD_OUT" >&2; exit 1; }
@@ -219,6 +224,67 @@ for tool in \
   fi
 done
 
+# Optional developer closure (`wsl-x86_64-dev`) for headless remote IDE/agent servers
+# such as Antigravity (keeps the minimal base `wsl-x86_64` rootfs untouched).
+if [[ "$TARGET" == "wsl-x86_64-dev" ]]; then
+  echo "==> bundling wsl-x86_64-dev runtime closure (bash, git, node, python3, /usr/bin/env, glibc FHS links)"
+  mkdir -p "$ROOTFS/mnt/c" "$ROOTFS/usr/bin" "$ROOTFS/lib" "$ROOTFS/lib64"
+  if [[ -e "$BIN_DIR/env" || -L "$BIN_DIR/env" ]]; then
+    ln -sfn ../../bin/env "$ROOTFS/usr/bin/env"
+  fi
+  if [[ ! -e "$BIN_DIR/kill" && ! -L "$BIN_DIR/kill" && -x "$BIN_DIR/busybox" ]]; then
+    ln -sfn busybox "$BIN_DIR/kill"
+  fi
+  for dev_tool in bash git node; do
+    if command -v "$dev_tool" >/dev/null 2>&1; then
+      TOOL_SRC="$(readlink -f "$(command -v "$dev_tool")" || true)"
+      if [[ -n "$TOOL_SRC" && -r "$TOOL_SRC" && -x "$TOOL_SRC" ]]; then
+        cp -L "$TOOL_SRC" "$BIN_DIR/$dev_tool"
+        chmod 0755 "$BIN_DIR/$dev_tool"
+      fi
+    fi
+  done
+  # Copy git libexec helpers (e.g. git-remote-https) when git lives in /nix/store.
+  if command -v git >/dev/null 2>&1; then
+    GIT_BIN_REAL="$(readlink -f "$(command -v git)" || true)"
+    GIT_ROOT="$(dirname "$(dirname "$GIT_BIN_REAL")")"
+    if [[ "$GIT_ROOT" == /nix/store/* && -d "$GIT_ROOT/libexec/git-core" ]]; then
+      mkdir -p "$ROOTFS$GIT_ROOT/libexec"
+      cp -a "$GIT_ROOT/libexec/git-core" "$ROOTFS$GIT_ROOT/libexec/"
+      chmod -R u+w "$ROOTFS$GIT_ROOT/libexec/git-core"
+    fi
+  fi
+  # Copy real python3 binary (resolving Nix -env wrappers), libpython, and stdlib tree.
+  if command -v python3 >/dev/null 2>&1; then
+    PY_VER="$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")' 2>/dev/null || true)"
+    PY_BASE="$(python3 -c 'import sys; print(sys.base_prefix)' 2>/dev/null || true)"
+    PY_REAL="$PY_BASE"
+    if [[ -n "$PY_BASE" && -L "$PY_BASE/lib/libpython${PY_VER}.so" ]]; then
+      PY_REAL="$(dirname "$(dirname "$(readlink -f "$PY_BASE/lib/libpython${PY_VER}.so")")")"
+    fi
+    if [[ -n "$PY_REAL" && -x "$PY_REAL/bin/python${PY_VER}" ]]; then
+      cp -L "$PY_REAL/bin/python${PY_VER}" "$BIN_DIR/python3"
+      chmod 0755 "$BIN_DIR/python3"
+      ln -sfn python3 "$BIN_DIR/python${PY_VER}"
+      if [[ "$PY_REAL" == /nix/store/* && -d "$PY_REAL/lib/python${PY_VER}" ]]; then
+        mkdir -p "$ROOTFS$PY_REAL/lib"
+        cp -a "$PY_REAL/lib/python${PY_VER}" "$ROOTFS$PY_REAL/lib/"
+        chmod -R u+w "$ROOTFS$PY_REAL/lib/python${PY_VER}"
+        for lpy in "$PY_REAL"/lib/libpython*.so*; do
+          [[ -e "$lpy" ]] || continue
+          cp -a "$lpy" "$ROOTFS$PY_REAL/lib/"
+        done
+      fi
+    else
+      PY_SRC="$(readlink -f "$(command -v python3)" || true)"
+      if [[ -n "$PY_SRC" && -r "$PY_SRC" && -x "$PY_SRC" ]]; then
+        cp -L "$PY_SRC" "$BIN_DIR/python3"
+        chmod 0755 "$BIN_DIR/python3"
+      fi
+    fi
+  fi
+fi
+
 # Bundle ELF dynamic linker (PT_INTERP) and shared libraries for every binary in /bin and /sbin.
 copy_elf_deps() {
   local bin="$1"
@@ -249,6 +315,34 @@ for b in "$BIN_DIR"/* "$SBIN_DIR"/*; do
   [[ -f "$b" && ! -L "$b" ]] || continue
   copy_elf_deps "$b"
 done
+
+if [[ "$TARGET" == "wsl-x86_64-dev" ]]; then
+  for gexec in "$ROOTFS"/nix/store/*-git-*/libexec/git-core/*; do
+    [[ -f "$gexec" && ! -L "$gexec" && -x "$gexec" ]] || continue
+    copy_elf_deps "$gexec"
+  done
+  # Ensure all 7 glibc libraries required by unpatched Linux binaries (e.g. Antigravity
+  # language_server) exist in the bundled glibc dir and are exposed at /lib & /lib64.
+  for gdir in "$ROOTFS"/nix/store/*-glibc-*/lib; do
+    [[ -d "$gdir" ]] || continue
+    host_gdir="${gdir#"$ROOTFS"}"
+    for glib in ld-linux-x86-64.so.2 libresolv.so.2 libpthread.so.0 libm.so.6 libdl.so.2 librt.so.1 libc.so.6; do
+      if [[ -e "$host_gdir/$glib" && ! -e "$gdir/$glib" ]]; then
+        cp -L "$host_gdir/$glib" "$gdir/$glib"
+        chmod 0755 "$gdir/$glib"
+      fi
+    done
+    if [[ -e "$gdir/ld-linux-x86-64.so.2" && ! -e "$ROOTFS/lib64/ld-linux-x86-64.so.2" ]]; then
+      ln -sfn "$host_gdir/ld-linux-x86-64.so.2" "$ROOTFS/lib64/ld-linux-x86-64.so.2"
+    fi
+    for glib in libresolv.so.2 libpthread.so.0 libm.so.6 libdl.so.2 librt.so.1 libc.so.6; do
+      if [[ -e "$gdir/$glib" && ! -e "$ROOTFS/lib/$glib" ]]; then
+        ln -sfn "$host_gdir/$glib" "$ROOTFS/lib/$glib"
+      fi
+    done
+    break
+  done
+fi
 
 # Bundle glibc NSS modules (for DNS resolution via /etc/nsswitch.conf) matching
 # every glibc store path already pulled in by copy_elf_deps.
@@ -288,6 +382,12 @@ if [[ "$TARGET" == "wsl-x86_64" ]]; then
   (cd "$OUT_DIR" && sha256sum "$(basename "$ARCHIVE")" > SHA256SUMS.wsl && sha256sum -c SHA256SUMS.wsl)
   echo "ok: built WSL2 rootfs tarball -> $ARCHIVE"
   echo "    import on Windows host: wsl --import BloodyOS C:\\BloodyOS $ARCHIVE"
+elif [[ "$TARGET" == "wsl-x86_64-dev" ]]; then
+  ARCHIVE="$OUT_DIR/bloodyos-wsl-x86_64-dev.tar.gz"
+  tar "${TAR_OPTS[@]}" -C "$ROOTFS" -cf - . | gzip -n > "$ARCHIVE"
+  (cd "$OUT_DIR" && sha256sum "$(basename "$ARCHIVE")" > SHA256SUMS.wsl-dev && sha256sum -c SHA256SUMS.wsl-dev)
+  echo "ok: built WSL2 dev rootfs tarball -> $ARCHIVE"
+  echo "    import on Windows host: wsl --import BloodyOS-Dev C:\\BloodyOS-Dev $ARCHIVE"
 else
   ARCHIVE="$OUT_DIR/bloodyos-qemu-x86_64.tar.gz"
   # Pure-Blood QEMU Stage 1 (dispatched via argv[0] = bloody-stage1 inside bloody-init).

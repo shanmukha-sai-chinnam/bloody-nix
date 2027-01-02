@@ -1,0 +1,26 @@
+namespace bloodyos.targets.wsl_x86_64_dev
+
+// Optional developer WSL2 target (`wsl-x86_64-dev`) for running headless
+// remote IDE/agent servers such as Antigravity on BloodyOS without enlarging
+// the minimal base `wsl-x86_64` rootfs tarball.
+//
+// Measured runtime requirements on NixOS-WSL:
+// - `language_server`: links only glibc (`libresolv.so.2`, `libpthread.so.0`,
+//   `libm.so.6`, `libdl.so.2`, `librt.so.1`, `libc.so.6`,
+//   `/lib64/ld-linux-x86-64.so.2`).
+// - Sidecars (`sidecar_sdk`): `node`.
+// - Agent shell & dev commands: `bash`, `git` (`libexec/git-core`), `python3`,
+//   `/usr/bin/env`, `ps`/`kill`/`mktemp`/`uname`, `/mnt/c`, `wsl.conf` interop.
+//
+// Reuses `bloody-switch` native config from `wsl-x86_64` (`BASE_TARGET`).
+// Build:
+//   ./scripts/build_rootfs.sh --target wsl-x86_64-dev --out dist/os
+// Verify:
+//   ./tests/os/run.sh --target wsl-x86_64-dev
+
+pub const TARGET: str = "wsl-x86_64-dev"
+pub const BASE_TARGET: str = "wsl-x86_64"
+pub const FORMAT: str = "tar.gz"
+pub const WSL_CONF: str = "/etc/wsl.conf"
+pub const INIT_BIN: str = "/sbin/bloody-init"
+pub const STATE_VERSION: str = "0.1"
