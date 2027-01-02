@@ -391,17 +391,16 @@ Single source of truth for active and recently closed work (updated in the same 
 - [x] **PR #31 (`chore/release-0.5.0-prep`):** Bumped `BLOODY_NIX_VERSION` to `0.5.0` (single source of truth in `crates/nix-util/version.blood`), removed hardcoded `0.4.0` assertions in `daemon_server_tests.blood` and `tests/integration/run.sh`, recorded warm-cache CI + `PrimOpId` benchmarks in [docs/benchmarks.md](benchmarks.md).
 - [x] **Release `v0.5.0`:** Published via `.github/workflows/release.yml` (run `53260747970`, `14` assets: 6 standalone CLIs, WSL2/QEMU rootfs + initramfs, `SHA256SUMS`, CycloneDX 1.5 SBOM).
 - [x] **PR #35 (`feat/wsl-x86_64-dev`):** Added optional `wsl-x86_64-dev` target (`os/targets/wsl-x86_64-dev/config.blood`, `scripts/build_rootfs.sh`, `tests/os/run.sh --target wsl-x86_64-dev`) keeping base `wsl-x86_64` at `24M`. Bundles all 7 measured `glibc` FHS links (`/lib64/ld-linux-x86-64.so.2` + 6 `/lib/*.so`), `bash`, `git` (`libexec/git-core`), `node`, real `python3` (+ `libpython` + stdlib), `/usr/bin/env`, `/mnt/c`; bit-for-bit reproducible (`93M`) and verified inside isolated chroot.
+- [x] **PR #36 (`feat/coreutils-patch-and-ci-tweak`):** Added pure-Blood `patch` applet via already-locked `pkg/diff` (`52 → 53` applets, `6` non-crypto host tools left), verified `105/105` checks under both default `sh` and `busybox 1.37.0 ash`, and gated clean-room `6/6` double-bootstrap to `main`/nightly/`workflow_dispatch` (PR wall-clock dropped to **`2m57s`**, `os-e2e` **`31s`**, `build-bins` **`50s`**).
+- [x] **PR #37 (`perf/gc-kahn-toposort`):** Replaced `O(N²)` GC deletion ordering in `crates/nix-store-os/daemon_server.blood` (`order_dead_for_delete`) with `O(N log N + E)` Kahn's algorithm (`1` `query_referrers` call per dead path, deterministic cycle fallback).
 
 #### Open Queue (in order)
 - [ ] **Live Windows check — Antigravity-on-BloodyOS:** Import `bloodyos-wsl-x86_64-dev.tar.gz` via `wsl --import BloodyOS-Dev` on Windows and connect Antigravity directly; note upstream Blood gap (`std.sys.Command` lacks `stdin` inherit for `bloody-coreutils env` pipelines).
-- [ ] **CI PR wall-clock tweak:** Run clean-room `6/6` double-bootstrap on `main`/nightly only (keeps fast prebuilt `tests/os/run.sh` on PRs).
-- [ ] **Shell parity check:** Run `tests/coreutils/run.sh` inside BloodyOS chroot under `busybox ash`.
 - [ ] **Structured init logging:** Adopt `std.log` + `pkg/time` for structured `bloody-init` / `bloody-switch` logs and timezone formatting.
 - [ ] **Reuse unused Blood `pkg/*` & `std.*` (pure, non-frozen):**
-  - `pkg/diff` *(already locked)* → add `patch` applet to `bloody-coreutils` (drops 1 of 7 remaining host tools).
   - `std.IdSet` / `std.BitSet` / `std.arena` → benchmark faster visited/mark sets in `store_closure`, `daemon_server` GC, and `thunk_eval`.
   - `pkg/cache` *(optional, verify Nix eviction parity)* → replace `crates/nix-util/lru_cache.blood`.
-  - `pkg/graph` *(optional, verify ordering parity)* → replace hand-written DAG/cycle/topo sort in `store_closure.blood` & `order_dead_for_delete`.
+  - `pkg/graph` *(optional, verify ordering parity)* → replace hand-written DAG/cycle/topo sort in `store_closure.blood`.
   - `pkg/config` *(optional)* → `.env`/TOML settings with secret redaction for daemon/OS config.
   - *(Skipped: `pkg/semver` — Nix `compareVersions` rules differ; `pkg/xml` — `toXML` already byte-exact; `pkg/binfmt` — mostly Mach-O/DWARF; `pkg/sql` — already on `bsqlite`.)*
 - [ ] **File-split follow-up (optional):** Extract cohesive helpers from `crates/nix-expr/thunk_eval.blood` / `daemon_server.blood` (`2,115` lines), and split `bloody-nix-build` only if `bloody-nix-store` compile/startup time regresses.
@@ -409,7 +408,7 @@ Single source of truth for active and recently closed work (updated in the same 
 #### Post-`v0.5.0` Backlog
 - [ ] Extract `bloody-coreutils` into its own repository once Blood moves past rapid `v0.0.x` churn.
 - [ ] Adopt `pkg/http` + `pkg/tls` only once Blood marks them audited (drops `curl`/`openssl` from BloodyOS, unlocks HTTPS binary caches & S3).
-- [ ] Replace remaining `7` non-crypto host tools in BloodyOS rootfs (`awk`, `bzip2`, `patch`, `less`, `ps`, `free`, `jq`) as needed.
+- [ ] Replace remaining `6` non-crypto host tools in BloodyOS rootfs (`awk`, `bzip2`, `less`, `ps`, `free`, `jq`) as needed.
 - [ ] Nightly `--tsan` lane once multi-threaded concurrency lands.
 
 ### Explicit System Boundary (Out of Scope)
