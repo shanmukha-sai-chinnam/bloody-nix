@@ -2197,6 +2197,46 @@ priv fn apply_primop(
         }
         return .Attrs { entries: out }
     }
+    if name == "parseFlakeRef" {
+        let rv = force_whnf(mut vm, args[0])?
+        let (raw, _) = coerce_str_with_ctx(rv, span)?
+        let parsed = nix_util.flake_ref.parse(raw) catch {
+            err => { fail .Thrown { message: err.message() } }
+        }
+        let pairs = parsed.attrs.entries_cloned()
+        let out = std.BTreeMap.new<str, ThunkId>()
+        for i in 0u64..pairs.len() {
+            let (k, v) = pairs[i]
+            let _ = out.insert(k.clone(), alloc_val(mut vm, mk_str_plain(v)))
+        }
+        return .Attrs { entries: out }
+    }
+    if name == "flakeRefToString" {
+        let av = force_whnf(mut vm, args[0])?
+        let .Attrs { entries } = av else {
+            fail .TypeError { expected: "set", got: av.type_name(), line: span.line, col: span.col }
+        }
+        let pairs = entries.entries_cloned()
+        let attrs = std.BTreeMap.new<str, str>()
+        for i in 0u64..pairs.len() {
+            let (k, tid) = pairs[i]
+            let fv = force_whnf(mut vm, tid)?
+            let v_str = match fv {
+                .Bool { value } => if value { "true" } else { "false" }
+                .Int { value } => "${value}"
+                other => {
+                    let (s, _) = coerce_str_with_ctx(other, span)?
+                    s
+                }
+            }
+            let _ = attrs.insert(k.clone(), v_str)
+        }
+        let fref = nix_util.flake_ref.FlakeRef { attrs: attrs }
+        let rendered = fref.to_string() catch {
+            err => { fail .Thrown { message: err.message() } }
+        }
+        return mk_str_plain(rendered)
+    }
     if name == "filterSource" {
         if !vm.fs_enabled {
             fail .Thrown { message: "filesystem access disabled in pure eval_str_lazy" }
@@ -3255,6 +3295,8 @@ pub fn new_vm_with_lookup(
     register_primop(mut vm, mut builtins, "readFile", 1u64)
     register_primop(mut vm, mut builtins, "readFileType", 1u64)
     register_primop(mut vm, mut builtins, "readDir", 1u64)
+    register_primop(mut vm, mut builtins, "parseFlakeRef", 1u64)
+    register_primop(mut vm, mut builtins, "flakeRefToString", 1u64)
     register_primop(mut vm, mut builtins, "filterSource", 2u64)
     register_primop(mut vm, mut builtins, "path", 1u64)
     register_primop(mut vm, mut builtins, "import", 1u64)

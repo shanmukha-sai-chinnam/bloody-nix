@@ -941,6 +941,35 @@ priv fn dispatch(cmd: str, cmd_args: [str]) -> u8 needs { std.sys.Env, std.sys.F
             }
         }
         let path = if path_idx < cmd_args.len() { cmd_args[path_idx] } else { "-" }
+        if cmd == "head" && path == "-" {
+            if n == 0u64 {
+                return 0u8
+            }
+            let chunk = std.bytes.Bytes.with_capacity(4096u64)
+            let lines_seen: u64 = 0u64
+            while lines_seen < n {
+                chunk.clear()
+                let got = std.sys.Stdio.read_in_max(mut chunk, 4096u64) catch {
+                    err => { std.sys.Stdio.eprintln("head: read (${nix_util.error.io_kind_label(err.kind)})"); return 1u8 }
+                }
+                if got == 0u64 {
+                    break
+                }
+                let cv = chunk.view_of()
+                let emit_end: u64 = cv.len()
+                for i in 0u64..cv.len() {
+                    if cv[i] == 10u8 {
+                        lines_seen += 1u64
+                        if lines_seen >= n {
+                            emit_end = i + 1u64
+                            break
+                        }
+                    }
+                }
+                std.sys.Stdio.write_out(cv[0u64..emit_end])?
+            }
+            return 0u8
+        }
         let text = bloody_coreutils.ops.read_input_text(path) catch {
             err => { std.sys.Stdio.eprintln("${cmd}: ${err.message()}"); return 1u8 }
         }

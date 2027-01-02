@@ -1,4 +1,4 @@
-namespace nix_fetchers.flake_ref
+namespace nix_util.flake_ref
 
 // Zero-C-FFI flake reference parser and formatter matching Nix 2.35.6
 // `builtins.parseFlakeRef` / `builtins.flakeRefToString`.

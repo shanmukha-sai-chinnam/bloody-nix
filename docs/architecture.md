@@ -117,7 +117,6 @@ bloody-nix/
     │   ├── archive_fetcher.blood
     │   ├── cache_fetcher.blood
     │   ├── castore.blood
-    │   ├── flake_ref.blood
     │   ├── git_fetcher.blood
     │   ├── lockfile.blood
     │   ├── nar_bridge.blood
@@ -260,6 +259,7 @@ bloody-nix/
     ├── file_descriptor.blood
     ├── file_system.blood
     ├── filename.blood
+    ├── flake_ref.blood
     ├── fs_nar.blood
     ├── fs_sink.blood
     ├── git.blood
