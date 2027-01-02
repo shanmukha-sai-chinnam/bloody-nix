@@ -185,7 +185,8 @@ PY
   for _ in $(seq 1 40); do [[ -S "$bd_sock" ]] && break; sleep 0.05; done
   bd_ping="$(NIX_DAEMON_SOCKET_PATH="$bd_sock" "$BLOODY_NIX_STORE" ping)"
   wait "$bd_pid"
-  echo "$bd_ping" | grep -q "Version: bloody-nix-0.4.0" || fail "bloody daemon ping failed: $bd_ping"
+  BNIX_VER="$(sed -n 's/^pub const BLOODY_NIX_VERSION: str = "\([^"]*\)".*/\1/p' "$ROOT/crates/nix-util/version.blood")"
+  echo "$bd_ping" | grep -q "Version: bloody-nix-${BNIX_VER}" || fail "bloody daemon ping failed: $bd_ping"
   ok
   if [[ "$HAS_NIX" -eq 1 ]]; then
     bd_sock2="$TMP_DIR/bloody-daemon2.sock"
@@ -194,7 +195,7 @@ PY
     for _ in $(seq 1 40); do [[ -S "$bd_sock2" ]] && break; sleep 0.05; done
     nix_info="$(nix store info --store "unix://$bd_sock2" 2>&1)"
     wait "$bd_pid2"
-    echo "$nix_info" | grep -q "Version: bloody-nix-0.4.0" || fail "nix store info vs bloody daemon failed: $nix_info"
+    echo "$nix_info" | grep -q "Version: bloody-nix-${BNIX_VER}" || fail "nix store info vs bloody daemon failed: $nix_info"
     ok
   fi
 

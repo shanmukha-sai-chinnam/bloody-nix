@@ -35,7 +35,6 @@ bloody-nix/
 │   ├── blood-release-watch.yml
 │   ├── ci.yml
 │   └── release.yml
-├── plugins/blood-upgrade-kit/
 ├── scripts/
 │   ├── check.sh
 │   ├── test_suite.sh

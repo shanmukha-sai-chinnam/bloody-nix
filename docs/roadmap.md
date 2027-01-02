@@ -387,11 +387,12 @@ Single source of truth for active and recently closed work (updated in the same 
 - [x] **PR #26 (`refactor/ssot-applets-and-bins`):** Single-source `applets()` / `--list-applets`, enforced identical 6-binary lists across `release_artifacts.sh` and `install.sh`, codified SSoT/portability rules in `.agents/`.
 - [x] **PR #27 (`perf/ci-build-once-and-cache`):** Build-once `build-bins` artifact reused by `verify`, `os-e2e` (`7m25s → 2m25s`), and `qemu-boot` (initramfs `160s → 7s`); added `~/.cache/blood/objs` cache (restore on PRs, save on `main`); split `vm-tests` out of `verify`; path-scoped heavy jobs on PRs; parallelized `coreutils` + `diff_fuzz` inside `test_suite.sh`.
 - [x] **PR #28 (`perf/thunk-eval-primop-enum`):** Replaced linear primop string dispatch in `crates/nix-expr/thunk_eval.blood` with O(1) `PrimOpId` enum jump table (SSoT for name + arity), deduplicated 9 root aliases, updated `sync_stats.py` (`foldl'`+`isInt` `-28.4%`, `foldl'`+`+` `-6.5%`, `0` lint findings).
+- [x] **PR #30 (`feat/offline-fetch-builtins`):** Added offline `builtins.fetchurl`, `fetchTarball`, and `fetchTree` (`110 → 113 / 116` builtins, `97.4%`, zero new deps, zero crypto/TLS changes); first warm-cache CI run (`verify` `7m11s → 1m49s`, `qemu-boot` `2m45s → 47s`).
+- [x] **PR #31 (`chore/release-0.5.0-prep`):** Bumped `BLOODY_NIX_VERSION` to `0.5.0` (single source of truth in `crates/nix-util/version.blood`), removed hardcoded `0.4.0` assertions in `daemon_server_tests.blood` and `tests/integration/run.sh`, recorded warm-cache CI + `PrimOpId` benchmarks in [docs/benchmarks.md](benchmarks.md).
 
 #### Open Queue (in order)
+- [ ] **Tag & publish `v0.5.0`:** *User-run (`AGENTS.md` / `safety_gate.py` block agents from pushing tags or publishing releases):* `git tag -a v0.5.0 -m "bloody-nix v0.5.0" && git push origin v0.5.0`
 - [ ] **File-split follow-up (optional):** Extract cohesive helpers from `crates/nix-expr/thunk_eval.blood` / `daemon_server.blood` (`2,115` lines) if desired for readability.
-- [ ] **Optional offline builtins:** Local/offline `file://` parity for remaining `6` builtins (`fetchGit`, `fetchMercurial`, `fetchTarball`, `fetchTree`, `fetchurl`, `getFlake`) without touching frozen crypto/TLS.
-- [ ] **Release `v0.5.0`:** *Requires explicit user approval before tagging/publishing* (6 standalone binaries + WSL2 tarball + QEMU initramfs + `SHA256SUMS` + CycloneDX SBOM).
 
 #### Post-`v0.5.0` Backlog
 - [ ] Extract `bloody-coreutils` into its own repository once Blood moves past rapid `v0.0.x` churn.
