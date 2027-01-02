@@ -384,12 +384,13 @@ Single source of truth for active and recently closed work (updated in the same 
 - [x] **PR #23:** Completed `104` coreutils GNU diff checks, fixed `cmp -l` offset padding, expanded adversarial (`18` checks) and `diff_fuzz.py` (`300/300`).
 - [x] **PR #24:** Streaming `head -n N` stdin, moved `nix_util.flake_ref`, added `builtins.parseFlakeRef` / `flakeRefToString` (`110/116` builtins), profiled `bloody-nix-store` binary size.
 - [x] **PR #25:** Centralized all versions in `crates/nix-util/version.blood`, enforced `.github/workflows/ci.yml` pin in `sync_stats.py`, de-versioned prose docs and skills.
+- [x] **PR #26 (`refactor/ssot-applets-and-bins`):** Single-source `applets()` / `--list-applets`, enforced identical 6-binary lists across `release_artifacts.sh` and `install.sh`, codified SSoT/portability rules in `.agents/`.
+- [x] **PR #27 (`perf/ci-build-once-and-cache`):** Build-once `build-bins` artifact reused by `verify`, `os-e2e` (`7m25s → 2m25s`), and `qemu-boot` (initramfs `160s → 7s`); added `~/.cache/blood/objs` cache (restore on PRs, save on `main`); split `vm-tests` out of `verify`; path-scoped heavy jobs on PRs; parallelized `coreutils` + `diff_fuzz` inside `test_suite.sh`.
+- [x] **PR #28 (`perf/thunk-eval-primop-enum`):** Replaced linear primop string dispatch in `crates/nix-expr/thunk_eval.blood` with O(1) `PrimOpId` enum jump table (SSoT for name + arity), deduplicated 9 root aliases, updated `sync_stats.py` (`foldl'`+`isInt` `-28.4%`, `foldl'`+`+` `-6.5%`, `0` lint findings).
 
 #### Open Queue (in order)
-- [ ] **PR #26 (`refactor/ssot-applets-and-bins`):** Single-source `applets()` / `--list-applets`, enforce identical 6-binary lists across `release_artifacts.sh` and `install.sh`, codify SSoT/portability rules in `.agents/`.
-- [ ] **PR #27 (`perf/ci-build-once-and-cache`):** Build-once `build-bins` artifact reused by `verify`, `os-e2e`, and `qemu-boot`; cache `~/.cache/blood/objs` (restore on PRs, save on `main`); split `vm-tests` out of `verify`; path-scope heavy jobs on PRs; run `coreutils` + `diff_fuzz` in parallel inside `test_suite.sh`.
-- [ ] **PR #28 (Optimization & file-split audit):** Split/optimize `crates/nix-expr/thunk_eval.blood` (`3,395` lines — replace linear `if name == "..."` primop dispatch with `PrimOpId` enum jump table and extract cohesive helpers); review `daemon_server.blood` (`2,115` lines).
-- [ ] **PR #29 (Optional offline builtins):** Local/offline `file://` parity for remaining `6` builtins (`fetchGit`, `fetchMercurial`, `fetchTarball`, `fetchTree`, `fetchurl`, `getFlake`) without touching frozen crypto/TLS.
+- [ ] **File-split follow-up (optional):** Extract cohesive helpers from `crates/nix-expr/thunk_eval.blood` / `daemon_server.blood` (`2,115` lines) if desired for readability.
+- [ ] **Optional offline builtins:** Local/offline `file://` parity for remaining `6` builtins (`fetchGit`, `fetchMercurial`, `fetchTarball`, `fetchTree`, `fetchurl`, `getFlake`) without touching frozen crypto/TLS.
 - [ ] **Release `v0.5.0`:** *Requires explicit user approval before tagging/publishing* (6 standalone binaries + WSL2 tarball + QEMU initramfs + `SHA256SUMS` + CycloneDX SBOM).
 
 #### Post-`v0.5.0` Backlog
