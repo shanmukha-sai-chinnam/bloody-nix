@@ -404,11 +404,11 @@ Single source of truth for active and recently closed work (updated in the same 
 - [ ] **Live Windows check — Antigravity-on-BloodyOS:** Import `bloodyos-wsl-x86_64-dev.tar.gz` via `wsl --import BloodyOS-Dev` on Windows and connect Antigravity directly; note upstream Blood gap (`std.sys.Command` lacks `stdin` inherit for `bloody-coreutils env` pipelines).
 - [x] **Structured init logging (`std.Log` + `pkg/log`, zero FFI):** Wired `log.Stderr` + `log.Filter.By` into `bloody-init` (incl. `supervisor.run_service_once` + `log.Ring` test) and `bloody-switch` via `BLOODY_LOG` (default `warn`) and `BLOODY_LOG_FORMAT=text|pretty|json|auto` (`pkg/time` skipped for base rootfs since `/usr/share/zoneinfo` is intentionally unbundled).
 - [x] **Benchmark & adopt `std.BitSet` + `std.Map<u32, _>` (zero new deps):** `n = 4,096` × `100` rounds measured `std.BitSet` `1.4×` faster / `8×` denser than `Vec<bool>` (adopted in `daemon_server.blood` `order_dead_for_delete`), `std.IdSet` `1.1×` slower (skipped), and `std.Map<u32, _>` `23.6×` faster than `std.BTreeMap<u32, _>` (adopted for `thunk_eval.blood` `thunk_pos`).
-- [ ] **Optional `pkg/*` reuse (pure, non-frozen):**
-  - `pkg/cache` *(optional, verify Nix eviction parity)* → replace `crates/nix-util/lru_cache.blood`.
-  - `pkg/graph` *(optional, verify ordering parity)* → replace hand-written DAG/cycle/topo sort in `store_closure.blood`.
-  - `pkg/config` *(optional)* → `.env`/TOML settings with secret redaction for daemon/OS config.
-  - *(Skipped: `pkg/semver` — Nix `compareVersions` rules differ; `pkg/xml` — `toXML` already byte-exact; `pkg/binfmt` — mostly Mach-O/DWARF; `pkg/sql` — already on `bsqlite`.)*
+- [x] **Optional `pkg/*` reuse review (pure, non-frozen):** Audited against actual code and skipped all three to keep deps lean:
+  - *Skipped `pkg/cache`:* `crates/nix-util/lru_cache.blood` is 90 lines with zero external callers (only `lru_cache_tests.blood`, exact port of upstream `lru-cache.cc`).
+  - *Skipped `pkg/graph`:* `crates/nix-store/store_closure.blood` is a 156-line lazy BFS over `StoreDb`; pre-materializing `graph.DiGraph` would scan unreachable entries.
+  - *Skipped `pkg/config`:* BloodyOS uses typed `config.blood` + `bloody.lock` and Nix uses `configuration.blood`; no `.env`/TOML daemon config consumer exists.
+  - *(Earlier skipped: `pkg/semver` — Nix `compareVersions` rules differ; `pkg/xml` — `toXML` already byte-exact; `pkg/binfmt` — mostly Mach-O/DWARF; `pkg/sql` — already on `bsqlite`.)*
 - [ ] **File-split follow-up (optional):** Extract cohesive helpers from `crates/nix-expr/thunk_eval.blood` / `daemon_server.blood` (`2,115` lines), and split `bloody-nix-build` only if `bloody-nix-store` compile/startup time regresses.
 
 #### Post-`v0.5.0` Backlog
