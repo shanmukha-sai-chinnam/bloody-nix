@@ -5,6 +5,6 @@ Package {
     deps: [
         Dep { name: "nix_util", source: .Path { path: "../nix-util" }, caps: [.Fs, .Env] },
         Dep { name: "nix_store", source: .Path { path: "../nix-store" }, caps: [.Fs, .Env] },
-        Dep { name: "git", source: .Blood, caps: [.Env, .Fs] }
+        Dep { name: "git", source: .Blood, caps: [.Env, .Fs], allow_ffi: true }
     ]
 }

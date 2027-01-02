@@ -2,6 +2,30 @@
 
 Complete setup, build, and boot guide for `bloody-nix` and **BloodyOS**.
 
+## Install Standalone (Linux x86_64)
+
+No C++ `nix` or `nixpkgs` required — installs the 6 standalone binaries into `~/.local/bin` after verifying `SHA256SUMS`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/shanmukha-sai-chinnam/bloody-nix/main/scripts/install.sh | sh
+# Or from a local release directory built with ./scripts/release_artifacts.sh:
+./scripts/install.sh --local-dir dist/release --prefix "$HOME/.local"
+```
+
+## Ephemeral Shells (`bloody-nix-store shell`)
+
+Realize one or more `.nix` or `.drv` derivations, prepend their `bin/` directories to `PATH`, and launch `--command` (or an interactive shell):
+
+```sh
+bloody-nix-store shell [--store DIR] [--db PATH] [--no-sandbox] [--pure] [--dry-run] [--keep VAR]... [--command CMD] <file.nix|file.drv>...
+```
+
+Example:
+
+```sh
+bloody-nix-store shell --pure --keep HOME --command "my-tool --version" ./tool.nix
+```
+
 ## Dev Environment
 
 ```sh
@@ -27,7 +51,7 @@ blood build bloody_nix_hash.main --release -o dist/bloody-nix-hash
 
 | Package | Role | Verification |
 |---|---|---|
-| `nix_util` | 83 modules — zero-FFI `libutil` (full inventory in [roadmap](roadmap.md)) | 229 / 229 passing |
+| `nix_util` | 83 modules — zero-FFI `libutil` (full inventory in [roadmap](roadmap.md)) | 234 / 234 passing |
 | `nix_util_os` | Tier C OS-isolated `libutil` (`12` modules) | included in suite |
 | `nix_store` | Zero-FFI `libstore` crate (`44` modules): paths, NAR/CA, ATerm, protocols, caches | included in suite |
 | `nix_store_os` | Tier C store OS layer: live `uds_remote_store`, `flock`, pure-Blood `bsqlite` DBs | included in suite |
@@ -35,11 +59,11 @@ blood build bloody_nix_hash.main --release -o dist/bloody-nix-hash
 | `nix_builder` | Sandboxed Linux builder (`build_env`, `sandbox_plan`, `output_scanner`, `local_builder`) | included in suite |
 | `nix_fetchers` | Fetchers (`lockfile`, `cache_fetcher`, `archive_fetcher`, `git_fetcher`, `nar_bridge`, `castore`) | included in suite |
 | `bloody_nix_hash` | Standalone CLI (`file`, `path`, `convert`; zero C FFI) | 13 / 13 vs `nix 2.35.6` |
-| `bloody_nix_eval` | Standalone CLI (`--expr`, `--file`, `--json`; zero C FFI) | `250/250` diff fuzz vs `nix eval` |
-| `bloody_nix_store` | Standalone CLI (`ping`, `is-valid`, `path-info`, `query-valid-paths`, `nar-hash`, `fetch-cache`, `fetch-archive`, `fetch-git`, `build`, `daemon`) | Exact match vs `nix 2.35.6` + Blood daemon, fetchers & DAG `build` |
+| `bloody_nix_eval` | Standalone CLI (`--expr`, `--file`, `--json`; zero C FFI) | `300/300` diff fuzz vs `nix eval` |
+| `bloody_nix_store` | Standalone CLI (`ping`, `is-valid`, `path-info`, `query-valid-paths`, `nar-hash`, `fetch-cache`, `fetch-archive`, `fetch-git`, `build`, `shell`, `daemon`) | Exact match vs `nix 2.35.6` + Blood daemon, fetchers, DAG `build` & `shell` |
 | `bloody_switch` | Declarative OS manager (`init-etc`, `init-config`, `rebuild [--native\|--json]`, `diff`, `switch`, `boot`, `rollback`, `list-generations`, `gc`) | Live WSL2 eval → switch → rollback + pure-Blood `config.blood`/`bloody.lock` |
 | `bloody_init` | Minimal PID 1 supervisor (`--boot`, `--plan`, `--check`, `--run`, `--ctl-serve`, `--ctl-ping`, `--ctl-reload`) | Verified in WSL2, QEMU Linux `6.18.68` & live ctl socket |
-| `bloody_coreutils` | Zero-FFI Blood-native coreutils (33 commands: `echo`, `true`, `false`, `pwd`, `cat`, `ls`, `mkdir`, `rm`, `cp`, `mv`, `ln`, `touch`, `stat`, `basename`, `dirname`, `head`, `tail`, `wc`, `sha256sum`, `readlink`, `grep`, `printenv`, `hostname`, `uname`, `id`, `sort`, `uniq`, `seq`, `cut`, `tar`, `gzip`, `gunzip`, `zcat`) | Unit + isolated chroot + GNU interop verified |
+| `bloody_coreutils` | Zero-FFI Blood-native coreutils (52 commands: `echo`, `true`, `false`, `pwd`, `cat`, `ls`, `mkdir`, `rmdir`, `rm`, `cp`, `mv`, `ln`, `chmod`, `touch`, `stat`, `basename`, `dirname`, `head`, `tail`, `wc`, `sha256sum`, `readlink`, `realpath`, `grep`, `printenv`, `env`, `which`, `hostname`, `uname`, `id`, `sort`, `uniq`, `seq`, `cut`, `tee`, `tr`, `yes`, `tar`, `gzip`, `gunzip`, `zcat`, `xz`, `unxz`, `xzcat`, `zstd`, `unzstd`, `zstdcat`, `diff`, `cmp`, `find`, `sed`, `xargs`) | Unit + `84/84` GNU diff + isolated chroot verified |
 
 Reference C++ commit: `NixOS/nix` `1e58ec10a440517a3ff81decac8d501f369ac3d6`.
 
@@ -67,16 +91,13 @@ Quick smoke test inside BloodyOS:
 ```sh
 . /etc/profile
 bloody-switch list-generations
-bloody-nix-eval --json --file /share/bloody/os/targets/wsl-x86_64/config.nix
+bloody-switch rebuild --store /tmp/s --profile /tmp/p/system --current /tmp/cur --etc /tmp/etc --native wsl-x86_64
 curl -fsSI https://github.com | head -n 3
 
 # Live declarative config mutation & rollback (isolated in /tmp)
-cp -r /share/bloody/os /tmp/os-mut
-bloody-switch rebuild --store /tmp/s --profile /tmp/p/system --current /tmp/cur --etc /tmp/etc /tmp/os-mut/targets/wsl-x86_64/config.nix
-sed -i 's/"bloodyos"/"bloodyos-v2"/' /tmp/os-mut/modules/system.nix
-bloody-switch rebuild --store /tmp/s --profile /tmp/p/system --current /tmp/cur --etc /tmp/etc /tmp/os-mut/targets/wsl-x86_64/config.nix
+bloody-switch rebuild --store /tmp/s --profile /tmp/p/system --current /tmp/cur --etc /tmp/etc --native wsl-x86_64 --hostname bloodyos-v2
 bloody-switch rollback --profile /tmp/p/system --current /tmp/cur --etc /tmp/etc
-rm -rf /tmp/os-mut /tmp/s /tmp/p /tmp/cur /tmp/etc
+rm -rf /tmp/s /tmp/p /tmp/cur /tmp/etc
 ```
 
 Remove afterward (from PowerShell): `wsl --unregister BloodyOS`.

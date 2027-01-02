@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Deterministic grammar-based differential fuzzer: bloody-nix-eval vs nix 2.35.6."""
 import argparse
+import os
 import random
 import shutil
 import subprocess
 import sys
+import tempfile
 
 
 def gen_int(rng, depth):
@@ -34,12 +36,90 @@ def gen_bool(rng, depth):
     return f"({gen_bool(rng, depth - 1)} {op} {gen_bool(rng, depth - 1)})"
 
 
-def gen_expr(rng, depth=2):
+def gen_expr(rng, depth=2, fixtures=None):
     choice = rng.choice([
         "int", "bool", "list", "attr", "let", "if", "rec", "update", "has",
         "lambda", "with_inh", "builtins_list", "builtins_attrs", "builtins_str",
-        "builtins_extra",
+        "builtins_extra", "builtins_regex", "builtins_toml", "builtins_closure",
+        "builtins_context", "builtins_hash_fs", "builtins_constants",
     ])
+    if choice == "builtins_regex":
+        pat, text = rng.choice([
+            ("([a-z]+)([0-9]+)?", "abc123"),
+            ("([a-z]+)([0-9]+)?", "abc"),
+            ("foo|foobar", "foobar"),
+            ("ab", "abc"),
+            ("([a-z]+)=([0-9]+)", "x=42"),
+            ("([0-9]+)", "a1b22c333"),
+            ("(a)(b)", "xabyabz"),
+            ("z+", "abc"),
+        ])
+        if rng.random() < 0.5:
+            return f'builtins.match "{pat}" "{text}"'
+        return f'builtins.split "{pat}" "{text}"'
+    if choice == "builtins_toml":
+        doc = rng.choice([
+            'a = 1\\nb = true\\n[s]\\nx = \\"hi\\"\\n',
+            'items = [1, 2, 3]\\ninline = { k = \\"v\\", n = 42 }\\n',
+            '[[t]]\\nn = 1\\n[[t]]\\nn = 2\\n',
+            'a.b.c = \\"deep\\"\\n',
+            'bad = [1, \\n',
+            'empty = \\"\\"\\n',
+        ])
+        if doc.startswith('bad'):
+            return f'builtins.tryEval (builtins.fromTOML "{doc}")'
+        return f'builtins.fromTOML "{doc}"'
+    if choice == "builtins_closure":
+        start = rng.randint(1, 3)
+        limit = rng.randint(4, 7)
+        if rng.random() < 0.5:
+            return (
+                f'builtins.genericClosure {{ '
+                f'startSet = [ {{ key = {start}; }} ]; '
+                f'operator = item: if item.key < {limit} then [ {{ key = item.key + 1; }} {{ key = item.key; }} ] else []; }}'
+            )
+        return (
+            f'builtins.genericClosure {{ '
+            f'startSet = [ {{ key = "a"; n = {start}; }} ]; '
+            f'operator = i: if i.key == "a" then [ {{ key = "b"; n = {limit}; }} ] '
+            f'else if i.key == "b" then [ {{ key = "a"; n = 0; }} ] else []; }}'
+        )
+    if choice == "builtins_context":
+        s = rng.choice(["hello", "store-item", ""])
+        sp = fixtures["store_path"] if fixtures and fixtures.get("store_path") else None
+        if sp:
+            return (
+                f'{{ g = builtins.getContext "{s}"; '
+                f'hc = builtins.hasContext "{s}"; '
+                f'uc = builtins.unsafeDiscardStringContext "{s}"; '
+                f'ac = builtins.getContext (builtins.appendContext "{s}" {{ "{sp}" = {{ path = true; }}; }}); }}'
+            )
+        return (
+            f'{{ g = builtins.getContext "{s}"; '
+            f'hc = builtins.hasContext "{s}"; '
+            f'uc = builtins.unsafeDiscardStringContext "{s}"; }}'
+        )
+    if choice == "builtins_hash_fs" and fixtures is not None:
+        algo = rng.choice(["md5", "sha1", "sha256", "sha512"])
+        src = rng.choice([fixtures["file"], fixtures["dir"], fixtures["link"]])
+        fpath = fixtures["file"]
+        b16_sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        return (
+            f'{{ ft = builtins.readFileType "{src}"; '
+            f'hf = builtins.hashFile "{algo}" "{fpath}"; '
+            f'ch = builtins.convertHash {{ hash = "{b16_sha256}"; hashAlgo = "sha256"; toHashFormat = "{rng.choice(["nix32", "base64", "sri"])}"; }}; '
+            f'tp = builtins.toString (builtins.toPath "{fpath}"); }}'
+        )
+    if choice == "builtins_constants":
+        pos_expr = "let s = { a = 1; b = 2; }; in builtins.unsafeGetAttrPos \"a\" s"
+        if rng.random() < 0.5:
+            return (
+                f'{{ lv = builtins.langVersion; '
+                f't = builtins.true; f = builtins.false; n = builtins.null; '
+                f'ib = builtins.isAttrs builtins.builtins; '
+                f'pos = {pos_expr}; }}'
+            )
+        return f'let x = {rng.randint(1, 9)}; in {{ v = x; ok = builtins.true != builtins.false; nl = builtins.null == null; }}'
     if choice == "builtins_extra":
         a, b = rng.randint(-15, 25), rng.randint(1, 9)
         if rng.random() < 0.5:
@@ -126,7 +206,7 @@ def run_bin(cmd):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--eval-bin", required=True)
-    ap.add_argument("--count", type=int, default=80)
+    ap.add_argument("--count", type=int, default=300)
     ap.add_argument("--seed", type=int, default=20261225)
     args = ap.parse_args()
 
@@ -134,27 +214,45 @@ def main():
         print("note: nix not found on PATH; skipping differential fuzzer")
         return 0
 
-    rng = random.Random(args.seed)
-    checked = 0
-    for i in range(args.count):
-        expr = gen_expr(rng, depth=2)
-        ours_p = run_bin([args.eval_bin, "--expr", expr])
-        nix_p = run_bin(["nix", "eval", "--expr", expr])
-        if ours_p.returncode != nix_p.returncode or ours_p.stdout != nix_p.stdout:
-            print(f"DIFF FUZZ FAIL (seed={args.seed} case={i}): {expr}", file=sys.stderr)
-            print(f"  ours rc={ours_p.returncode} out={ours_p.stdout!r} err={ours_p.stderr!r}", file=sys.stderr)
-            print(f"  nix  rc={nix_p.returncode} out={nix_p.stdout!r} err={nix_p.stderr!r}", file=sys.stderr)
-            return 1
+    with tempfile.TemporaryDirectory(prefix="bnix-fuzz-") as td:
+        fpath = os.path.join(td, "abc.txt")
+        dpath = os.path.join(td, "sub")
+        lpath = os.path.join(td, "lnk")
+        with open(fpath, "w", encoding="utf-8") as fh:
+            fh.write("abc")
+        os.mkdir(dpath)
+        os.symlink(fpath, lpath)
+        nix_exe = os.path.realpath(shutil.which("nix"))
+        store_path = None
+        if nix_exe.startswith("/nix/store/"):
+            parts = nix_exe.split("/")
+            if len(parts) >= 4:
+                store_path = "/".join(parts[:4])
+        fixtures = {"file": fpath, "dir": dpath, "link": lpath, "store_path": store_path}
 
-        if ours_p.returncode == 0:
-            ours_j = run_bin([args.eval_bin, "--json", "--expr", expr])
-            nix_j = run_bin(["nix", "eval", "--json", "--expr", expr])
-            if ours_j.returncode != nix_j.returncode or ours_j.stdout != nix_j.stdout:
-                print(f"DIFF FUZZ JSON FAIL (seed={args.seed} case={i}): {expr}", file=sys.stderr)
-                print(f"  ours rc={ours_j.returncode} out={ours_j.stdout!r} err={ours_j.stderr!r}", file=sys.stderr)
-                print(f"  nix  rc={nix_j.returncode} out={nix_j.stdout!r} err={nix_j.stderr!r}", file=sys.stderr)
+        rng = random.Random(args.seed)
+        checked = 0
+        for i in range(args.count):
+            expr = gen_expr(rng, depth=2, fixtures=fixtures)
+            ours_p = run_bin([args.eval_bin, "--expr", expr])
+            nix_cmd = ["nix", "eval", "--impure", "--expr", expr] if td in expr else ["nix", "eval", "--expr", expr]
+            nix_p = run_bin(nix_cmd)
+            if ours_p.returncode != nix_p.returncode or ours_p.stdout != nix_p.stdout:
+                print(f"DIFF FUZZ FAIL (seed={args.seed} case={i}): {expr}", file=sys.stderr)
+                print(f"  ours rc={ours_p.returncode} out={ours_p.stdout!r} err={ours_p.stderr!r}", file=sys.stderr)
+                print(f"  nix  rc={nix_p.returncode} out={nix_p.stdout!r} err={nix_p.stderr!r}", file=sys.stderr)
                 return 1
-        checked += 1
+
+            if ours_p.returncode == 0:
+                ours_j = run_bin([args.eval_bin, "--json", "--expr", expr])
+                nix_jcmd = ["nix", "eval", "--impure", "--json", "--expr", expr] if td in expr else ["nix", "eval", "--json", "--expr", expr]
+                nix_j = run_bin(nix_jcmd)
+                if ours_j.returncode != nix_j.returncode or ours_j.stdout != nix_j.stdout:
+                    print(f"DIFF FUZZ JSON FAIL (seed={args.seed} case={i}): {expr}", file=sys.stderr)
+                    print(f"  ours rc={ours_j.returncode} out={ours_j.stdout!r} err={ours_j.stderr!r}", file=sys.stderr)
+                    print(f"  nix  rc={nix_j.returncode} out={nix_j.stdout!r} err={nix_j.stderr!r}", file=sys.stderr)
+                    return 1
+            checked += 1
 
     print(f"ok: differential fuzz passed ({checked} random exprs vs nix 2.35.6, seed={args.seed})")
     return 0

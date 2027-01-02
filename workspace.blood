@@ -15,6 +15,6 @@ Workspace {
         "crates/bloody-coreutils"
     ]
     grants: [
-        Grant { via: ["git", "walk"], caps: [.Env, .Fs], allow_ffi: true }
+        Grant { via: ["git", "walk"], source: .Blood, caps: [.Env, .Fs], allow_ffi: true }
     ]
 }

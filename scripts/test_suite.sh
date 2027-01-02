@@ -171,7 +171,13 @@ fi
 echo "==> end-to-end CLI integration tests (tests/integration/run.sh)"
 BLOODY_NIX_EVAL="$EVAL_BIN" BLOODY_NIX_HASH="$HASH_BIN" BLOODY_NIX_STORE="$STORE_BIN" ./tests/integration/run.sh
 
+echo "==> adversarial CLI & daemon security tests (tests/integration/adversarial.sh)"
+BLOODY_NIX_STORE="$STORE_BIN" ./tests/integration/adversarial.sh
+
+echo "==> differential coreutils vs GNU suite (tests/coreutils/run.sh)"
+./tests/coreutils/run.sh
+
 echo "==> differential grammar fuzzing (scripts/diff_fuzz.py)"
-python3 ./scripts/diff_fuzz.py --eval-bin "$EVAL_BIN" --count 80 --seed 20261225
+python3 ./scripts/diff_fuzz.py --eval-bin "$EVAL_BIN" --count 300 --seed 20261225
 
 echo "ok: test_suite passed ($pass_count golden/store/lib checks + integration + diff fuzz, differential nix=$HAS_NIX)"

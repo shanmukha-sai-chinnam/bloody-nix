@@ -25,9 +25,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  BLOOD_VERSION: v0.0.26
-  BLOOD_ARCHIVE: blood-0.0.26-linux-x86_64.tar.gz
-  BLOOD_SHA256: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
+  BLOOD_VERSION: v0.0.30
+  BLOOD_ARCHIVE: blood-0.0.30-linux-x86_64.tar.gz
+  BLOOD_SHA256: 634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab
 
 jobs:
   verify:
@@ -130,11 +130,22 @@ jobs:
           blood-archive: ${{ env.BLOOD_ARCHIVE }}
           blood-sha256: ${{ env.BLOOD_SHA256 }}
 
+      - name: Build BloodyOS control-plane binaries once (--release --lto thin)
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/bnix-prebuilt
+          blood build bloody_nix_hash.main --release --lto thin -o /tmp/bnix-prebuilt/bloody-nix-hash
+          blood build bloody_nix_eval.main --release --lto thin -o /tmp/bnix-prebuilt/bloody-nix-eval
+          blood build bloody_nix_store.main --release --lto thin -o /tmp/bnix-prebuilt/bloody-nix-store
+          blood build bloody_switch.main --release --lto thin -o /tmp/bnix-prebuilt/bloody-switch
+          blood build bloody_init.main --release --lto thin -o /tmp/bnix-prebuilt/bloody-init
+          blood build bloody_coreutils.main --release --lto thin -o /tmp/bnix-prebuilt/bloody-coreutils
+
       - name: Run BloodyOS E2E suite (determinism, parity, chaos switch/gc, chroot)
-        run: ./tests/os/run.sh
+        run: ./tests/os/run.sh --prebuilt-dir /tmp/bnix-prebuilt
 
       - name: Run 6/6 bit-for-bit double-bootstrap self-hosting check
-        run: ./scripts/bootstrap_check.sh
+        run: ./scripts/bootstrap_check.sh --prebuilt-dir /tmp/bnix-prebuilt
 
   qemu-boot:
     runs-on: ubuntu-latest

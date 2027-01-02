@@ -43,6 +43,7 @@ test "thunk_eval catches blackhole infinite recursion and supports lazy tryEval"
         LazyEvalError.EmptyList => false
         LazyEvalError.DepthExceeded => false
         LazyEvalError.InvalidRegex { .. } => false
+        LazyEvalError.EvalFailed { .. } => false
     }
     assert inf_ok
 
@@ -72,6 +73,7 @@ test "thunk_eval catches blackhole infinite recursion and supports lazy tryEval"
         LazyEvalError.EmptyList => false
         LazyEvalError.DepthExceeded => false
         LazyEvalError.InvalidRegex { .. } => false
+        LazyEvalError.EvalFailed { .. } => false
     }
     assert te_rec_propagated
 
@@ -97,6 +99,7 @@ test "thunk_eval catches blackhole infinite recursion and supports lazy tryEval"
         LazyEvalError.EmptyList => false
         LazyEvalError.DepthExceeded => false
         LazyEvalError.InvalidRegex { .. } => false
+        LazyEvalError.EvalFailed { .. } => false
     }
     assert abort_propagated
     }
@@ -207,6 +210,7 @@ priv fn is_thrown(src: str) -> bool needs { std.sys.Fs } {
         LazyEvalError.EmptyList => false
         LazyEvalError.DepthExceeded => false
         LazyEvalError.InvalidRegex { .. } => false
+        LazyEvalError.EvalFailed { .. } => false
     }
 }
 
@@ -228,7 +232,7 @@ test "thunk_eval: byte-oriented strings (multibyte, split, hash, replace, order,
         assert eval_str_lazy("(builtins.substring 0 1 \"é\") < (builtins.substring 1 1 \"é\")")? == .Bool { value: false }
         // toJSON rejects invalid UTF-8; fromJSON rejects embedded NUL bytes.
         assert is_thrown("builtins.toJSON (builtins.substring 0 1 \"é\")")
-        assert is_thrown("builtins.fromJSON \"\\\"a\\\\u0000b\\\"\"")
+        assert is_eval_failed("builtins.fromJSON \"\\\"a\\\\u0000b\\\"\"")
 
         // readFile preserves arbitrary high bytes (0x80..0xFF) and rejects NUL bytes.
         let tmp = std.r#test.TempDir.with_prefix("bnix-evalbytes-")?
@@ -273,6 +277,7 @@ test "thunk_eval: byte-oriented strings (multibyte, split, hash, replace, order,
             LazyEvalError.EmptyList => false
             LazyEvalError.DepthExceeded => false
             LazyEvalError.InvalidRegex { .. } => false
+            LazyEvalError.EvalFailed { .. } => false
         }
         assert nul_rejected
     }
@@ -299,6 +304,32 @@ priv fn is_invalid_regex(src: str) -> bool needs { std.sys.Fs } {
         LazyEvalError.IndexOutOfBounds { .. } => false
         LazyEvalError.EmptyList => false
         LazyEvalError.DepthExceeded => false
+        LazyEvalError.EvalFailed { .. } => false
+    }
+}
+
+priv fn is_eval_failed(src: str) -> bool needs { std.sys.Fs } {
+    try {
+        let _ = eval_str_lazy(src)?
+        false
+    } catch {
+        LazyEvalError.EvalFailed { .. } => true
+        LazyEvalError.Parse { .. } => false
+        LazyEvalError.InfiniteRecursion { .. } => false
+        LazyEvalError.TypeError { .. } => false
+        LazyEvalError.UndefinedVar { .. } => false
+        LazyEvalError.AttrMissing { .. } => false
+        LazyEvalError.AssertionFailed { .. } => false
+        LazyEvalError.IntOverflow { .. } => false
+        LazyEvalError.DivisionByZero { .. } => false
+        LazyEvalError.Thrown { .. } => false
+        LazyEvalError.Aborted { .. } => false
+        LazyEvalError.MissingArg { .. } => false
+        LazyEvalError.UnexpectedArg { .. } => false
+        LazyEvalError.IndexOutOfBounds { .. } => false
+        LazyEvalError.EmptyList => false
+        LazyEvalError.DepthExceeded => false
+        LazyEvalError.InvalidRegex { .. } => false
     }
 }
 
@@ -323,6 +354,7 @@ priv fn is_type_error(src: str) -> bool needs { std.sys.Fs } {
         LazyEvalError.EmptyList => false
         LazyEvalError.DepthExceeded => false
         LazyEvalError.InvalidRegex { .. } => false
+        LazyEvalError.EvalFailed { .. } => false
     }
 }
 
@@ -458,6 +490,7 @@ priv fn is_thrown_with_nix_path(src: str, base_dir: str, nix_path: str) -> bool 
         LazyEvalError.EmptyList => false
         LazyEvalError.DepthExceeded => false
         LazyEvalError.InvalidRegex { .. } => false
+        LazyEvalError.EvalFailed { .. } => false
     }
 }
 
@@ -482,6 +515,7 @@ priv fn is_undefined_var(src: str) -> bool needs { std.sys.Fs } {
         LazyEvalError.EmptyList => false
         LazyEvalError.DepthExceeded => false
         LazyEvalError.InvalidRegex { .. } => false
+        LazyEvalError.EvalFailed { .. } => false
     }
 }
 
@@ -506,6 +540,7 @@ priv fn is_attr_missing(src: str) -> bool needs { std.sys.Fs } {
         LazyEvalError.EmptyList => false
         LazyEvalError.DepthExceeded => false
         LazyEvalError.InvalidRegex { .. } => false
+        LazyEvalError.EvalFailed { .. } => false
     }
 }
 
@@ -653,19 +688,21 @@ test "thunk_eval: fromTOML (scalars, tables, inline, array of tables, dotted key
         assert eval_str_lazy("builtins.typeOf (builtins.fromTOML \"f = 3.5\").f")? == .Str { value: "float" }
         assert eval_str_lazy("builtins.typeOf (builtins.fromTOML \"i = 7\").i")? == .Str { value: "int" }
 
-        // Invalid TOML syntax fails cleanly as Thrown.
-        assert is_thrown("builtins.fromTOML \"= broken\"")
-        assert is_thrown("builtins.fromTOML \"[unclosed\"")
+        // Invalid TOML syntax fails cleanly as EvalFailed and propagates out of tryEval.
+        assert is_eval_failed("builtins.fromTOML \"= broken\"")
+        assert is_eval_failed("builtins.fromTOML \"[unclosed\"")
+        assert is_eval_failed("builtins.tryEval (builtins.fromTOML \"bad = [1, \\n\")")
+        assert is_eval_failed("builtins.tryEval (builtins.fromJSON \"bad\")")
 
         // TOML 1.1-only syntax rejected for TOML 1.0 parity with Nix.
-        assert is_thrown("builtins.fromTOML \"a = { x = 1, }\"")
-        assert is_thrown("builtins.fromTOML ''a = \"\\x41\"''")
+        assert is_eval_failed("builtins.fromTOML \"a = { x = 1, }\"")
+        assert is_eval_failed("builtins.fromTOML ''a = \"\\x41\"''")
 
         // Unsupported datetime / time and non-finite float values fail cleanly.
-        assert is_thrown("builtins.fromTOML \"d = 2020-01-01\"")
-        assert is_thrown("builtins.fromTOML \"t = 12:30:00\"")
-        assert is_thrown("builtins.fromTOML \"x = inf\"")
-        assert is_thrown("builtins.fromTOML \"x = nan\"")
+        assert is_eval_failed("builtins.fromTOML \"d = 2020-01-01\"")
+        assert is_eval_failed("builtins.fromTOML \"t = 12:30:00\"")
+        assert is_eval_failed("builtins.fromTOML \"x = inf\"")
+        assert is_eval_failed("builtins.fromTOML \"x = nan\"")
 
         // Non-string argument fails with TypeError.
         assert is_type_error("builtins.fromTOML 42")
@@ -681,47 +718,60 @@ test "thunk_eval: fromTOML (scalars, tables, inline, array of tables, dotted key
 
 test "thunk_eval: unsafeGetAttrPos (present, missing, nested, inherit, lazy, file, import)" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
-        // Present attribute returns { column, file, line } (1-based).
-        assert eval_str_lazy("builtins.unsafeGetAttrPos \"a\" { a = 1; }")? == .Attrs {
-            entries: [
-                ("column", .Int { value: 33i64 }),
-                ("file", .Str { value: "<string>" }),
-                ("line", .Int { value: 1i64 }),
-            ],
-        }
-        // Multiline position check.
-        assert eval_str_lazy("builtins.unsafeGetAttrPos \"b\" {\n  a = 1;\n  b = 2;\n}")? == .Attrs {
-            entries: [
-                ("column", .Int { value: 3i64 }),
-                ("file", .Str { value: "<string>" }),
-                ("line", .Int { value: 3i64 }),
-            ],
-        }
-        // Missing attribute returns null.
+        // String (<string>) origins return null, matching C++ Nix EvalState::mkPos.
+        assert eval_str_lazy("builtins.unsafeGetAttrPos \"a\" { a = 1; }")? == .Null
         assert eval_str_lazy("builtins.unsafeGetAttrPos \"missing\" { a = 1; }")? == .Null
-        // Nested attrset preserves first definition line for outer key and exact lines for leaves.
-        assert eval_str_lazy("let s = {\n  a.b = 1;\n  a.c = 2;\n}; in [ (builtins.unsafeGetAttrPos \"a\" s).line (builtins.unsafeGetAttrPos \"b\" s.a).line (builtins.unsafeGetAttrPos \"c\" s.a).line ]")? == .List {
-            items: [.Int { value: 2i64 }, .Int { value: 2i64 }, .Int { value: 3i64 }],
-        }
-        // inherit reports column of the attribute name, not the inherit keyword.
-        assert eval_str_lazy("let x = 1; in builtins.unsafeGetAttrPos \"x\" { inherit x; }")? == .Attrs {
-            entries: [
-                ("column", .Int { value: 55i64 }),
-                ("file", .Str { value: "<string>" }),
-                ("line", .Int { value: 1i64 }),
-            ],
-        }
-        // Does not force the attribute value.
-        assert eval_str_lazy("(builtins.unsafeGetAttrPos \"boom\" { boom = throw \"never\"; }).line")? == .Int { value: 1i64 }
         // Non-string name / non-set arg fail with TypeError.
         assert is_type_error("builtins.unsafeGetAttrPos 1 { a = 1; }")
         assert is_type_error("builtins.unsafeGetAttrPos \"a\" 1")
         // Not exposed in global scope.
         assert is_undefined_var("unsafeGetAttrPos")
 
-        // eval_file_lazy reports the real file path.
         let tmp = std.r#test.TempDir.with_prefix("bnix-pos-")?
         defer tmp.close_quiet()
+
+        // Present attribute returns { column, file, line } (1-based) on file origins.
+        let p_present = tmp.join("present.nix")?
+        std.sys.Fs.write(p_present, std.bytes.of_str("builtins.unsafeGetAttrPos \"a\" { a = 1; }"))?
+        assert eval_file_lazy(p_present)? == .Attrs {
+            entries: [
+                ("column", .Int { value: 33i64 }),
+                ("file", .Str { value: p_present.clone() }),
+                ("line", .Int { value: 1i64 }),
+            ],
+        }
+        // Multiline position check.
+        let p_multi = tmp.join("multi.nix")?
+        std.sys.Fs.write(p_multi, std.bytes.of_str("builtins.unsafeGetAttrPos \"b\" {\n  a = 1;\n  b = 2;\n}"))?
+        assert eval_file_lazy(p_multi)? == .Attrs {
+            entries: [
+                ("column", .Int { value: 3i64 }),
+                ("file", .Str { value: p_multi.clone() }),
+                ("line", .Int { value: 3i64 }),
+            ],
+        }
+        // Nested attrset preserves first definition line for outer key and exact lines for leaves.
+        let p_nested = tmp.join("nested.nix")?
+        std.sys.Fs.write(p_nested, std.bytes.of_str("let s = {\n  a.b = 1;\n  a.c = 2;\n}; in [ (builtins.unsafeGetAttrPos \"a\" s).line (builtins.unsafeGetAttrPos \"b\" s.a).line (builtins.unsafeGetAttrPos \"c\" s.a).line ]"))?
+        assert eval_file_lazy(p_nested)? == .List {
+            items: [.Int { value: 2i64 }, .Int { value: 2i64 }, .Int { value: 3i64 }],
+        }
+        // inherit reports column of the attribute name, not the inherit keyword.
+        let p_inh = tmp.join("inh.nix")?
+        std.sys.Fs.write(p_inh, std.bytes.of_str("let x = 1; in builtins.unsafeGetAttrPos \"x\" { inherit x; }"))?
+        assert eval_file_lazy(p_inh)? == .Attrs {
+            entries: [
+                ("column", .Int { value: 55i64 }),
+                ("file", .Str { value: p_inh.clone() }),
+                ("line", .Int { value: 1i64 }),
+            ],
+        }
+        // Does not force the attribute value.
+        let p_lazy = tmp.join("lazy.nix")?
+        std.sys.Fs.write(p_lazy, std.bytes.of_str("(builtins.unsafeGetAttrPos \"boom\" { boom = throw \"never\"; }).line"))?
+        assert eval_file_lazy(p_lazy)? == .Int { value: 1i64 }
+
+        // eval_file_lazy reports the real file path.
         let main_nix = tmp.join("main.nix")?
         std.sys.Fs.write(main_nix, std.bytes.of_str("{\n  foo = 1;\n}\n"))?
         let main_pos = eval_file_lazy(main_nix)?
@@ -770,5 +820,108 @@ test "thunk_eval: M1 final constants and pure builtins (convertHash, toPath, tra
             value: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         }
         assert is_thrown("builtins.convertHash { hash = \"nope\"; hashAlgo = \"sha256\"; toHashFormat = \"sri\"; }")
+    }
+}
+
+test "thunk_eval: getEnv, nixPath, storePath, addDrvOutputDependencies, unsafeDiscardOutputDependency" {
+    provide { std.sys.SystemFs } {
+        // Pure-mode getEnv returns "".
+        assert eval_str_lazy("builtins.getEnv \"HOME\"")? == .Str { value: "" }
+        assert is_type_error("builtins.getEnv 42")
+
+        // nixPath reflects parsed NIX_PATH entries.
+        assert eval_str_lazy("builtins.nixPath")? == .List { items: [] }
+        let np = eval_str_lazy_with_nix_path("builtins.nixPath", "/tmp", "foo=/bar:/baz")?
+        assert np == .List {
+            items: [
+                .Attrs { entries: [("path", .Str { value: "/bar" }), ("prefix", .Str { value: "foo" })] },
+                .Attrs { entries: [("path", .Str { value: "/baz" }), ("prefix", .Str { value: "" })] },
+            ],
+        }
+
+        // addDrvOutputDependencies <-> unsafeDiscardOutputDependency round-trip.
+        let drv = "/nix/store/00000000000000000000000000000000-test.drv"
+        let rt = eval_str_lazy("let s = builtins.appendContext \"x\" { \"${drv}\" = { path = true; }; }; d = builtins.addDrvOutputDependencies s; u = builtins.unsafeDiscardOutputDependency d; in { dc = builtins.getContext d; uc = builtins.getContext u; }")?
+        assert rt == .Attrs {
+            entries: [
+                ("dc", .Attrs { entries: [(drv.clone(), .Attrs { entries: [("allOutputs", .Bool { value: true })] })] }),
+                ("uc", .Attrs { entries: [(drv.clone(), .Attrs { entries: [("path", .Bool { value: true })] })] }),
+            ],
+        }
+        // Rejects non-derivation or multi-element context.
+        assert is_thrown("builtins.addDrvOutputDependencies (builtins.appendContext \"x\" { \"/nix/store/00000000000000000000000000000000-plain\" = { path = true; }; })")
+        assert is_thrown("builtins.addDrvOutputDependencies \"plain\"")
+
+        // storePath rejected in pure mode, accepted with fs enabled.
+        assert is_thrown("builtins.storePath \"/nix/store/00000000000000000000000000000000-plain\"")
+        let sp = eval_str_lazy_with_nix_path("builtins.getContext (builtins.storePath \"/nix/store/00000000000000000000000000000000-plain\")", "/tmp", "")?
+        assert sp == .Attrs {
+            entries: [("/nix/store/00000000000000000000000000000000-plain", .Attrs { entries: [("path", .Bool { value: true })] })],
+        }
+        assert is_thrown_with_nix_path("builtins.storePath \"/etc/passwd\"", "/tmp", "")
+    }
+}
+
+test "thunk_eval: builtins.scopedImport injects custom scope into imported file" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bnix-scoped-")?
+        defer tmp.close_quiet()
+        let mod_nix = tmp.join("mod.nix")?
+        std.sys.Fs.write(mod_nix, std.bytes.of_str("x + y"))?
+        assert eval_str_lazy_with_nix_path("builtins.scopedImport { x = 10; y = 32; } ./mod.nix", tmp.path(), "")? == .Int { value: 42i64 }
+        assert eval_str_lazy_with_nix_path("builtins.scopedImport { x = 1; y = 2; } ./mod.nix", tmp.path(), "")? == .Int { value: 3i64 }
+        assert is_type_error("builtins.scopedImport 42 \"./mod.nix\"")
+        assert is_thrown("builtins.scopedImport { x = 1; } \"./mod.nix\"")
+    }
+}
+
+test "thunk_eval: builtins.filterSource and builtins.path match Nix 2.35.6 store paths" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let base = "tests"
+        // Exact store paths verified against live `nix eval --impure`.
+        let filtered = eval_str_lazy_with_nix_path(
+            "builtins.toString (builtins.filterSource (p: t: builtins.baseNameOf p != \"bloody-test.drv\") ./store)",
+            base,
+            "",
+        )?
+        assert filtered == .Str { value: "/nix/store/d0p1nia6ykwdkryss996qg4r261hb3l9-store" }
+
+        let flat = eval_str_lazy_with_nix_path(
+            "builtins.toString (builtins.path { path = ./store/bloody-test.drv; name = \"custom-name\"; recursive = false; })",
+            base,
+            "",
+        )?
+        assert flat == .Str { value: "/nix/store/28wd7z580yh7cf62hbzz8a40cn30hw3f-custom-name" }
+
+        let nar = eval_str_lazy_with_nix_path(
+            "builtins.toString (builtins.path { path = ./store/bloody-test.drv; name = \"nar-name\"; })",
+            base,
+            "",
+        )?
+        assert nar == .Str { value: "/nix/store/bi6wqwhzj8sv2xmhq28fy1xs7l07fjla-nar-name" }
+
+        // Context carries the computed opaque store path.
+        let ctx = eval_str_lazy_with_nix_path(
+            "builtins.getContext (builtins.path { path = ./store/bloody-test.drv; name = \"nar-name\"; })",
+            base,
+            "",
+        )?
+        assert ctx == .Attrs {
+            entries: [("/nix/store/bi6wqwhzj8sv2xmhq28fy1xs7l07fjla-nar-name", .Attrs { entries: [("path", .Bool { value: true })] })],
+        }
+
+        // Validation: wrong sha256, unknown attr, missing path, pure-mode guard.
+        assert is_thrown_with_nix_path(
+            "builtins.path { path = ./store/bloody-test.drv; name = \"nar-name\"; sha256 = \"0000000000000000000000000000000000000000000000000000000000000000\"; }",
+            base,
+            "",
+        )
+        assert is_thrown_with_nix_path(
+            "builtins.path { path = ./store/bloody-test.drv; bogus = 1; }",
+            base,
+            "",
+        )
+        assert is_thrown("builtins.filterSource (p: t: true) \"/tmp\"")
+        assert is_thrown("builtins.path { path = \"/tmp\"; }")
     }
 }

@@ -1,0 +1,77 @@
+namespace nix_fetchers.flake_ref
+
+test "flake_ref parse and to_string match Nix 2.35.6 across all schemes" {
+    let gh = parse("github:NixOS/nixpkgs/nixos-24.11")?
+    assert gh.attrs.get_cloned("type") == .Some("github")
+    assert gh.attrs.get_cloned("owner") == .Some("NixOS")
+    assert gh.attrs.get_cloned("repo") == .Some("nixpkgs")
+    assert gh.attrs.get_cloned("ref") == .Some("nixos-24.11")
+    assert gh.to_string()? == "github:NixOS/nixpkgs/nixos-24.11"
+
+    let gh_q = parse("github:owner/repo?ref=main&dir=sub")?
+    assert gh_q.attrs.get_cloned("dir") == .Some("sub")
+    assert gh_q.attrs.get_cloned("ref") == .Some("main")
+    assert gh_q.to_string()? == "github:owner/repo/main?dir=sub"
+
+    let rev40 = "0123456789abcdef0123456789abcdef01234567"
+    let gh_rev = parse("github:org/proj/${rev40}")?
+    assert gh_rev.attrs.get_cloned("rev") == .Some(rev40.clone())
+    assert gh_rev.attrs.get_cloned("ref") == .None
+    assert gh_rev.to_string()? == "github:org/proj/${rev40}"
+
+    let gl = parse("gitlab:org/proj")?
+    assert gl.attrs.get_cloned("type") == .Some("gitlab")
+    assert gl.to_string()? == "gitlab:org/proj"
+
+    let p = parse("path:/tmp/foo?dir=bar")?
+    assert p.attrs.get_cloned("type") == .Some("path")
+    assert p.attrs.get_cloned("path") == .Some("/tmp/foo")
+    assert p.attrs.get_cloned("dir") == .Some("bar")
+    assert p.to_string()? == "path:/tmp/foo?dir=bar"
+
+    let bare = parse("/tmp/bare")?
+    assert bare.attrs.get_cloned("type") == .Some("path")
+    assert bare.attrs.get_cloned("path") == .Some("/tmp/bare")
+
+    let g = parse("git+https://example.com/r.git?rev=${rev40}")?
+    assert g.attrs.get_cloned("type") == .Some("git")
+    assert g.attrs.get_cloned("url") == .Some("https://example.com/r.git")
+    assert g.to_string()? == "git+https://example.com/r.git?rev=${rev40}"
+
+    let tb = parse("https://example.com/a.tar.gz")?
+    assert tb.attrs.get_cloned("type") == .Some("tarball")
+    assert tb.attrs.get_cloned("url") == .Some("https://example.com/a.tar.gz")
+    assert tb.to_string()? == "https://example.com/a.tar.gz"
+}
+
+test "flake_ref rejects malformed inputs and unsupported schemes" {
+    let bad_empty = try {
+        let _ = parse("")?
+        false
+    } catch {
+        FlakeRefError.InvalidRef { .. } => true
+        FlakeRefError.MissingField { .. } => false
+        FlakeRefError.UnsupportedScheme { .. } => false
+    }
+    assert bad_empty
+
+    let bad_gh = try {
+        let _ = parse("github:only-owner")?
+        false
+    } catch {
+        FlakeRefError.InvalidRef { .. } => true
+        FlakeRefError.MissingField { .. } => false
+        FlakeRefError.UnsupportedScheme { .. } => false
+    }
+    assert bad_gh
+
+    let bad_scheme = try {
+        let _ = parse("ftp://example.com/x")?
+        false
+    } catch {
+        FlakeRefError.UnsupportedScheme { .. } => true
+        FlakeRefError.InvalidRef { .. } => false
+        FlakeRefError.MissingField { .. } => false
+    }
+    assert bad_scheme
+}
