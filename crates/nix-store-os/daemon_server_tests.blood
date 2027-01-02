@@ -45,7 +45,7 @@ test "daemon_server handshake, IsValidPath, QueryPathInfo, and QueryValidPaths o
         assert nix_store.worker_protocol.decode_daemon_greeting(s_greet.view_of())? == proto_c
         let _s_feats = nix_store_os.uds_remote_store.read_strings_fd(client_fd, "daemon_features")?
         let s_ver = nix_store_os.uds_remote_store.read_string_fd(client_fd, "daemon_nix_version")?
-        assert s_ver == "bloody-nix-0.4.0"
+        assert s_ver == "bloody-nix-${nix_util.version.BLOODY_NIX_VERSION}"
         assert nix_store_os.uds_remote_store.read_u64_le_fd(client_fd)? == 1u64
         nix_store_os.uds_remote_store.process_stderr(client_fd, proto_c)?
 
