@@ -97,6 +97,22 @@ def check_architecture_tree(root):
     return errors
 
 
+def check_binary_lists(root):
+    rel_path = os.path.join(root, "scripts/release_artifacts.sh")
+    inst_path = os.path.join(root, "scripts/install.sh")
+    with open(rel_path, encoding="utf-8") as f:
+        m_rel = re.search(r'for name in \(([^)]+)\):', f.read())
+    with open(inst_path, encoding="utf-8") as f:
+        m_inst = re.search(r'^BINS="([^"]+)"', f.read(), re.M)
+    if not m_rel or not m_inst:
+        return ["binary list: missing list in release_artifacts.sh or install.sh"]
+    rel_bins = re.findall(r'"([^"]+)"', m_rel.group(1))
+    inst_bins = m_inst.group(1).split()
+    if rel_bins != inst_bins:
+        return [f"binary list mismatch: release_artifacts.sh={rel_bins} vs install.sh={inst_bins}"]
+    return []
+
+
 def check_version_pin(root):
     ci_path = os.path.join(root, ".github/workflows/ci.yml")
     ver_path = os.path.join(root, "crates/nix-util/version.blood")
@@ -343,6 +359,7 @@ def main():
     errors += check_cli_subcommands(root)
     errors += check_markdown_links(root)
     errors += check_version_pin(root)
+    errors += check_binary_lists(root)
 
     if errors:
         for e in errors:

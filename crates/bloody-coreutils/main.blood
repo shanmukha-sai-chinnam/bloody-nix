@@ -5,24 +5,32 @@ namespace bloody_coreutils
 
 pub const VERSION: str = nix_util.version.cli_version("bloody-coreutils", "zero C FFI")
 
+/// Canonical single-source-of-truth list of all `bloody-coreutils` applets.
+pub fn applets() -> Vec<str> {
+    [
+        "tar", "gzip", "gunzip", "zcat",
+        "xz", "unxz", "xzcat", "zstd", "unzstd", "zstdcat",
+        "echo", "true", "false", "pwd", "cat", "ls", "mkdir", "rmdir", "rm",
+        "cp", "mv", "ln", "chmod", "touch", "stat", "basename", "dirname",
+        "head", "tail", "wc", "sha256sum", "readlink", "realpath", "grep",
+        "printenv", "env", "which", "hostname", "uname", "id",
+        "sort", "uniq", "seq", "cut", "tee", "tr", "yes",
+        "diff", "cmp", "find", "sed", "xargs",
+    ]
+}
+
 priv fn usage() -> str {
-    "usage: bloody-coreutils (echo|true|false|pwd|cat|ls|mkdir|rmdir|rm|cp|mv|ln|chmod|touch|stat|basename|dirname|head|tail|wc|sha256sum|readlink|realpath|grep|printenv|env|which|hostname|uname|id|sort|uniq|seq|cut|tee|tr|yes|tar|gzip|gunzip|zcat|xz|unxz|xzcat|zstd|unzstd|zstdcat|diff|cmp|find|sed|xargs) [args...] | --version"
+    "usage: bloody-coreutils (${nix_util.strings.concat_sep("|", applets().view_of())}) [args...] | --list-applets | --version"
 }
 
 priv fn is_applet(name: str) -> bool {
-    name == "tar" || name == "gzip" || name == "gunzip" || name == "zcat"
-        || name == "echo" || name == "true" || name == "false" || name == "pwd"
-        || name == "cat" || name == "ls" || name == "mkdir" || name == "rmdir" || name == "rm"
-        || name == "cp" || name == "mv" || name == "ln" || name == "chmod"
-        || name == "touch" || name == "stat" || name == "basename" || name == "dirname"
-        || name == "head" || name == "tail" || name == "wc" || name == "sha256sum"
-        || name == "readlink" || name == "realpath" || name == "grep" || name == "printenv" || name == "env"
-        || name == "which" || name == "hostname" || name == "uname" || name == "id"
-        || name == "sort" || name == "uniq" || name == "seq" || name == "cut"
-        || name == "tee" || name == "tr" || name == "yes"
-        || name == "diff" || name == "cmp" || name == "find" || name == "sed" || name == "xargs"
-        || name == "xz" || name == "unxz" || name == "xzcat"
-        || name == "zstd" || name == "unzstd" || name == "zstdcat"
+    let list = applets()
+    for i in 0u64..list.len() {
+        if list[i] == name {
+            return true
+        }
+    }
+    false
 }
 
 priv fn run_cmp(cmd_args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
@@ -1451,6 +1459,13 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio 
     let cmd = args[0]
     if cmd == "--version" || cmd == "-V" {
         std.sys.Stdio.write_out("${VERSION}\n")?
+        return 0u8
+    }
+    if cmd == "--list-applets" {
+        let list = applets()
+        for i in 0u64..list.len() {
+            std.sys.Stdio.write_out("${list[i]}\n")?
+        }
         return 0u8
     }
     if is_applet(cmd) {

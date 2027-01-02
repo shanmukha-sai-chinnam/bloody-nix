@@ -159,10 +159,13 @@ if command -v unshare >/dev/null 2>&1 && command -v chroot >/dev/null 2>&1 && un
       run_chroot_probe "$tool --version" unshare -rU chroot "$EX" "/bin/$tool" --version
     fi
   done
-  for applet in tar gzip gunzip zcat xz unxz xzcat zstd unzstd zstdcat echo true false pwd cat ls mkdir rmdir rm cp mv ln chmod touch stat basename dirname head tail wc sha256sum readlink realpath grep printenv env which hostname uname id sort uniq seq cut tee tr yes diff cmp find sed xargs; do
+  applet_count=0
+  for applet in $(unshare -rU chroot "$EX" /bin/bloody-coreutils --list-applets); do
     test -L "$EX/bin/$applet" || { echo "FAIL: /bin/$applet is not a symlink" >&2; exit 1; }
     test "$(readlink "$EX/bin/$applet")" = "bloody-coreutils" || { echo "FAIL: /bin/$applet does not point to bloody-coreutils" >&2; exit 1; }
+    applet_count=$((applet_count + 1))
   done
+  test "$applet_count" -ge 52 || { echo "FAIL: expected >= 52 bloody-coreutils applets, got $applet_count" >&2; exit 1; }
   unshare -rU chroot "$EX" /bin/sh -eu -c '
     mkdir -p /tmp/cu-arch-src/sub /tmp/cu-arch-dst
     printf "bloody-tar-payload\n" > /tmp/cu-arch-src/hello.txt

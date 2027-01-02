@@ -28,7 +28,7 @@ description: Upgrades bloody-nix to a newer anomalyco/blood release in an isolat
 
 4. **Update toolchain & lockfiles**
    - Install `<ver>` into `~/.blood/toolchains/<ver>` with SHA-256 verification (keeping the previous toolchain directory for rollback).
-   - Update `BLOOD_VERSION`, `BLOOD_ARCHIVE`, and `BLOOD_SHA256` in `.github/workflows/ci.yml`.
+   - Update `BLOOD_VERSION`, `BLOOD_ARCHIVE`, and `BLOOD_SHA256` in `.github/workflows/ci.yml`, plus `BLOOD_VERSION` in `crates/nix-util/version.blood` (enforced together by `sync_stats.py` — do not scatter patch numbers across docs or skills).
    - Run `blood pkg update` to update `package.lock` (verify `bsqlite` tag/hash matches `<ver>`).
    - Run applicable `blood rewrite --to <ver> --from <old>` (inspect diff, then `--apply`).
 
@@ -51,7 +51,7 @@ description: Upgrades bloody-nix to a newer anomalyco/blood release in an isolat
    - Skip the browser check while GitHub Pages remains disabled (`404`). If a docs site is re-enabled later, inspect it with the `browser` subagent.
 
 9. **Open PR & walkthrough**
-   - Run `python3 -B ./scripts/sync_stats.py --write` if counts changed; confirm `sync_stats.py --check` and `./scripts/coverage_audit.sh` pass.
+   - Run `python3 -B ./scripts/sync_stats.py --write` if counts changed; confirm `sync_stats.py --check`, `actionlint .github/workflows/*.yml`, and `./scripts/coverage_audit.sh` pass.
    - Push `upgrade/blood-<ver>` (never `main` or tags) and open a PR via `github` MCP attaching a walkthrough artifact covering: changes, features adopted vs. skipped, test results, and benchmark deltas.
    - Stop and wait for user review before merging.
 
