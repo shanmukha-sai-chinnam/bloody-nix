@@ -8,6 +8,10 @@ inputs:
     required: true
   blood-sha256:
     required: true
+  objs-cache-scope:
+    description: Optional scope name (e.g. bins, verify, guard, ubsan, asan) to restore/save ~/.cache/blood/objs.
+    required: false
+    default: ""
 
 runs:
   using: composite
@@ -20,6 +24,17 @@ runs:
           ~/.blood
           ~/.cache/blood/v1/pkgs
         key: blood-${{ runner.os }}-${{ inputs.blood-version }}-${{ inputs.blood-sha256 }}-${{ hashFiles('package.lock') }}
+
+    - name: Restore Blood object cache (${{ inputs.objs-cache-scope }})
+      id: restore-objs
+      if: inputs.objs-cache-scope != ''
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: ~/.cache/blood/objs
+        key: blood-objs-${{ runner.os }}-${{ inputs.blood-version }}-${{ inputs.objs-cache-scope }}-${{ hashFiles('package.lock') }}-${{ github.sha }}
+        restore-keys: |
+          blood-objs-${{ runner.os }}-${{ inputs.blood-version }}-${{ inputs.objs-cache-scope }}-${{ hashFiles('package.lock') }}-
+          blood-objs-${{ runner.os }}-${{ inputs.blood-version }}-${{ inputs.objs-cache-scope }}-
 
     - name: Install Blood ${{ inputs.blood-version }}
       if: steps.cache-blood.outputs.cache-hit != 'true'

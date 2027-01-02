@@ -44,7 +44,9 @@ case "$TARGET" in
   *) echo "error: unsupported target '$TARGET' (expected wsl-x86_64 or qemu-x86_64)" >&2; exit 1 ;;
 esac
 
-command -v blood >/dev/null 2>&1 || { echo "error: blood not found on PATH" >&2; exit 1; }
+if [[ -z "$PREBUILT_DIR" ]]; then
+  command -v blood >/dev/null 2>&1 || { echo "error: blood not found on PATH" >&2; exit 1; }
+fi
 mkdir -p "$OUT_DIR"
 OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 
