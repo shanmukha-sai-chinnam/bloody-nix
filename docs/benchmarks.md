@@ -162,18 +162,18 @@ Both `encode` and `decode` perform **1 heap alloc (64 B) and 0 buffer copies** p
 
 ## CI Pipeline Speedup (`build-once` + `~/.cache/blood/objs` + Parallel `test_suite`)
 
-Measured on GitHub Actions (`ubuntu-latest`): PR #25 (cold, old DAG) vs PR #30 (warm `main` object caches, new DAG).
+Measured on GitHub Actions (`ubuntu-latest`): PR #25 (cold, old DAG) vs PR #31 (fully warm `main` object caches, new DAG).
 
-| Job | Before (PR #25) | After Warm Cache (PR #30) | Speedup |
+| Job | Before (PR #25) | After Warm Cache (PR #31) | Speedup |
 |---|---:|---:|---:|
-| `verify` | `7m11s` | **`1m49s`** | **`4.0×`** |
-| `qemu-boot` | `2m45s` | **`47s`** | **`3.5×`** |
-| `sanitizers (asan)` | `5m37s` | **`2m27s`** | **`2.3×`** |
-| `sanitizers (guard)` | `2m46s` | **`1m29s`** | **`1.9×`** |
-| `sanitizers (ubsan)` | `3m19s` | **`2m03s`** | **`1.6×`** |
-| `os-e2e` | `6m49s` | **`3m32s`** | **`1.9×`** |
-| `vm-tests` | *(blocked `verify`)* | **`1m46s`** | parallel |
-| `build-bins` | *(3× duplicated)* | **`2m30s`** | built once |
+| `verify` | `7m11s` | **`1m41s`** | **`4.3×`** |
+| `qemu-boot` | `2m45s` | **`41s`** | **`4.0×`** |
+| `sanitizers (asan)` | `5m37s` | **`53s`** | **`6.4×`** |
+| `sanitizers (ubsan)` | `3m19s` | **`54s`** | **`3.7×`** |
+| `sanitizers (guard)` | `2m46s` | **`58s`** | **`2.9×`** |
+| `vm-tests` | *(blocked `verify`)* | **`50s`** | parallel |
+| `build-bins` | *(3× duplicated)* | **`1m53s`** | built once |
+| `os-e2e` | `6m49s` | **`4m11s`** | **`1.6×`** |
 
 Local `scripts/test_suite.sh`: **`37s → 20s`** (parallel `coreutils` + `diff_fuzz`). `thunk_eval` `PrimOpId` O(1) enum jump table (PR #28, interleaved median of 11): `foldl'`+`isInt` **`12.12 ms → 8.68 ms` (`-28.4%`)**, `foldl'`+`+` **`6.04 ms → 5.65 ms` (`-6.5%`)**.
 
