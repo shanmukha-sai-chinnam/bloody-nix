@@ -53,13 +53,30 @@ test "run_shell realizes a derivation and runs --command and --dry-run" {
             ["--store", store_dir.clone(), "--db", db_path.clone(), "--no-sandbox", "--dry-run", "--command", "hello-sh", nix_file.clone()],
             "/nix/store",
         )?
-        assert run_shell(dry)? == 0u8
+        let dry_rc = provide { std.sys.Stdio.Capture } {
+            let rc = run_shell(dry) catch {
+                err => {
+                    std.sys.Stdio.eprintln("dry_run failed: ${err.message()}")
+                    fail err
+                }
+            }
+            let out = std.sys.Stdio.Capture.stdout_text()?
+            assert out.contains("PATH=") && out.contains("exec /bin/sh -c hello-sh")
+            rc
+        }
+        assert dry_rc == 0u8
 
         let exec_args = parse_shell_args(
             ["--store", store_dir, "--db", db_path, "--no-sandbox", "--command", "hello-sh > ${marker}", nix_file],
             "/nix/store",
         )?
-        assert run_shell(exec_args)? == 0u8
+        let exec_rc = run_shell(exec_args) catch {
+            err => {
+                std.sys.Stdio.eprintln("exec failed: ${err.message()}")
+                fail err
+            }
+        }
+        assert exec_rc == 0u8
         assert std.sys.Fs.read_text(marker)? == "from-bloody-shell\n"
     }
 }
