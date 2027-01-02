@@ -1,0 +1,29 @@
+namespace bloody_coreutils.awk_ops
+
+test "awk prints fields with -F, matches regex, sums with BEGIN/END, and handles builtins" {
+    let lines: [str; 3] = ["alpha:10", "beta:20", "alpha:30"]
+    let (out1, rc1) = run_awk("/^alpha/ { print $2 }", lines, .Some(":"), [])?
+    assert rc1 == 0u8
+    assert out1 == "10\n30\n"
+
+    let (out2, rc2) = run_awk("BEGIN { s = 0 } { s += $2 } END { print s }", lines, .Some(":"), [])?
+    assert rc2 == 0u8
+    assert out2 == "60\n"
+
+    let (out3, rc3) = run_awk("NR == 2 { print toupper($1), length($1) }", lines, .Some(":"), [])?
+    assert rc3 == 0u8
+    assert out3 == "BETA 4\n"
+
+    let (out4, rc4) = run_awk("BEGIN { print tag }", [], .None, [("tag", "ok")])?
+    assert rc4 == 0u8
+    assert out4 == "ok\n"
+
+    let (out5, rc5) = run_awk("NR == 1 { print substr($1, 2, 3) }", lines, .Some(":"), [])?
+    assert rc5 == 0u8
+    assert out5 == "lph\n"
+
+    let opts = parse_awk_flags(["-F:", "-v", "x=1", "{ print $1, x }", "file.txt"])?
+    assert opts.field_sep == .Some(":")
+    assert opts.vars.len() == 1u64
+    assert opts.files == ["file.txt"]
+}

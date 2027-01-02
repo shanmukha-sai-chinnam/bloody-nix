@@ -207,9 +207,9 @@ if [[ -n "$COREUTILS_BIN" ]]; then
 fi
 
 # Bundle remaining external POSIX/compression/inspection/editor/network/TLS tools
-# (56 applets including free/ps/jq/patch/cp/cat/rm/grep/sed/find/xargs/xz/zstd/diff/cmp/which are symlinked to bloody-coreutils above).
+# (57 applets including awk/free/ps/jq/patch/cp/cat/rm/grep/sed/find/xargs/xz/zstd/diff/cmp/which are symlinked to bloody-coreutils above).
 for tool in \
-  awk bzip2 \
+  bzip2 \
   less nano \
   curl ip ssh openssl; do
   if [[ -e "$BIN_DIR/$tool" || -L "$BIN_DIR/$tool" ]]; then

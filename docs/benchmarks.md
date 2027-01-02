@@ -93,7 +93,7 @@ Peak RSS across the build subprocess set: `922,636 KB` (`max child`).
 
 ### BloodyOS Boot & Artifact Sizes
 
-- **WSL2 rootfs (`bloodyos-wsl-x86_64.tar.gz`):** `24 MB` compressed (reproducible; includes 6 Blood binaries incl. `56` `bloody-coreutils` applets & `bloody-nix-store` with embedded pure-Blood `bsqlite`, remaining host tools, `curl`, `ip`, CA bundle, GNU `coreutils`, `mount`, static `busybox` `ash`, and glibc runtime libs). Optional `bloodyos-wsl-x86_64-dev.tar.gz`: `156 MB` (adds `bash`, `git` + `libexec/git-core`, `node`, full `python3`, `/usr/bin/env`, `/mnt/c`, and glibc FHS loader links).
+- **WSL2 rootfs (`bloodyos-wsl-x86_64.tar.gz`):** `24 MB` compressed (reproducible; includes 6 Blood binaries incl. `57` `bloody-coreutils` applets & `bloody-nix-store` with embedded pure-Blood `bsqlite`, remaining host tools, `curl`, `ip`, CA bundle, GNU `coreutils`, `mount`, static `busybox` `ash`, and glibc runtime libs). Optional `bloodyos-wsl-x86_64-dev.tar.gz`: `156 MB` (adds `bash`, `git` + `libexec/git-core`, `node`, full `python3`, `/usr/bin/env`, `/mnt/c`, and glibc FHS loader links).
 - **QEMU Linux `6.18.68` (`-cpu max`):** `2.97s` from kernel boot to `BloodyOS init ready (PID 1)` and interactive `# ` serial shell.
 
 ---

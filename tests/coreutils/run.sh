@@ -346,4 +346,10 @@ ok
 if printf '{"f":false}' | "$CU" jq -e '.f' >/dev/null 2>&1; then fail "jq -e accepted false"; fi
 ok
 
+# awk (pure Blood, zero C FFI)
+[ "$(printf 'a:10\nb:20\na:30\n' | "$CU" awk -F: '/^a/ { print $2 }')" = "$(printf '10\n30')" ] || fail "awk -F: /re/ mismatch"
+[ "$(printf 'a:10\nb:20\na:30\n' | "$CU" awk -F: 'BEGIN { s = 0 } { s += $2 } END { print s }')" = "60" ] || fail "awk BEGIN/END sum mismatch"
+[ "$(printf 'hello world\nfoo bar\n' | "$CU" awk 'NR == 2 { print $1, $2 }')" = "foo bar" ] || fail "awk NR==2 mismatch"
+ok
+
 printf 'ok: coreutils differential suite passed (%d checks)\n' "$checks"
