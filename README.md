@@ -59,7 +59,7 @@ nix develop                              # or: nix-shell
 
 ## At a Glance
 
-- **185 modules · 454 / 454 library tests** · **113 builtins** · **61 coreutils applets** · **300/300** fuzz parity vs upstream Nix · **24 MB** base WSL2 rootfs · **0** runtime `.nix` files.
+- **186 modules · 456 / 456 library tests** · **113 builtins** · **61 coreutils applets** · **300/300** fuzz parity vs upstream Nix · **24 MB** base WSL2 rootfs · **0** runtime `.nix` files.
 - **No `nixpkgs` migration:** deliberately scoped to the Linux x86_64 Nix core and a lean Blood-native base OS (kernel, `glibc`, `clang`/`lld`, `busybox ash`, `ip`, and audited TLS/crypto remain at the system boundary).
 
 ## Docs

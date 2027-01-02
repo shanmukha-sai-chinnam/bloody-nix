@@ -1,0 +1,74 @@
+namespace nix_store_os.daemon_gc
+
+test "store_prefix, parent traversal, and extract_root_store_path" {
+    let cfg = nix_store.store_dir_config.StoreDirConfig { store_dir: "/nix/store" }
+    assert store_prefix(cfg) == "/nix/store/"
+    let root_cfg = nix_store.store_dir_config.StoreDirConfig { store_dir: "/" }
+    assert store_prefix(root_cfg) == "/"
+
+    assert has_parent_traversal("..")
+    assert has_parent_traversal("../escape")
+    assert has_parent_traversal("/nix/store/../etc")
+    assert has_parent_traversal("/nix/store/..")
+    assert !has_parent_traversal("/nix/store/abc..def")
+
+    let target = "/nix/store/00000000000000000000000000000000-hello/bin/hello"
+    let sp = extract_root_store_path(cfg, target)
+    assert sp is .Some(_)
+    if sp is .Some(parsed) {
+        assert cfg.print_store_path(parsed) == "/nix/store/00000000000000000000000000000000-hello"
+    }
+    assert extract_root_store_path(cfg, "/other/00000000000000000000000000000000-hello") is .None
+}
+
+test "order_dead_for_delete places referrers before referenced and breaks cycles" {
+    let cfg = nix_store.store_dir_config.StoreDirConfig { store_dir: "/nix/store" }
+    let snap = nix_store.store_db.new_db(cfg)
+    let p_base = cfg.parse_store_path("/nix/store/11111111111111111111111111111111-base")?
+    let p_app = cfg.parse_store_path("/nix/store/22222222222222222222222222222222-app")?
+    let p_cyc_a = cfg.parse_store_path("/nix/store/33333333333333333333333333333333-cyca")?
+    let p_cyc_b = cfg.parse_store_path("/nix/store/44444444444444444444444444444444-cycb")?
+
+    let nar_h = nix_util.hash.hash_bytes(.SHA256, [])
+    let info_base = nix_store.path_info.ValidPathInfo {
+        path: p_base.clone(), deriver: .None, nar_hash: nar_h.clone(), references: [],
+        registration_time: 1u64, nar_size: 0u64, ultimate: false, sigs: [], ca: .None,
+    }
+    let info_app = nix_store.path_info.ValidPathInfo {
+        path: p_app.clone(), deriver: .None, nar_hash: nar_h.clone(), references: [p_base.clone()],
+        registration_time: 1u64, nar_size: 0u64, ultimate: false, sigs: [], ca: .None,
+    }
+    let info_ca = nix_store.path_info.ValidPathInfo {
+        path: p_cyc_a.clone(), deriver: .None, nar_hash: nar_h.clone(), references: [p_cyc_b.clone()],
+        registration_time: 1u64, nar_size: 0u64, ultimate: false, sigs: [], ca: .None,
+    }
+    let info_cb = nix_store.path_info.ValidPathInfo {
+        path: p_cyc_b.clone(), deriver: .None, nar_hash: nar_h.clone(), references: [p_cyc_a.clone()],
+        registration_time: 1u64, nar_size: 0u64, ultimate: false, sigs: [], ca: .None,
+    }
+
+    let _ = snap.paths.insert(cfg.print_store_path(p_base), info_base)
+    let _ = snap.paths.insert(cfg.print_store_path(p_app), info_app)
+    let _ = snap.paths.insert(cfg.print_store_path(p_cyc_a), info_ca)
+    let _ = snap.paths.insert(cfg.print_store_path(p_cyc_b), info_cb)
+
+    let ordered = order_dead_for_delete(
+        snap,
+        [
+            cfg.print_store_path(p_base),
+            cfg.print_store_path(p_app),
+            cfg.print_store_path(p_base),
+            cfg.print_store_path(p_cyc_b),
+            cfg.print_store_path(p_cyc_a),
+        ],
+    )
+    assert ordered.len() == 4u64
+    // Referrer `app` must appear before `base`.
+    let app_pos: u64 = 99u64
+    let base_pos: u64 = 99u64
+    for i in 0u64..ordered.len() {
+        if ordered[i] == cfg.print_store_path(p_app) { app_pos = i }
+        if ordered[i] == cfg.print_store_path(p_base) { base_pos = i }
+    }
+    assert app_pos < base_pos
+}
