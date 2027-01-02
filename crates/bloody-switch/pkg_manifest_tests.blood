@@ -26,7 +26,7 @@ test "default_os_packages matches evaluated os/pkgs/default.nix (19 packages)" {
 test "pkg_manifest to_json round-trips cleanly" {
     let pkgs = default_os_packages()
     let encoded = to_json(pkgs.view_of())
-    let doc = std.json.Value.parse(encoded) catch { _ => { assert false; return } }
+    let doc = std.json.Value.parse(encoded)?
     let ver = nix_util.json_utils.get_string(nix_util.json_utils.value_at(doc, "version")?)?
     assert ver == "0.1"
     let items = nix_util.json_utils.get_array(nix_util.json_utils.value_at(doc, "packages")?)?

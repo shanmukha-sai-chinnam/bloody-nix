@@ -772,7 +772,7 @@ priv fn decode_block(
             run_count = 0u32
             let lb = last_byte.to_u8()
             let extra = b.to_u64()
-            if out.len() + extra > max_out { fail .OutputTooLarge }
+            if extra > max_out || out.len() > max_out - extra { fail .OutputTooLarge }
             for _ in 0u64..extra {
                 out.push(lb)
                 crc = crc32_update(crc, lb)
