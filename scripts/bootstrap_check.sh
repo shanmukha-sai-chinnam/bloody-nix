@@ -69,7 +69,10 @@ if command -v ld.lld >/dev/null 2>&1; then
   LLD_DIR="$(dirname "$LLD_REAL")"
 fi
 BLOOD_HOME="${BLOOD_HOME:-$HOME/.blood}"
-STAGE1_BLOOD_PATH="/opt/blood/bin:$CLANG_DIR${LLD_DIR:+:$LLD_DIR}:/bin:/sbin:/usr/bin:/usr/sbin"
+BLOOD_REAL="$(readlink -f "$(command -v blood)")"
+BLOOD_DIR="$(dirname "$BLOOD_REAL")"
+mkdir -p "$STAGE1/opt/blood-bin"
+STAGE1_BLOOD_PATH="/opt/blood-bin:/opt/blood/bin:$CLANG_DIR${LLD_DIR:+:$LLD_DIR}:/bin:/sbin:/usr/bin:/usr/sbin"
 
 # Build the mount commands to run inside an unprivileged user+mount namespace.
 MOUNT_SCRIPT="$WORK/run_stage2.sh"
@@ -78,6 +81,8 @@ cat > "$MOUNT_SCRIPT" <<EOF
 set -euo pipefail
 mount --bind "$BLOOD_HOME" "$STAGE1/opt/blood"
 mount -o remount,ro,bind "$STAGE1/opt/blood" 2>/dev/null || true
+mount --bind "$BLOOD_DIR" "$STAGE1/opt/blood-bin"
+mount -o remount,ro,bind "$STAGE1/opt/blood-bin" 2>/dev/null || true
 touch "$STAGE1/dev/null"
 mount --bind /dev/null "$STAGE1/dev/null"
 ln -sfn /proc/self/fd "$STAGE1/dev/fd"
@@ -124,7 +129,7 @@ else
   for d in /usr /lib /lib64; do
     [[ -d "$d" ]] && echo "mkdir -p '$STAGE1$d' && mount --bind '$d' '$STAGE1$d' && (mount -o remount,ro,bind '$STAGE1$d' 2>/dev/null || true)" >> "$MOUNT_SCRIPT"
   done
-  STAGE1_BLOOD_PATH="/opt/blood/bin:/usr/bin:/usr/sbin:/bin:/sbin${CLANG_DIR:+:$CLANG_DIR}"
+  STAGE1_BLOOD_PATH="/opt/blood-bin:/opt/blood/bin:/usr/bin:/usr/sbin:/bin:/sbin${CLANG_DIR:+:$CLANG_DIR}"
 fi
 
 cat >> "$MOUNT_SCRIPT" <<EOF
