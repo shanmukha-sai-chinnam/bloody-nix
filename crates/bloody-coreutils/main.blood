@@ -316,6 +316,10 @@ priv fn run_compress_cmd(
         std.sys.Stdio.write_out("${VERSION}\n")?
         return 0u8
     }
+    if cmd_args.len() > 0u64 && (cmd_args[0] == "--help" || cmd_args[0] == "-h") {
+        std.sys.Stdio.write_out("usage: ${prog} [-d] [-c] [-k] [-1..-9] [--version] [--help] [file...]\n")?
+        return 0u8
+    }
     let opts = bloody_coreutils.archive_ops.parse_gzip_flags(
         cmd_args,
         invocation,
