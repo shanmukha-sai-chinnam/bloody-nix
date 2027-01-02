@@ -315,8 +315,8 @@ x0="$(printf 'a b\0c\0' | "$CU" xargs -0 -n 1 "$CU" echo)"
 [ "$x0" = "$(printf 'a b\nc')" ] || fail "xargs -0 mismatch: $x0"
 ok
 
-# yes piped through GNU head (tests SIGPIPE/EPIPE clean termination; bloody-coreutils head currently reads to EOF)
-[ "$(timeout 5 "$CU" yes hi | head -n 3)" = "$(printf 'hi\nhi\nhi')" ] || fail "yes | head mismatch"
+# yes piped through streaming bloody-coreutils head (verifies SIGPIPE/EPIPE + bounded read)
+[ "$(timeout 5 "$CU" yes hi | "$CU" head -n 3)" = "$(printf 'hi\nhi\nhi')" ] || fail "yes | head mismatch"
 ok
 
 printf 'ok: coreutils differential suite passed (%d checks)\n' "$checks"
