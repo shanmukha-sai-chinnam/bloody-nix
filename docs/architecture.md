@@ -89,6 +89,7 @@ bloody-nix/
     ├── bloody-coreutils/
     │   ├── package.blood
     │   ├── archive_ops.blood
+    │   ├── awk_ops.blood
     │   ├── extra_ops.blood
     │   ├── ops.blood
     │   ├── sys_ops.blood

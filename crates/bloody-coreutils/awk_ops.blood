@@ -1,0 +1,765 @@
+namespace bloody_coreutils.awk_ops
+
+// Zero-C-FFI core POSIX `awk` engine for BloodyOS (reuses `nix_util.regex_util`).
+// Supports: -F sep, -v var=val, -f file, BEGIN/END, /ere/ and expression patterns,
+// print (comma OFS + concat), assignment (+=, -=, ++), next, exit, $0/$1..$NF/NF/NR/FS/OFS,
+// arithmetic (+ - * /), comparisons (== != < <= > >= ~ !~), and length/substr/tolower/toupper.
+
+priv fn invalid_arg(msg: str) -> bloody_coreutils.ops.CoreError {
+    bloody_coreutils.ops.CoreError.InvalidArg { msg: msg.clone() }
+}
+
+/// Parsed CLI options for `awk`.
+@derive(Eq, Show)
+pub struct AwkOptions {
+    pub field_sep: Option<str>
+    pub vars: Vec<(str, str)>
+    pub program: str
+    pub program_file: Option<str>
+    pub files: Vec<str>
+    pub show_version: bool
+}
+
+priv fn unescape_str(raw: str) -> str {
+    let bv = std.bytes.of_str(raw).view_of()
+    let out = std.bytes.Bytes.with_capacity(bv.len())
+    let i: u64 = 0u64
+    while i < bv.len() {
+        if bv[i] == 92u8 && i + 1u64 < bv.len() {
+            let n = bv[i + 1u64]
+            if n == 110u8 { out.push_byte(10u8) }
+            else if n == 116u8 { out.push_byte(9u8) }
+            else if n == 114u8 { out.push_byte(13u8) }
+            else { out.push_byte(n) }
+            i += 2u64
+        } else {
+            out.push_byte(bv[i])
+            i += 1u64
+        }
+    }
+    out.into_str_lossy()
+}
+
+/// Parses `awk` command-line arguments (excluding command name).
+pub fn parse_awk_flags(args: [str]) -> AwkOptions fails { bloody_coreutils.ops.CoreError } {
+    let field_sep: Option<str> = .None
+    let vars = Vec.new<(str, str)>()
+    let program_opt: Option<str> = .None
+    let program_file: Option<str> = .None
+    let files = Vec.new<str>()
+    let show_version = false
+
+    let i: u64 = 0u64
+    let after_ddash = false
+    while i < args.len() {
+        let a = args[i]
+        if after_ddash {
+            if program_opt is .None && program_file is .None { program_opt = .Some(a.clone()) }
+            else { files.push(a.clone()) }
+            i += 1u64
+            continue
+        }
+        if a == "--" { after_ddash = true; i += 1u64 }
+        else if a == "--version" || a == "-V" { show_version = true; i += 1u64 }
+        else if a == "-F" {
+            if i + 1u64 >= args.len() { fail invalid_arg("awk: option '-F' requires a separator") }
+            field_sep = .Some(unescape_str(args[i + 1u64]))
+            i += 2u64
+        } else if a.starts_with("-F") && a.len() > 2u64 {
+            field_sep = .Some(unescape_str(a[2u64..a.len()]))
+            i += 1u64
+        } else if a == "-v" {
+            if i + 1u64 >= args.len() { fail invalid_arg("awk: option '-v' requires var=val") }
+            let pair = args[i + 1u64]
+            let eq: Option<u64> = for k in 0u64..pair.len() {
+                if std.bytes.of_str(pair).view_of()[k] == 61u8 { break .Some(k) }
+            } else { .None }
+            let .Some(ep) = eq else { fail invalid_arg("awk: invalid -v assignment '${pair}'") }
+            vars.push((pair[0u64..ep].clone(), unescape_str(pair[ep + 1u64..pair.len()])))
+            i += 2u64
+        } else if a == "-f" {
+            if i + 1u64 >= args.len() { fail invalid_arg("awk: option '-f' requires a file") }
+            program_file = .Some(args[i + 1u64].clone())
+            i += 2u64
+        } else if a.starts_with("-") && a.len() > 1u64 && program_opt is .None && program_file is .None {
+            fail invalid_arg("awk: unsupported option '${a}'")
+        } else if program_opt is .None && program_file is .None {
+            program_opt = .Some(a.clone())
+            i += 1u64
+        } else {
+            files.push(a.clone())
+            i += 1u64
+        }
+    }
+    AwkOptions {
+        field_sep: field_sep,
+        vars: vars,
+        program: program_opt ?? "",
+        program_file: program_file,
+        files: files,
+        show_version: show_version,
+    }
+}
+
+/// Splits a record line into fields according to `fs` (empty or `" "` = whitespace runs).
+pub fn split_fields(line: str, fs: str) -> Vec<str> {
+    if fs.is_empty() || fs == " " {
+        return nix_util.strings.tokenize_ws(line)
+    }
+    nix_util.strings.split(line, fs)
+}
+
+priv struct AwkRule {
+    kind: u8 // 0=every, 1=BEGIN, 2=END, 3=pattern_regex, 4=pattern_expr
+    pattern_text: str
+    pattern_re: Option<nix_util.regex_util.CompiledEre>
+    stmts: Vec<str>
+}
+
+priv fn is_ascii_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+priv fn is_ident_byte(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8)
+        || (b >= 65u8 && b <= 90u8)
+        || (b >= 97u8 && b <= 122u8)
+        || b == 95u8
+}
+
+priv fn prev_non_ws_idx(bv: [u8], pos: u64) -> Option<u64> {
+    let j = pos
+    while j > 0u64 {
+        j -= 1u64
+        let pb = bv[j]
+        if pb != 32u8 && pb != 9u8 {
+            return .Some(j)
+        }
+    }
+    .None
+}
+
+// Distinguishes a regex literal opener `/` from division `/`.
+priv fn slash_starts_regex(bv: [u8], pos: u64) -> bool {
+    let .Some(j) = prev_non_ws_idx(bv, pos) else { return true }
+    let p = bv[j]
+    p == 40u8 || p == 123u8 || p == 125u8 || p == 59u8 || p == 10u8
+        || p == 44u8 || p == 61u8 || p == 126u8 || p == 33u8
+        || p == 60u8 || p == 62u8 || p == 43u8 || p == 45u8
+        || p == 42u8 || p == 47u8 || p == 38u8 || p == 124u8
+        || p == 63u8 || p == 58u8
+}
+
+// Returns true when `+`/`-` at `pos` is the sign of a scientific-notation exponent (e.g. `1e-5`).
+priv fn is_exponent_sign(bv: [u8], pos: u64) -> bool {
+    if pos < 2u64 { return false }
+    let prev = bv[pos - 1u64]
+    if prev != 101u8 && prev != 69u8 { return false }
+    if !is_ascii_digit(bv[pos - 2u64]) { return false }
+    let k = pos - 2u64
+    while k > 0u64 && (is_ascii_digit(bv[k - 1u64]) || bv[k - 1u64] == 46u8) {
+        k -= 1u64
+    }
+    if k == 0u64 { return true }
+    !is_ident_byte(bv[k - 1u64])
+}
+
+priv fn find_matching_brace(s: str, open_idx: u64) -> Option<u64> {
+    let bv = std.bytes.of_str(s).view_of()
+    let depth: u64 = 0u64
+    let in_str = false
+    let in_re = false
+    let i = open_idx
+    while i < bv.len() {
+        let b = bv[i]
+        if in_str {
+            if b == 92u8 && i + 1u64 < bv.len() { i += 2u64; continue }
+            if b == 34u8 { in_str = false }
+            i += 1u64
+            continue
+        }
+        if in_re {
+            if b == 92u8 && i + 1u64 < bv.len() { i += 2u64; continue }
+            if b == 47u8 { in_re = false }
+            i += 1u64
+            continue
+        }
+        if b == 34u8 { in_str = true }
+        else if b == 47u8 && slash_starts_regex(bv, i) { in_re = true }
+        else if b == 123u8 { depth += 1u64 }
+        else if b == 125u8 {
+            depth -= 1u64
+            if depth == 0u64 { return .Some(i) }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn split_statements(body: str) -> Vec<str> {
+    let bv = std.bytes.of_str(body).view_of()
+    let out = Vec.new<str>()
+    let start: u64 = 0u64
+    let in_str = false
+    let in_re = false
+    let i: u64 = 0u64
+    while i <= bv.len() {
+        if i == bv.len() {
+            let s = nix_util.util.trim(body[start..i], " \t\r\n")
+            if !s.is_empty() { out.push(s) }
+            break
+        }
+        let b = bv[i]
+        if in_str {
+            if b == 92u8 && i + 1u64 < bv.len() { i += 2u64; continue }
+            if b == 34u8 { in_str = false }
+        } else if in_re {
+            if b == 92u8 && i + 1u64 < bv.len() { i += 2u64; continue }
+            if b == 47u8 { in_re = false }
+        } else if b == 35u8 {
+            let s = nix_util.util.trim(body[start..i], " \t\r\n")
+            if !s.is_empty() { out.push(s) }
+            while i < bv.len() && bv[i] != 10u8 { i += 1u64 }
+            start = i + 1u64
+            i += 1u64
+            continue
+        } else if b == 34u8 {
+            in_str = true
+        } else if b == 47u8 && slash_starts_regex(bv, i) {
+            in_re = true
+        } else if b == 59u8 || b == 10u8 {
+            let s = nix_util.util.trim(body[start..i], " \t\r\n")
+            if !s.is_empty() { out.push(s) }
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    out
+}
+
+priv fn parse_rules(program: str) -> Vec<AwkRule> fails { bloody_coreutils.ops.CoreError } {
+    let rules = Vec.new<AwkRule>()
+    let bv = std.bytes.of_str(program).view_of()
+    let i: u64 = 0u64
+    while i < bv.len() {
+        while i < bv.len() && (bv[i] == 32u8 || bv[i] == 9u8 || bv[i] == 10u8 || bv[i] == 13u8 || bv[i] == 59u8) {
+            i += 1u64
+        }
+        if i >= bv.len() { break }
+        if bv[i] == 35u8 {
+            while i < bv.len() && bv[i] != 10u8 { i += 1u64 }
+            continue
+        }
+        // Scan pattern up to '{' or ';' / newline.
+        let p_start = i
+        let in_str = false
+        let in_re = false
+        let found_brace = false
+        while i < bv.len() {
+            let b = bv[i]
+            if in_str {
+                if b == 92u8 && i + 1u64 < bv.len() { i += 2u64; continue }
+                if b == 34u8 { in_str = false }
+            } else if in_re {
+                if b == 92u8 && i + 1u64 < bv.len() { i += 2u64; continue }
+                if b == 47u8 { in_re = false }
+            } else if b == 34u8 { in_str = true }
+            else if b == 47u8 && slash_starts_regex(bv, i) { in_re = true }
+            else if b == 123u8 { found_brace = true; break }
+            else if b == 10u8 || b == 59u8 { break }
+            i += 1u64
+        }
+        let pat = nix_util.util.trim(program[p_start..i], " \t\r\n")
+        let stmts: Vec<str> = if found_brace {
+            let .Some(close) = find_matching_brace(program, i) else {
+                fail invalid_arg("awk: unmatched '{' in program")
+            }
+            let body = program[i + 1u64..close]
+            i = close + 1u64
+            split_statements(body)
+        } else {
+            i += 1u64
+            ["print $0"]
+        }
+        if pat.is_empty() {
+            rules.push(AwkRule { kind: 0u8, pattern_text: "", pattern_re: .None, stmts: stmts })
+        } else if pat == "BEGIN" {
+            rules.push(AwkRule { kind: 1u8, pattern_text: "", pattern_re: .None, stmts: stmts })
+        } else if pat == "END" {
+            rules.push(AwkRule { kind: 2u8, pattern_text: "", pattern_re: .None, stmts: stmts })
+        } else if pat.starts_with("/") && pat.ends_with("/") && pat.len() >= 2u64 {
+            let re_src = pat[1u64..pat.len() - 1u64].clone()
+            let compiled = nix_util.regex_util.compile_ere_cached(re_src, false) catch {
+                err => { fail invalid_arg("awk: regex error: ${err.message()}") }
+            }
+            rules.push(AwkRule { kind: 3u8, pattern_text: re_src.clone(), pattern_re: .Some(compiled), stmts: stmts })
+        } else {
+            rules.push(AwkRule { kind: 4u8, pattern_text: pat, pattern_re: .None, stmts: stmts })
+        }
+    }
+    rules
+}
+
+priv struct AwkState {
+    pub vars: std.BTreeMap<str, str>
+    pub line: str
+    pub fields: Vec<str>
+    pub nr: u64
+    pub fs: str
+    pub ofs: str
+    pub out: std.bytes.Bytes
+    pub exited: bool
+    pub exit_code: u8
+    pub skip_next: bool
+}
+
+priv fn to_num(s: str) -> f64 {
+    let t = nix_util.util.trim(s, " \t\r\n")
+    if t.is_empty() { return 0.0f64 }
+    let .Some(i) = nix_util.util.string_to_i64(t) else {
+        return std.num.parse_f64(t) catch { std.Malformed { .. } => 0.0f64 }
+    }
+    i.to_f64()
+}
+
+priv fn num_to_str(n: f64) -> str {
+    let i = n.to_i64()
+    if i.to_f64() == n {
+        return "${i}"
+    }
+    "${n}"
+}
+
+priv fn is_numeric_str(s: str) -> bool {
+    let t = nix_util.util.trim(s, " \t\r\n")
+    if t.is_empty() { return false }
+    if nix_util.util.string_to_i64(t) is .Some(_) { return true }
+    try { let _ = std.num.parse_f64(t)?; true } catch { std.Malformed { .. } => false }
+}
+
+priv fn is_truthy(s: str) -> bool {
+    if s.is_empty() { return false }
+    if is_numeric_str(s) {
+        return to_num(s) != 0.0f64
+    }
+    true
+}
+
+priv fn get_var(st: AwkState, name: str) -> str {
+    if name == "NR" { return "${st.nr}" }
+    if name == "NF" { return "${st.fields.len()}" }
+    if name == "FS" { return st.fs.clone() }
+    if name == "OFS" { return st.ofs.clone() }
+    st.vars.get_cloned(name) ?? ""
+}
+
+priv fn set_var(mut st: AwkState, name: str, val: str) {
+    if name == "FS" { st.fs = val.clone(); return () }
+    if name == "OFS" { st.ofs = val.clone(); return () }
+    let _ = st.vars.insert(name.clone(), val.clone())
+}
+
+priv fn get_field(st: AwkState, idx: i64) -> str {
+    if idx == 0i64 { return st.line.clone() }
+    if idx < 0i64 { return "" }
+    let u = (idx - 1i64).to_u64()
+    if u < st.fields.len() { st.fields[u].clone() } else { "" }
+}
+
+priv fn find_top_op(expr: str, op: str) -> Option<u64> {
+    let bv = std.bytes.of_str(expr).view_of()
+    let ov = std.bytes.of_str(op).view_of()
+    if ov.len() == 0u64 || bv.len() < ov.len() { return .None }
+    let depth: u64 = 0u64
+    let in_str = false
+    let in_re = false
+    let i: u64 = 0u64
+    while i + ov.len() <= bv.len() {
+        let b = bv[i]
+        if in_str {
+            if b == 92u8 && i + 1u64 < bv.len() { i += 2u64; continue }
+            if b == 34u8 { in_str = false }
+            i += 1u64
+            continue
+        }
+        if in_re {
+            if b == 92u8 && i + 1u64 < bv.len() { i += 2u64; continue }
+            if b == 47u8 { in_re = false }
+            i += 1u64
+            continue
+        }
+        if b == 34u8 { in_str = true; i += 1u64; continue }
+        if b == 47u8 && op != "/" && slash_starts_regex(bv, i) { in_re = true; i += 1u64; continue }
+        if b == 40u8 { depth += 1u64; i += 1u64; continue }
+        if b == 41u8 { if depth > 0u64 { depth -= 1u64 }; i += 1u64; continue }
+        if depth == 0u64 {
+            let matched = for k in 0u64..ov.len() {
+                if bv[i + k] != ov[k] { break false }
+            } else {
+                true
+            }
+            if matched {
+                return .Some(i)
+            }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+// Finds the rightmost top-level binary arithmetic operator matching `op1` or `op2`
+// so same-precedence operators evaluate left-to-right (e.g. `10 - 3 - 2 == 5`).
+priv fn find_last_arith_op(expr: str, op1: u8, op2: u8) -> Option<(u64, u8)> {
+    let bv = std.bytes.of_str(expr).view_of()
+    let depth: u64 = 0u64
+    let in_str = false
+    let in_re = false
+    let best: Option<(u64, u8)> = .None
+    let i: u64 = 0u64
+    while i < bv.len() {
+        let b = bv[i]
+        if in_str {
+            if b == 92u8 && i + 1u64 < bv.len() { i += 2u64; continue }
+            if b == 34u8 { in_str = false }
+            i += 1u64
+            continue
+        }
+        if in_re {
+            if b == 92u8 && i + 1u64 < bv.len() { i += 2u64; continue }
+            if b == 47u8 { in_re = false }
+            i += 1u64
+            continue
+        }
+        if b == 34u8 { in_str = true; i += 1u64; continue }
+        if b == 47u8 && slash_starts_regex(bv, i) { in_re = true; i += 1u64; continue }
+        if b == 40u8 { depth += 1u64; i += 1u64; continue }
+        if b == 41u8 { if depth > 0u64 { depth -= 1u64 }; i += 1u64; continue }
+        if depth == 0u64 && (b == op1 || b == op2) {
+            if b == 43u8 || b == 45u8 {
+                if !is_exponent_sign(bv, i) {
+                    if prev_non_ws_idx(bv, i) is .Some(pj) {
+                        let p = bv[pj]
+                        let is_unary = p == 40u8 || p == 44u8 || p == 43u8 || p == 45u8
+                            || p == 42u8 || p == 47u8 || p == 61u8 || p == 60u8
+                            || p == 62u8 || p == 33u8 || p == 126u8 || p == 36u8
+                        if !is_unary {
+                            best = .Some((i, b))
+                        }
+                    }
+                }
+            } else if i > 0u64 {
+                best = .Some((i, b))
+            }
+        }
+        i += 1u64
+    }
+    best
+}
+
+priv fn split_top_commas(s: str) -> Vec<str> {
+    let bv = std.bytes.of_str(s).view_of()
+    let out = Vec.new<str>()
+    let start: u64 = 0u64
+    let depth: u64 = 0u64
+    let in_str = false
+    let in_re = false
+    let i: u64 = 0u64
+    while i <= bv.len() {
+        if i == bv.len() {
+            let p = nix_util.util.trim(s[start..i], " \t")
+            if !p.is_empty() { out.push(p) }
+            break
+        }
+        let b = bv[i]
+        if in_str {
+            if b == 92u8 && i + 1u64 < bv.len() { i += 2u64; continue }
+            if b == 34u8 { in_str = false }
+        } else if in_re {
+            if b == 92u8 && i + 1u64 < bv.len() { i += 2u64; continue }
+            if b == 47u8 { in_re = false }
+        } else if b == 34u8 { in_str = true }
+        else if b == 47u8 && slash_starts_regex(bv, i) { in_re = true }
+        else if b == 40u8 { depth += 1u64 }
+        else if b == 41u8 { if depth > 0u64 { depth -= 1u64 } }
+        else if b == 44u8 && depth == 0u64 {
+            let p = nix_util.util.trim(s[start..i], " \t")
+            if !p.is_empty() { out.push(p) }
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    out
+}
+
+priv fn eval_expr(st: AwkState, raw: str) -> str fails { bloody_coreutils.ops.CoreError } {
+    let s = nix_util.util.trim(raw, " \t\r\n")
+    if s.is_empty() { return "" }
+    if s.starts_with("(") && s.ends_with(")") && s.len() >= 2u64 {
+        let depth: u64 = 0u64
+        let wraps = true
+        let bv = std.bytes.of_str(s).view_of()
+        for k in 0u64..bv.len() - 1u64 {
+            if bv[k] == 40u8 { depth += 1u64 }
+            else if bv[k] == 41u8 {
+                if depth > 0u64 { depth -= 1u64 }
+                if depth == 0u64 { wraps = false; break }
+            }
+        }
+        if wraps {
+            return eval_expr(st, s[1u64..s.len() - 1u64])?
+        }
+    }
+    // Comparisons (lowest precedence handled here).
+    let cmp_ops: [str; 8] = ["==", "!=", "<=", ">=", "!~", "~", "<", ">"]
+    for oi in 0u64..cmp_ops.len() {
+        let op = cmp_ops[oi]
+        if find_top_op(s, op) is .Some(pos) {
+            let lhs = eval_expr(st, s[0u64..pos])?
+            let rhs_raw = nix_util.util.trim(s[pos + op.len()..s.len()], " \t")
+            if op == "~" || op == "!~" {
+                let re_pat = if rhs_raw.starts_with("/") && rhs_raw.ends_with("/") && rhs_raw.len() >= 2u64 {
+                    rhs_raw[1u64..rhs_raw.len() - 1u64].clone()
+                } else {
+                    eval_expr(st, rhs_raw)?
+                }
+                let re = nix_util.regex_util.compile_ere_cached(re_pat, false) catch {
+                    err => { fail invalid_arg("awk: regex error: ${err.message()}") }
+                }
+                let matched = re.is_match(lhs)
+                let ok = if op == "~" { matched } else { !matched }
+                return if ok { "1" } else { "0" }
+            }
+            let rhs = eval_expr(st, rhs_raw)?
+            let both_num = is_numeric_str(lhs) && is_numeric_str(rhs)
+            let ok = if both_num {
+                let a = to_num(lhs)
+                let b = to_num(rhs)
+                if op == "==" { a == b }
+                else if op == "!=" { a != b }
+                else if op == "<" { a < b }
+                else if op == "<=" { a <= b }
+                else if op == ">" { a > b }
+                else { a >= b }
+            } else {
+                if op == "==" { lhs == rhs }
+                else if op == "!=" { lhs != rhs }
+                else if op == "<" { lhs < rhs }
+                else if op == "<=" { lhs <= rhs }
+                else if op == ">" { lhs > rhs }
+                else { lhs >= rhs }
+            }
+            return if ok { "1" } else { "0" }
+        }
+    }
+    // Arithmetic (+ - lower precedence, * / higher precedence; left-associative, spaces optional).
+    if find_last_arith_op(s, 43u8, 45u8) is .Some((pos, op)) {
+        let lhs = to_num(eval_expr(st, s[0u64..pos])?)
+        let rhs = to_num(eval_expr(st, s[pos + 1u64..s.len()])?)
+        return num_to_str(if op == 43u8 { lhs + rhs } else { lhs - rhs })
+    }
+    if find_last_arith_op(s, 42u8, 47u8) is .Some((pos, op)) {
+        let lhs = to_num(eval_expr(st, s[0u64..pos])?)
+        let rhs = to_num(eval_expr(st, s[pos + 1u64..s.len()])?)
+        if op == 47u8 {
+            if rhs == 0.0f64 { return "0" }
+            return num_to_str(lhs / rhs)
+        }
+        return num_to_str(lhs * rhs)
+    }
+    // String literal.
+    if s.starts_with("\"") && s.ends_with("\"") && s.len() >= 2u64 {
+        return unescape_str(s[1u64..s.len() - 1u64])
+    }
+    // Numeric literal.
+    if is_numeric_str(s) {
+        return s.clone()
+    }
+    // Unary minus/plus on non-literal expressions (e.g. -$2, -(1+2)).
+    if s.starts_with("-") && s.len() > 1u64 {
+        return num_to_str(0.0f64 - to_num(eval_expr(st, s[1u64..s.len()])?))
+    }
+    if s.starts_with("+") && s.len() > 1u64 {
+        return num_to_str(to_num(eval_expr(st, s[1u64..s.len()])?))
+    }
+    // Field reference ($0, $1, $NF, $(expr)).
+    if s.starts_with("$") {
+        let idx = to_num(eval_expr(st, s[1u64..s.len()])?).to_i64()
+        return get_field(st, idx)
+    }
+    // Builtin calls.
+    if s == "length" {
+        return "${st.line.len()}"
+    }
+    if s.starts_with("length(") && s.ends_with(")") {
+        let arg = eval_expr(st, s[7u64..s.len() - 1u64])?
+        return "${arg.len()}"
+    }
+    if s.starts_with("tolower(") && s.ends_with(")") {
+        let arg = eval_expr(st, s[8u64..s.len() - 1u64])?
+        return nix_util.util.to_lower(arg)
+    }
+    if s.starts_with("toupper(") && s.ends_with(")") {
+        let arg = eval_expr(st, s[8u64..s.len() - 1u64])?
+        let bv = std.bytes.of_str(arg).view_of()
+        let out = std.bytes.Bytes.with_capacity(bv.len())
+        for i in 0u64..bv.len() {
+            let b = bv[i]
+            out.push_byte(if b >= 97u8 && b <= 122u8 { b - 32u8 } else { b })
+        }
+        return out.into_str_lossy()
+    }
+    if s.starts_with("substr(") && s.ends_with(")") {
+        let parts = split_top_commas(s[7u64..s.len() - 1u64])
+        if parts.len() < 2u64 { fail invalid_arg("awk: substr requires at least 2 args") }
+        let src = eval_expr(st, parts[0])?
+        let start_1 = to_num(eval_expr(st, parts[1])?).to_i64()
+        let start_0: u64 = if start_1 <= 1i64 { 0u64 } else { (start_1 - 1i64).to_u64() }
+        if start_0 >= src.len() { return "" }
+        if parts.len() >= 3u64 {
+            let len_i = to_num(eval_expr(st, parts[2])?).to_i64()
+            if len_i <= 0i64 { return "" }
+            let end = start_0 + len_i.to_u64()
+            if end > src.len() { end = src.len() }
+            return src[start_0..end].clone()
+        }
+        return src[start_0..src.len()].clone()
+    }
+    // Variable lookup.
+    get_var(st, s)
+}
+
+priv fn exec_stmt(mut st: AwkState, raw: str) fails { bloody_coreutils.ops.CoreError } {
+    let s = nix_util.util.trim(raw, " \t\r\n")
+    if s.is_empty() || st.exited || st.skip_next { return () }
+    if s == "next" { st.skip_next = true; return () }
+    if s == "exit" { st.exited = true; st.exit_code = 0u8; return () }
+    if s.starts_with("exit ") {
+        st.exited = true
+        st.exit_code = to_num(eval_expr(st, s[5u64..s.len()])?).to_i64().to_u8()
+        return ()
+    }
+    if s == "print" {
+        st.out.push_bytes(std.bytes.of_str("${st.line}\n").view_of())
+        return ()
+    }
+    if s.starts_with("print ") {
+        let rest = s[6u64..s.len()]
+        let parts = split_top_commas(rest)
+        for pi in 0u64..parts.len() {
+            if pi > 0u64 {
+                st.out.push_bytes(std.bytes.of_str(st.ofs).view_of())
+            }
+            let v = eval_expr(st, parts[pi])?
+            st.out.push_bytes(std.bytes.of_str(v).view_of())
+        }
+        st.out.push_byte(10u8)
+        return ()
+    }
+    if s.ends_with("++") && s.len() > 2u64 {
+        let name = nix_util.util.trim(s[0u64..s.len() - 2u64], " \t")
+        let cur = to_num(get_var(st, name))
+        set_var(mut st, name, num_to_str(cur + 1.0f64))
+        return ()
+    }
+    if find_top_op(s, "+=") is .Some(pos) {
+        let name = nix_util.util.trim(s[0u64..pos], " \t")
+        let rhs = to_num(eval_expr(st, s[pos + 2u64..s.len()])?)
+        set_var(mut st, name, num_to_str(to_num(get_var(st, name)) + rhs))
+        return ()
+    }
+    if find_top_op(s, "-=") is .Some(pos) {
+        let name = nix_util.util.trim(s[0u64..pos], " \t")
+        let rhs = to_num(eval_expr(st, s[pos + 2u64..s.len()])?)
+        set_var(mut st, name, num_to_str(to_num(get_var(st, name)) - rhs))
+        return ()
+    }
+    if find_top_op(s, "=") is .Some(pos) {
+        let name = nix_util.util.trim(s[0u64..pos], " \t")
+        let val = eval_expr(st, s[pos + 1u64..s.len()])?
+        set_var(mut st, name, val)
+        return ()
+    }
+    fail invalid_arg("awk: unsupported statement '${s}'")
+}
+
+/// Returns true when `program` has any non-`BEGIN` rule that reads input records.
+/// Matches POSIX `awk`: `BEGIN`-only programs exit without reading stdin or input files.
+pub fn program_needs_input(program: str) -> bool fails { bloody_coreutils.ops.CoreError } {
+    let rules = parse_rules(program)?
+    for ri in 0u64..rules.len() {
+        if rules[ri].kind != 1u8 {
+            return true
+        }
+    }
+    false
+}
+
+/// Runs `program` across `lines` (with optional `field_sep` and `-v` `init_vars`).
+/// Returns `(output_text, exit_code)`.
+pub fn run_awk(
+    program: str,
+    lines: [str],
+    field_sep: Option<str>,
+    init_vars: [(str, str)],
+) -> (str, u8) fails { bloody_coreutils.ops.CoreError } {
+    let rules = parse_rules(program)?
+    let st = AwkState {
+        vars: std.BTreeMap.new<str, str>(),
+        line: "",
+        fields: Vec.new<str>(),
+        nr: 0u64,
+        fs: match field_sep { .Some(s) => s.clone(), .None => " " },
+        ofs: " ",
+        out: std.bytes.Bytes.new(),
+        exited: false,
+        exit_code: 0u8,
+        skip_next: false,
+    }
+    for vi in 0u64..init_vars.len() {
+        set_var(mut st, init_vars[vi].0, init_vars[vi].1)
+    }
+    for ri in 0u64..rules.len() {
+        if rules[ri].kind == 1u8 {
+            for si in 0u64..rules[ri].stmts.len() {
+                exec_stmt(mut st, rules[ri].stmts[si])?
+            }
+        }
+    }
+    for li in 0u64..lines.len() {
+        if st.exited { break }
+        st.nr += 1u64
+        st.line = lines[li].clone()
+        st.fields = split_fields(st.line, st.fs)
+        st.skip_next = false
+        for ri in 0u64..rules.len() {
+            if st.exited || st.skip_next { break }
+            let r = rules[ri]
+            let matches = if r.kind == 0u8 {
+                true
+            } else if r.kind == 3u8 {
+                if r.pattern_re is .Some(cre) {
+                    cre.is_match(st.line)
+                } else { false }
+            } else if r.kind == 4u8 {
+                is_truthy(eval_expr(st, r.pattern_text)?)
+            } else {
+                false
+            }
+            if matches {
+                for si in 0u64..r.stmts.len() {
+                    exec_stmt(mut st, r.stmts[si])?
+                }
+            }
+        }
+    }
+    if !st.exited {
+        for ri in 0u64..rules.len() {
+            if rules[ri].kind == 2u8 {
+                for si in 0u64..rules[ri].stmts.len() {
+                    exec_stmt(mut st, rules[ri].stmts[si])?
+                }
+            }
+        }
+    }
+    (st.out.into_str_lossy(), st.exit_code)
+}

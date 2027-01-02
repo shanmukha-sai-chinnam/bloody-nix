@@ -397,6 +397,7 @@ Single source of truth for active and recently closed work (updated in the same 
 - [x] **PR #40 (`chore/de-jargon-and-align`):** Completed Round 2 de-jargon cleanup and fixed remaining count/version drift across `AGENTS.md`, `docs/`, `tests/README.md`, and `.agents/skills/`.
 - [x] **PR #41 (`feat/structured-init-logging`):** Wired zero-FFI `std.Log` + `pkg/log` into `bloody-init` and `bloody-switch` (`BLOODY_LOG`, `BLOODY_LOG_FORMAT`, default `warn`; `10/10` CI green, `BloodyOS E2E` `27s`).
 - [x] **PR #42 (`perf/std-map-and-bitset`):** Swapped `thunk_eval.blood` `thunk_pos` to `std.Map<u32, _>` (`23.6×` faster) and `daemon_server.blood` `order_dead_for_delete` `emitted` to `std.BitSet` (`1.4×` faster, `8×` denser; `10/10` CI green, `BloodyOS E2E` `25s`).
+- [x] **PR #43 (`feat/coreutils-free-ps-jq`):** Added pure-Blood `free`, `ps`, and `jq` applets (`53 → 56` applets, `108/108` checks; pruned from `scripts/build_rootfs.sh`; `10/10` CI green).
 
 #### Open Queue (in order)
 - [ ] **Live Windows check — Antigravity-on-BloodyOS:** Import `bloodyos-wsl-x86_64-dev.tar.gz` via `wsl --import BloodyOS-Dev` on Windows and connect Antigravity directly; note upstream Blood gap (`std.sys.Command` lacks `stdin` inherit for `bloody-coreutils env` pipelines).
@@ -412,7 +413,7 @@ Single source of truth for active and recently closed work (updated in the same 
 #### Post-`v0.5.0` Backlog
 - [ ] Extract `bloody-coreutils` into its own repository once Blood moves past rapid `v0.0.x` churn.
 - [ ] Adopt `pkg/http` + `pkg/tls` only once Blood marks them audited (drops `curl`/`openssl` from BloodyOS, unlocks HTTPS binary caches & S3).
-- [ ] Replace remaining `3` non-crypto host tools in BloodyOS rootfs (`awk`, `bzip2`, `less`) as needed.
+- [ ] Replace remaining `2` non-crypto host tools in BloodyOS rootfs (`bzip2`, `less`) as needed.
 - [ ] Nightly `--tsan` lane once multi-threaded concurrency lands.
 
 ### Explicit System Boundary (Out of Scope)

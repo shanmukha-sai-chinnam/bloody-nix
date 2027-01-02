@@ -16,7 +16,7 @@ pub fn applets() -> Vec<str> {
         "printenv", "env", "which", "hostname", "uname", "id",
         "sort", "uniq", "seq", "cut", "tee", "tr", "yes",
         "diff", "cmp", "patch", "find", "sed", "xargs",
-        "free", "ps", "jq",
+        "free", "ps", "jq", "awk",
     ]
 }
 
@@ -1555,6 +1555,46 @@ priv fn dispatch(cmd: str, cmd_args: [str]) -> u8 needs { std.sys.Env, std.sys.F
             return 1u8
         }
         return 0u8
+    }
+    if cmd == "awk" {
+        let opts = bloody_coreutils.awk_ops.parse_awk_flags(cmd_args) catch {
+            err => { std.sys.Stdio.eprintln(err.message()); return 2u8 }
+        }
+        if opts.show_version { std.sys.Stdio.write_out("${VERSION}\n")?; return 0u8 }
+        let program = match opts.program_file {
+            .Some(pf) => {
+                let pb = bloody_coreutils.ops.read_input_bytes(pf) catch {
+                    err => { std.sys.Stdio.eprintln("awk: ${err.message()}"); return 2u8 }
+                }
+                std.bytes.Bytes.from_vec(move pb).into_str_lossy()
+            }
+            .None => opts.program.clone()
+        }
+        let needs_input = bloody_coreutils.awk_ops.program_needs_input(program) catch {
+            err => { std.sys.Stdio.eprintln(err.message()); return 2u8 }
+        }
+        let all_lines = Vec.new<str>()
+        if needs_input {
+            let inputs: Vec<str> = if opts.files.is_empty() { ["-"] } else { opts.files.clone() }
+            for fi in 0u64..inputs.len() {
+                let bytes = bloody_coreutils.ops.read_input_bytes(inputs[fi]) catch {
+                    err => { std.sys.Stdio.eprintln("awk: ${err.message()}"); return 2u8 }
+                }
+                let text = std.bytes.Bytes.from_vec(move bytes).into_str_lossy()
+                if !text.is_empty() {
+                    let trimmed = if text.ends_with("\n") { text[0u64..text.len() - 1u64].clone() } else { text.clone() }
+                    let ls = std.text.split(trimmed, "\n")
+                    for li in 0u64..ls.len() {
+                        all_lines.push(ls[li].clone())
+                    }
+                }
+            }
+        }
+        let (out, rc) = bloody_coreutils.awk_ops.run_awk(program, all_lines.view_of(), opts.field_sep, opts.vars.view_of()) catch {
+            err => { std.sys.Stdio.eprintln(err.message()); return 2u8 }
+        }
+        std.sys.Stdio.write_out(out)?
+        return rc
     }
     std.sys.Stdio.eprintln("error: unknown command '${cmd}'\n${usage()}")
     1u8
