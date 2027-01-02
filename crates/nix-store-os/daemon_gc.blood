@@ -1,0 +1,238 @@
+namespace nix_store_os.daemon_gc
+
+// Cohesive garbage-collection helpers extracted from `nix_store_os.daemon_server`.
+// Zero wire-protocol coupling: pure store-path checks, bounded root discovery,
+// recursive path byte accounting, and O(N log N + E) Kahn deletion ordering.
+
+pub const MAX_GCROOTS_DEPTH: u64 = 16u64
+
+/// Returns `store_dir` guaranteed to end with a single trailing `'/'`.
+pub fn store_prefix(store_cfg: nix_store.store_dir_config.StoreDirConfig) -> str {
+    if store_cfg.store_dir == "/" { "/" } else { "${store_cfg.store_dir}/" }
+}
+
+/// Returns `true` when `path` contains a `..` parent-traversal segment.
+pub fn has_parent_traversal(path: str) -> bool {
+    path == ".." || path.starts_with("../") || path.contains("/../") || path.ends_with("/..")
+}
+
+/// Extracts the direct store-path child referenced by a GC root symlink target.
+pub fn extract_root_store_path(
+    store_cfg: nix_store.store_dir_config.StoreDirConfig,
+    target: str,
+) -> Option<nix_store.store_path.StorePath> {
+    let prefix = store_prefix(store_cfg)
+    if !target.starts_with(prefix) {
+        return .None
+    }
+    let rest = target[prefix.len()..target.len()].clone()
+    let rb = std.bytes.of_str(rest)
+    let rv = rb.view_of()
+    let slash = rv.len()
+    for i in 0..rv.len() {
+        if rv[i] == '/' {
+            slash = i
+            break
+        }
+    }
+    let base = rest[0..slash].clone()
+    try {
+        .Some(nix_store.store_path.parse(base)?)
+    } catch {
+        nix_store.store_path.StorePathError.BadName { .. }
+        | nix_store.store_path.StorePathError.BadPath { .. }
+        | nix_store.store_path.StorePathError.NotDerivation { .. } => .None
+    }
+}
+
+/// Recursively collects GC root symlinks under `dir` up to `MAX_GCROOTS_DEPTH`.
+pub fn record_gcroots_dir(
+    store_cfg: nix_store.store_dir_config.StoreDirConfig,
+    dir: str,
+    depth: u64,
+    censor: bool,
+    mut out: Vec<(str, str)>,
+) needs { std.sys.Fs } {
+    if depth >= MAX_GCROOTS_DEPTH {
+        return ()
+    }
+    let entries = try {
+        std.sys.Fs.list(dir)?
+    } catch {
+        std.sys.IoError { .. } => { return () }
+    }
+    for i in 0..entries.len() {
+        let name = entries[i].name
+        if name == "." || name == ".." {
+            continue
+        }
+        let child = nix_util.fs_nar.join_path(dir, name)
+        let st_opt: Option<std.sys.Stat> = try {
+            .Some(std.sys.Fs.lstat(child)?)
+        } catch {
+            std.sys.IoError { .. } => .None
+        }
+        let .Some(st) = st_opt else {
+            continue
+        }
+        if st.kind == .Symlink {
+            let link_opt: Option<str> = try {
+                .Some(std.sys.Fs.read_link(child)?)
+            } catch {
+                std.sys.IoError { .. } => .None
+            }
+            if link_opt is .Some(raw_target) {
+                if extract_root_store_path(store_cfg, raw_target) is .Some(sp) {
+                    let label = if censor { "{censored}" } else { child.clone() }
+                    out.push((label, store_cfg.print_store_path(sp)))
+                }
+            }
+        } else if st.kind == .Dir {
+            record_gcroots_dir(store_cfg, child, depth + 1u64, censor, mut out)
+        }
+    }
+}
+
+/// Gathers temporary roots, `/nix/store/gcroots` symlinks, and runtime `/proc` roots.
+pub fn collect_gc_roots(
+    store_cfg: nix_store.store_dir_config.StoreDirConfig,
+    censor: bool,
+    temp_roots: std.BTreeMap<str, bool>,
+) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let out = Vec.new<(str, str)>()
+    let t_ents = temp_roots.entries_cloned()
+    for i in 0..t_ents.len() {
+        let target = t_ents[i].0
+        let label = if censor { "{censored}" } else { "{temp:${target}}" }
+        out.push((label, target.clone()))
+    }
+    let gcroots_dir = nix_util.fs_nar.join_path(store_cfg.store_dir, "gcroots")
+    record_gcroots_dir(store_cfg, gcroots_dir, 0u64, censor, mut out)
+    let runtime = nix_store.local_gc.find_runtime_roots(store_cfg)
+    let r_ents = runtime.entries_cloned()
+    for j in 0..r_ents.len() {
+        let target = r_ents[j].0
+        let srcs = r_ents[j].1
+        for k in 0..srcs.len() {
+            let label = if censor { "{censored}" } else { srcs[k].clone() }
+            out.push((label, target.clone()))
+        }
+    }
+    out
+}
+
+/// Recursively sums file and symlink byte lengths beneath `path` up to `MAX_GCROOTS_DEPTH`.
+pub fn compute_path_bytes(path: str, depth: u64) -> u64 needs { std.sys.Fs } {
+    if depth >= MAX_GCROOTS_DEPTH {
+        return 0u64
+    }
+    let st_opt: Option<std.sys.Stat> = try {
+        .Some(std.sys.Fs.lstat(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    let .Some(st) = st_opt else {
+        return 0u64
+    }
+    if st.kind == .File || st.kind == .Symlink {
+        return st.len
+    }
+    if st.kind != .Dir {
+        return 0u64
+    }
+    let entries = try {
+        std.sys.Fs.list(path)?
+    } catch {
+        std.sys.IoError { .. } => { return 0u64 }
+    }
+    let total: u64 = 0u64
+    for i in 0..entries.len() {
+        let name = entries[i].name
+        if name == "." || name == ".." {
+            continue
+        }
+        let child = nix_util.fs_nar.join_path(path, name)
+        total += compute_path_bytes(child, depth + 1u64)
+    }
+    total
+}
+
+/// Orders dead store paths referrers-before-referenced using O(N log N + E) Kahn's algorithm,
+/// with deterministic lexicographic fallback for reference cycles.
+pub fn order_dead_for_delete(
+    snap: nix_store.store_db.StoreDb,
+    dead: [str],
+) -> Vec<str> {
+    let idx_map = std.BTreeMap.new<str, u64>()
+    for i in 0..dead.len() {
+        let _ = idx_map.insert(dead[i].clone(), 0u64)
+    }
+    let ents = idx_map.entries_cloned()
+    let n = ents.len()
+    let nodes = Vec.with_capacity<str>(n)
+    let id_of = std.BTreeMap.new<str, u64>()
+    for i in 0..n {
+        nodes.push(ents[i].0.clone())
+        let _ = id_of.insert(ents[i].0.clone(), i)
+    }
+    let in_deg = Vec.with_capacity<u64>(n)
+    let emitted = std.BitSet.with_capacity(n)
+    let children = Vec.with_capacity<Vec<u64>>(n)
+    for _ in 0..n {
+        in_deg.push(0u64)
+        children.push(Vec.new<u64>())
+    }
+    for i in 0..n {
+        if snap.store_cfg.maybe_parse_store_path(nodes[i]) is .Some(sp) {
+            let refs = snap.query_referrers(sp)
+            for j in 0..refs.len() {
+                if refs[j] != nodes[i] {
+                    if id_of.get_cloned(refs[j]) is .Some(ri) {
+                        children[ri].push(i)
+                        in_deg[i] += 1u64
+                    }
+                }
+            }
+        }
+    }
+    let queue = Vec.with_capacity<u64>(n)
+    for i in 0..n {
+        if in_deg[i] == 0u64 {
+            queue.push(i)
+        }
+    }
+    let ordered = Vec.with_capacity<str>(n)
+    let head: u64 = 0u64
+    let scan: u64 = 0u64
+    while ordered.len() < n {
+        let next_idx: u64 = if head < queue.len() {
+            let q = queue[head]
+            head += 1u64
+            q
+        } else {
+            // Cycle fallback: pick first un-emitted dead path.
+            while scan < n && emitted.get(scan) {
+                scan += 1u64
+            }
+            if scan >= n {
+                break
+            }
+            scan
+        }
+        if !emitted.set(next_idx) {
+            continue
+        }
+        ordered.push(nodes[next_idx].clone())
+        let kids = children[next_idx].view_of()
+        for k in 0..kids.len() {
+            let ci = kids[k]
+            if !emitted.get(ci) && in_deg[ci] > 0u64 {
+                in_deg[ci] -= 1u64
+                if in_deg[ci] == 0u64 {
+                    queue.push(ci)
+                }
+            }
+        }
+    }
+    ordered
+}
