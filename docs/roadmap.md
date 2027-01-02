@@ -11,7 +11,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase 3 | `hash.cc` (incl. BLAKE3) + `archive.cc` NAR (verified vs `nix 2.35.6`) | Done |
 | Phase 4 | Benchmarks vs `clang++ -O3` + OpenSSL 3.5.9 | Done |
 | Phase 5 | Medium `libutil` + `bloody-nix-hash` CLI (25 units ported) | Done (145 / 145 tests) |
-| Phase 6 | 6.1–6.6 `nix_util` (`85`) · `nix_util_os` (`12`) · `nix_store` (`44`) · `nix_store_os` (`9`) · `nix_expr` (`23`) · `nix_builder` (`5`) · `nix_fetchers` (`6`) · `bloody-nix-eval` | 184 modules (452 / 452 tests) |
+| Phase 6 | 6.1–6.6 `nix_util` (`86`) · `nix_util_os` (`12`) · `nix_store` (`44`) · `nix_store_os` (`9`) · `nix_expr` (`23`) · `nix_builder` (`5`) · `nix_fetchers` (`6`) · `bloody-nix-eval` | 185 modules (454 / 454 tests) |
 | Phase A | Store engine, pure-Blood `bsqlite` DBs, OS layer, GC & live daemon RPC | Complete (raw sandbox syscalls in Phase C) |
 | Phase B | Full lazy evaluator (`thunk_eval`), `StringContext`, multi-output/`__structuredAttrs` drvs, `import`, floats | Complete (B.1–B.6 done; nightly `--tsan` post-`v0.5.0`) |
 | Phase C | Sandboxed Linux builder (`crates/nix-builder`, namespaces, FODs, ref scan, atomic promote) | C.1–C.3 done (unpriv kernel `clone`/`pivot_root` shim optional) |
@@ -398,6 +398,7 @@ Single source of truth for active and recently closed work (updated in the same 
 - [x] **PR #41 (`feat/structured-init-logging`):** Wired zero-FFI `std.Log` + `pkg/log` into `bloody-init` and `bloody-switch` (`BLOODY_LOG`, `BLOODY_LOG_FORMAT`, default `warn`; `10/10` CI green, `BloodyOS E2E` `27s`).
 - [x] **PR #42 (`perf/std-map-and-bitset`):** Swapped `thunk_eval.blood` `thunk_pos` to `std.Map<u32, _>` (`23.6×` faster) and `daemon_server.blood` `order_dead_for_delete` `emitted` to `std.BitSet` (`1.4×` faster, `8×` denser; `10/10` CI green, `BloodyOS E2E` `25s`).
 - [x] **PR #43 (`feat/coreutils-free-ps-jq`):** Added pure-Blood `free`, `ps`, and `jq` applets (`53 → 56` applets, `108/108` checks; pruned from `scripts/build_rootfs.sh`; `10/10` CI green).
+- [x] **PR #44 (`feat/coreutils-awk`):** Added pure-Blood `awk` applet with division-vs-regex, left-assoc/compact arithmetic, and POSIX `BEGIN`-only stdin handling (`56 → 57` applets, `109/109` checks; pruned from `scripts/build_rootfs.sh`; `10/10` CI green).
 
 #### Open Queue (in order)
 - [ ] **Live Windows check — Antigravity-on-BloodyOS:** Import `bloodyos-wsl-x86_64-dev.tar.gz` via `wsl --import BloodyOS-Dev` on Windows and connect Antigravity directly; note upstream Blood gap (`std.sys.Command` lacks `stdin` inherit for `bloody-coreutils env` pipelines).
@@ -413,7 +414,7 @@ Single source of truth for active and recently closed work (updated in the same 
 #### Post-`v0.5.0` Backlog
 - [ ] Extract `bloody-coreutils` into its own repository once Blood moves past rapid `v0.0.x` churn.
 - [ ] Adopt `pkg/http` + `pkg/tls` only once Blood marks them audited (drops `curl`/`openssl` from BloodyOS, unlocks HTTPS binary caches & S3).
-- [ ] Replace remaining `2` non-crypto host tools in BloodyOS rootfs (`bzip2`, `less`) as needed.
+- [x] Replace remaining `2` non-crypto host tools in BloodyOS rootfs (`bzip2`, `less`) — pure-Blood `bzip2`/`bunzip2`/`bzcat` (also wired into `nix_util.compression`) and `less` (`57 → 61` applets; only `nano` + boundary tools remain).
 - [ ] Nightly `--tsan` lane once multi-threaded concurrency lands.
 
 ### Explicit System Boundary (Out of Scope)

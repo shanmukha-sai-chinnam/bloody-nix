@@ -247,6 +247,7 @@ pub fn parse_gzip_flags(
                 if ch == 'd' { decompress = true }
                 else if ch == 'c' { to_stdout = true }
                 else if ch == 'k' { keep = true }
+                else if ch >= 49u8 && ch <= 57u8 { }
                 else { fail invalid_arg("gzip: invalid option '${a}'") }
             }
         } else {
@@ -291,12 +292,25 @@ pub fn detect_tar_compression(
     {
         return .Xz
     }
+    // Bzip2 magic: "BZh"[1-9]
+    if data.len() >= 4u64
+        && data[0] == 66u8
+        && data[1] == 90u8
+        && data[2] == 104u8
+        && data[3] >= 49u8
+        && data[3] <= 57u8
+    {
+        return .Bzip2
+    }
     let lower = nix_util.util.to_lower(path)
     if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") || lower.ends_with(".gz") {
         return .Gzip
     }
     if lower.ends_with(".tar.xz") || lower.ends_with(".txz") || lower.ends_with(".xz") {
         return .Xz
+    }
+    if lower.ends_with(".tar.bz2") || lower.ends_with(".tbz2") || lower.ends_with(".tbz") || lower.ends_with(".bz2") {
+        return .Bzip2
     }
     if lower.ends_with(".tar.zst") || lower.ends_with(".tzst") || lower.ends_with(".zst") {
         return .Zstd
@@ -733,6 +747,7 @@ pub fn compress_output_path(
 ) -> str {
     match algo {
         .Xz => "${path}.xz"
+        .Bzip2 => "${path}.bz2"
         .Zstd => "${path}.zst"
         .Brotli => "${path}.br"
         .Gzip => "${path}.gz"
@@ -780,6 +795,18 @@ pub fn decompress_output_path(
         .Brotli => {
             if path.ends_with(".br") && path.len() > 3u64 {
                 return path[0u64..(path.len() - 3u64)].clone()
+            }
+            fail invalid_arg("'${path}': unknown suffix -- ignored")
+        }
+        .Bzip2 => {
+            if path.ends_with(".bz2") && path.len() > 4u64 {
+                return path[0u64..(path.len() - 4u64)].clone()
+            }
+            if path.ends_with(".tbz2") && path.len() > 5u64 {
+                return "${path[0u64..(path.len() - 5u64)]}.tar"
+            }
+            if path.ends_with(".tbz") && path.len() > 4u64 {
+                return "${path[0u64..(path.len() - 4u64)]}.tar"
             }
             fail invalid_arg("'${path}': unknown suffix -- ignored")
         }
