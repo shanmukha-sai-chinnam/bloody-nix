@@ -394,7 +394,14 @@ Single source of truth for active and recently closed work (updated in the same 
 - [ ] **Tag & publish `v0.5.0`:** *User-run (`AGENTS.md` / `safety_gate.py` block agents from pushing tags or publishing releases):* `git tag -a v0.5.0 -m "bloody-nix v0.5.0" && git push origin v0.5.0`
 - [ ] **CI PR wall-clock tweak:** Run clean-room `6/6` double-bootstrap on `main`/nightly only (keeps fast prebuilt `tests/os/run.sh` on PRs).
 - [ ] **Shell parity check:** Run `tests/coreutils/run.sh` inside BloodyOS chroot under `busybox ash`.
-- [ ] **Structured init logging:** Adopt `pkg/log` + `pkg/time` for structured `bloody-init` logs.
+- [ ] **Structured init logging:** Adopt `std.log` + `pkg/time` for structured `bloody-init` / `bloody-switch` logs and timezone formatting.
+- [ ] **Reuse unused Blood `pkg/*` & `std.*` (pure, non-frozen):**
+  - `pkg/diff` *(already locked)* → add `patch` applet to `bloody-coreutils` (drops 1 of 7 remaining host tools).
+  - `std.IdSet` / `std.BitSet` / `std.arena` → benchmark faster visited/mark sets in `store_closure`, `daemon_server` GC, and `thunk_eval`.
+  - `pkg/cache` *(optional, verify Nix eviction parity)* → replace `crates/nix-util/lru_cache.blood`.
+  - `pkg/graph` *(optional, verify ordering parity)* → replace hand-written DAG/cycle/topo sort in `store_closure.blood` & `order_dead_for_delete`.
+  - `pkg/config` *(optional)* → `.env`/TOML settings with secret redaction for daemon/OS config.
+  - *(Skipped: `pkg/semver` — Nix `compareVersions` rules differ; `pkg/xml` — `toXML` already byte-exact; `pkg/binfmt` — mostly Mach-O/DWARF; `pkg/sql` — already on `bsqlite`.)*
 - [ ] **File-split follow-up (optional):** Extract cohesive helpers from `crates/nix-expr/thunk_eval.blood` / `daemon_server.blood` (`2,115` lines), and split `bloody-nix-build` only if `bloody-nix-store` compile/startup time regresses.
 
 #### Post-`v0.5.0` Backlog
