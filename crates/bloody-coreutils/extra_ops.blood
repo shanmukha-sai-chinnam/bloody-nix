@@ -954,6 +954,30 @@ priv fn fmt_octal3(b: u8) -> str {
     "${d0}${d1}${d2}"
 }
 
+priv fn decimal_width(n: u64) -> u64 {
+    let w: u64 = 1u64
+    let v = n
+    while v >= 10u64 {
+        v = v / 10u64
+        w += 1u64
+    }
+    w
+}
+
+priv fn pad_left_u64(n: u64, width: u64) -> str {
+    let s = "${n}"
+    let sb = std.bytes.of_str(s).len()
+    if sb >= width {
+        return s
+    }
+    let pad = std.bytes.Bytes.with_capacity(width)
+    for _ in sb..width {
+        pad.push_byte(32u8)
+    }
+    pad.push_bytes(std.bytes.of_str(s).view_of())
+    pad.into_str_lossy()
+}
+
 /// Compares two byte slices according to `opts`.
 pub fn compare_bytes(a: [u8], b: [u8], name_a: str, name_b: str, opts: CmpOptions) -> CmpOutcome {
     let limit = match opts.max_bytes {
@@ -962,6 +986,7 @@ pub fn compare_bytes(a: [u8], b: [u8], name_a: str, name_b: str, opts: CmpOption
     }
     let min_len = if a.len() < b.len() { a.len() } else { b.len() }
     let cmp_len = if min_len < limit { min_len } else { limit }
+    let col_width = decimal_width(cmp_len)
     let line_no: u64 = 1u64
     let lines = Vec.new<str>()
     let first_byte: u64 = 0u64
@@ -980,7 +1005,7 @@ pub fn compare_bytes(a: [u8], b: [u8], name_a: str, name_b: str, opts: CmpOption
                 return .Differ { byte_pos: first_byte, line_no: first_line, detail: "" }
             }
             if opts.list_bytes {
-                lines.push("${i + 1u64} ${fmt_octal3(ba)} ${fmt_octal3(bb)}\n")
+                lines.push("${pad_left_u64(i + 1u64, col_width)} ${fmt_octal3(ba)} ${fmt_octal3(bb)}\n")
             } else {
                 let msg = "${name_a} ${name_b} differ: byte ${i + 1u64}, line ${line_no}\n"
                 return .Differ { byte_pos: i + 1u64, line_no: line_no, detail: msg }

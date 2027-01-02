@@ -255,4 +255,68 @@ ok
 [ ! -e "$WORK/fs" ] || fail "rm -rf left directory"
 ok
 
+# Newer M3/post-M3 applets & flags (xz, zstd, cmp, xargs, rmdir, realpath, yes, chmod, wc -w, sort -n, uniq -d/-u, diff, find, sed)
+printf '10\n2\n30\n1\n' > "$WORK/nums.txt"
+printf 'a\na\nb\nc\nc\nd\n' > "$WORK/dups.txt"
+diff_cmd "wc -w file" wc -w "$WORK/data/words.txt"
+diff_cmd "sort -n" sort -n "$WORK/nums.txt"
+diff_cmd "uniq -d" uniq -d "$WORK/dups.txt"
+diff_cmd "uniq -u" uniq -u "$WORK/dups.txt"
+diff_cmd "diff -u same" diff -u "$WORK/data/a.txt" "$WORK/data/a.txt"
+diff_cmd "diff -q diff" diff -q "$WORK/data/a.txt" "$WORK/data/b.txt"
+diff_cmd "cmp -s same" cmp -s "$WORK/data/bin.dat" "$WORK/data/bin.dat"
+diff_cmd "cmp -s diff" cmp -s "$WORK/data/a.txt" "$WORK/data/b.txt"
+diff_cmd "cmp -l" cmp -l "$WORK/data/a.txt" "$WORK/data/b.txt"
+diff_cmd "cmp -n 2" cmp -n 2 "$WORK/data/a.txt" "$WORK/data/b.txt"
+diff_cmd "realpath link" realpath "$WORK/data/link.txt"
+diff_cmd "sed subst" sed 's/alpha/OMEGA/g' "$WORK/data/words.txt"
+diff_cmd "sed -n p" sed -n '/beta/p' "$WORK/data/words.txt"
+# find output order in GNU follows raw readdir; compare sorted sets
+g_find="$(find "$WORK/data" -type f -name '*.txt' | LC_ALL=C sort)"
+o_find="$("$CU" find "$WORK/data" -type f -name '*.txt' | LC_ALL=C sort)"
+[ "$g_find" = "$o_find" ] || fail "find -type f -name mismatch"
+ok
+
+# xz / unxz / xzcat round-trip + corrupt rejection
+"$CU" xz -c "$WORK/data/bin.dat" > "$WORK/bin.dat.xz"
+"$CU" unxz -c "$WORK/bin.dat.xz" > "$WORK/bin.unxz"
+cmp -s "$WORK/data/bin.dat" "$WORK/bin.unxz" || fail "xz/unxz binary round-trip mismatch"
+"$CU" xzcat "$WORK/bin.dat.xz" > "$WORK/bin.xzcat"
+cmp -s "$WORK/data/bin.dat" "$WORK/bin.xzcat" || fail "xzcat binary round-trip mismatch"
+if "$CU" unxz -c "$WORK/bad.gz" >/dev/null 2>&1; then fail "unxz accepted corrupt stream"; fi
+ok
+
+# zstd / unzstd / zstdcat round-trip + corrupt rejection
+"$CU" zstd -c "$WORK/data/bin.dat" > "$WORK/bin.dat.zst"
+"$CU" unzstd -c "$WORK/bin.dat.zst" > "$WORK/bin.unzst"
+cmp -s "$WORK/data/bin.dat" "$WORK/bin.unzst" || fail "zstd/unzstd binary round-trip mismatch"
+"$CU" zstdcat "$WORK/bin.dat.zst" > "$WORK/bin.zstdcat"
+cmp -s "$WORK/data/bin.dat" "$WORK/bin.zstdcat" || fail "zstdcat binary round-trip mismatch"
+if "$CU" unzstd -c "$WORK/bad.gz" >/dev/null 2>&1; then fail "unzstd accepted corrupt stream"; fi
+ok
+
+# chmod symbolic + -R, rmdir -p, xargs -n 1 / -0 / -r
+"$CU" mkdir -p "$WORK/pm/sub"
+"$CU" touch "$WORK/pm/sub/f"
+"$CU" chmod 664 "$WORK/pm/sub/f"
+"$CU" chmod u+x,go-w "$WORK/pm/sub/f"
+[ "$("$CU" stat -c %a "$WORK/pm/sub/f")" = "744" ] || fail "chmod symbolic mode unexpected: $("$CU" stat -c %a "$WORK/pm/sub/f")"
+"$CU" chmod -R a+r "$WORK/pm"
+ok
+(cd "$WORK" && "$CU" rmdir -p pm/sub/missing 2>/dev/null || true)
+"$CU" rm -f "$WORK/pm/sub/f"
+(cd "$WORK" && "$CU" rmdir -p pm/sub)
+[ ! -e "$WORK/pm" ] || fail "rmdir -p left directory"
+ok
+xout="$(printf 'one two three\n' | "$CU" xargs -n 1 "$CU" echo)"
+[ "$xout" = "$(printf 'one\ntwo\nthree')" ] || fail "xargs -n 1 mismatch: $xout"
+[ "$(printf '' | "$CU" xargs -r "$CU" echo should-not-run)" = "" ] || fail "xargs -r ran on empty input"
+x0="$(printf 'a b\0c\0' | "$CU" xargs -0 -n 1 "$CU" echo)"
+[ "$x0" = "$(printf 'a b\nc')" ] || fail "xargs -0 mismatch: $x0"
+ok
+
+# yes piped through GNU head (tests SIGPIPE/EPIPE clean termination; bloody-coreutils head currently reads to EOF)
+[ "$(timeout 5 "$CU" yes hi | head -n 3)" = "$(printf 'hi\nhi\nhi')" ] || fail "yes | head mismatch"
+ok
+
 printf 'ok: coreutils differential suite passed (%d checks)\n' "$checks"

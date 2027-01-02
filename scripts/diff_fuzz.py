@@ -42,7 +42,19 @@ def gen_expr(rng, depth=2, fixtures=None):
         "lambda", "with_inh", "builtins_list", "builtins_attrs", "builtins_str",
         "builtins_extra", "builtins_regex", "builtins_toml", "builtins_closure",
         "builtins_context", "builtins_hash_fs", "builtins_constants",
+        "builtins_m1_more",
     ])
+    if choice == "builtins_m1_more" and fixtures is not None:
+        fpath = fixtures["file"]
+        dpath = fixtures["dir"]
+        modp = fixtures["mod_nix"]
+        sp = fixtures.get("store_path")
+        ge = f'ge = builtins.getEnv "BNIX_UNSET_FUZZ_VAR"; '
+        si = f'si = builtins.scopedImport {{ x = {rng.randint(1, 9)}; y = {rng.randint(1, 9)}; }} "{modp}"; '
+        bp = f'bp = builtins.toString (builtins.path {{ path = "{fpath}"; name = "fz-file"; recursive = false; }}); '
+        fs_ = f'fs = builtins.toString (builtins.filterSource (p: t: builtins.baseNameOf p != "skip") "{dpath}"); '
+        sp_part = f'sp = builtins.getContext (builtins.storePath "{sp}"); ' if sp else ''
+        return f'{{ {ge}{si}{bp}{fs_}{sp_part}np = builtins.isList builtins.nixPath; }}'
     if choice == "builtins_regex":
         pat, text = rng.choice([
             ("([a-z]+)([0-9]+)?", "abc123"),
@@ -218,8 +230,11 @@ def main():
         fpath = os.path.join(td, "abc.txt")
         dpath = os.path.join(td, "sub")
         lpath = os.path.join(td, "lnk")
+        mod_nix = os.path.join(td, "mod.nix")
         with open(fpath, "w", encoding="utf-8") as fh:
             fh.write("abc")
+        with open(mod_nix, "w", encoding="utf-8") as fh:
+            fh.write("x + y")
         os.mkdir(dpath)
         os.symlink(fpath, lpath)
         nix_exe = os.path.realpath(shutil.which("nix"))
@@ -228,7 +243,7 @@ def main():
             parts = nix_exe.split("/")
             if len(parts) >= 4:
                 store_path = "/".join(parts[:4])
-        fixtures = {"file": fpath, "dir": dpath, "link": lpath, "store_path": store_path}
+        fixtures = {"file": fpath, "dir": dpath, "link": lpath, "mod_nix": mod_nix, "store_path": store_path}
 
         rng = random.Random(args.seed)
         checked = 0
