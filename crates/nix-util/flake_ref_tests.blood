@@ -1,4 +1,4 @@
-namespace nix_fetchers.flake_ref
+namespace nix_util.flake_ref
 
 test "flake_ref parse and to_string match Nix 2.35.6 across all schemes" {
     let gh = parse("github:NixOS/nixpkgs/nixos-24.11")?

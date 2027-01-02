@@ -925,3 +925,31 @@ test "thunk_eval: builtins.filterSource and builtins.path match Nix 2.35.6 store
         assert is_thrown("builtins.path { path = \"/tmp\"; }")
     }
 }
+
+test "thunk_eval: builtins.parseFlakeRef and builtins.flakeRefToString match Nix 2.35.6" {
+    provide { std.sys.SystemFs } {
+        let gh = eval_str_lazy("builtins.parseFlakeRef \"github:NixOS/nixpkgs/nixos-unstable?dir=lib\"")?
+        assert gh == .Attrs {
+            entries: [
+                ("dir", .Str { value: "lib" }),
+                ("owner", .Str { value: "NixOS" }),
+                ("ref", .Str { value: "nixos-unstable" }),
+                ("repo", .Str { value: "nixpkgs" }),
+                ("type", .Str { value: "github" }),
+            ],
+        }
+        let s = eval_str_lazy("builtins.flakeRefToString { type = \"github\"; owner = \"NixOS\"; repo = \"nixpkgs\"; ref = \"nixos-unstable\"; dir = \"lib\"; }")?
+        assert s == .Str { value: "github:NixOS/nixpkgs/nixos-unstable?dir=lib" }
+
+        let g = eval_str_lazy("builtins.parseFlakeRef \"git+https://example.com/r.git?ref=main\"")?
+        assert g == .Attrs {
+            entries: [
+                ("ref", .Str { value: "main" }),
+                ("type", .Str { value: "git" }),
+                ("url", .Str { value: "https://example.com/r.git" }),
+            ],
+        }
+        assert is_thrown("builtins.parseFlakeRef \"bogus:nope\"")
+        assert is_type_error("builtins.flakeRefToString 42")
+    }
+}
