@@ -26,7 +26,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Run Nether Ward Scanner
-        uses: shanmukha-sai-chinnam/nether-ward@7417644350205000b8b8e3cbe8c109a85a101412 # v0.3.0
+        uses: shanmukha-sai-chinnam/nether-ward@fad04de8e3e2bffa085dfcf62a67cea6b68489c5 # v0.3.2
         with:
           path: '.'
           sast: 'true'
