@@ -38,7 +38,9 @@ test "early_boot_mounts, parse_services, and next_state_after_exit cover all pol
 }
 
 test "run_service_once executes a real child service and computes next state" {
-    provide { std.sys.SystemProcess } {
+    let buf = log.Ring.Buffer.new(16u64)
+    defer buf.close()
+    provide { std.sys.SystemProcess, std.sys.Clock.Live, std.Log.Null, log.Ring(buf) } {
         let spec = ServiceSpec {
             name: "probe",
             command: "/bin/sh",
@@ -49,6 +51,13 @@ test "run_service_once executes a real child service and computes next state" {
         let (status, next) = run_service_once(spec, 0u32)?
         assert status == .Code { code: 0u8 }
         assert next == .Stopped
+        let recs = buf.drain()
+        assert recs.len() == 1u64
+        assert recs[0].level == .Info
+        assert recs[0].target == "bloody-init"
+        assert recs[0].msg == "service exited"
+        assert recs[0].fields.len() == 3u64
+        assert recs[0].fields[0].key == "service"
     }
 }
 

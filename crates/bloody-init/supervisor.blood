@@ -178,15 +178,33 @@ pub fn next_state_after_exit(
 pub fn run_service_once(
     spec: ServiceSpec,
     restarts_done: u32,
-) -> (std.sys.Exit, ServiceState) needs { std.sys.Process } fails { InitError } {
+) -> (std.sys.Exit, ServiceState) needs { std.sys.Process, std.Log } fails { InitError } {
     let cmd = std.sys.command(spec.command)
     for i in 0..spec.args.len() {
         std.sys.arg(mut cmd, spec.args[i])
     }
     let out = std.sys.Process.run_status(cmd) catch {
-        err => { fail .Io { op: "spawn service '${spec.name}'", err: err } }
+        err => {
+            std.Log.log(.Error, "bloody-init", "service spawn failed", [
+                std.log.Field.Str("service", spec.name),
+                std.log.Field.Str("error", nix_util.error.io_kind_label(err.kind)),
+            ])
+            fail .Io { op: "spawn service '${spec.name}'", err: err }
+        }
     }
     let next = next_state_after_exit(spec, out.status, restarts_done)
+    let level: std.log.Level = match next {
+        .Failed { .. } => .Warn
+        .Backoff { .. } => .Warn
+        .Stopped | .Pending | .Running => .Info
+    }
+    let status_s = nix_util.processes.status_to_string(out.status)
+    let next_s = "${next}"
+    std.Log.log(level, "bloody-init", "service exited", [
+        std.log.Field.Str("service", spec.name),
+        std.log.Field.Str("status", status_s),
+        std.log.Field.Str("next", next_s),
+    ])
     (out.status, next)
 }
 

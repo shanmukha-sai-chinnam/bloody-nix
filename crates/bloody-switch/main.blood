@@ -15,6 +15,18 @@ namespace bloody_switch
 
 pub const VERSION: str = nix_util.version.cli_version("bloody-switch", "")
 
+priv fn stderr_log_config() -> (log.Stderr.Config, log.Filter.Spec) needs { std.sys.Env } {
+    let fmt: log.Stderr.Format = match std.sys.Env.var("BLOODY_LOG_FORMAT") {
+        .Some(raw) => if raw == "json" { .Json } else if raw == "pretty" { .Pretty } else if raw == "auto" { .Auto } else { .Text }
+        .None => .Text
+    }
+    let spec: log.Filter.Spec = match std.sys.Env.var("BLOODY_LOG") {
+        .Some(raw) => if raw.is_empty() { log.Filter.Spec.level(.Warn) } else { log.Filter.Spec.parse(raw) }
+        .None => log.Filter.Spec.level(.Warn)
+    }
+    (log.Stderr.Config { format: fmt, min_level: .Trace }, spec)
+}
+
 priv fn usage() -> str {
     "usage: bloody-switch (init-etc <system-dir> <hostname> | init-config <target> <out-dir> | rebuild [--store S] [--dry-run] [--native|--json] [--hostname H] [--timezone T] [--reload SOCK] <config.nix|config.json|target> | diff <sys-a> <sys-b> | switch <path> | boot <path> | rollback | list-generations | gc [--keep N]) [--profile P] [--current C] [--booted B] [--etc E]"
 }
@@ -56,8 +68,7 @@ priv fn send_init_reload(sock_path: str, wire: str) -> str needs { std.sys.Fs, s
     nix_util.util.trim(out.into_str_lossy(), "\r\n")
 }
 
-fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Unix } fails { std.sys.IoError } {
-    let args = std.os.args()
+priv fn dispatch(args: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Unix, std.Log } fails { std.sys.IoError } {
     if args.len() == 0u64 {
         std.sys.Stdio.eprintln(usage())
         return 1u8
@@ -331,6 +342,10 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Unix } f
                     active_gen = gens[g].number
                 }
             }
+            std.Log.log(.Info, "bloody-switch", "unchanged", [
+                std.log.Field.Uint("generation", active_gen),
+                std.log.Field.Str("out_dir", out_dir),
+            ])
             std.sys.Stdio.write_out("unchanged (generation ${active_gen}): ${out_dir}\n")?
             return 0u8
         }
@@ -363,6 +378,16 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Unix } f
                 return 1u8
             }
         }
+        std.Log.log(.Info, "bloody-switch", "rebuilt", [
+            std.log.Field.Uint("generation", gen),
+            std.log.Field.Str("out_dir", out_dir),
+            std.log.Field.Uint("written", cache_stats.written),
+            std.log.Field.Uint("reused", cache_stats.reused),
+            std.log.Field.Uint("linked", act_stats.linked),
+            std.log.Field.Uint("skipped", act_stats.skipped),
+            std.log.Field.Uint("removed", act_stats.removed),
+            std.log.Field.Str("reload", reload_str),
+        ])
         std.sys.Stdio.write_out("rebuilt and switched to generation ${gen} (${out_dir}) [written=${cache_stats.written}, reused=${cache_stats.reused}, linked=${act_stats.linked}, skipped=${act_stats.skipped}, removed=${act_stats.removed}, reload=${reload_str}]\n")?
         if reload_sock is .Some(sock) {
             let wire = bloody_switch.etc_builder.format_reload_wire(reload_list.view_of())
@@ -373,6 +398,10 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Unix } f
                         return 1u8
                     }
                 }
+                std.Log.log(.Info, "bloody-switch", "reloaded", [
+                    std.log.Field.Str("socket", sock),
+                    std.log.Field.Str("reply", reply),
+                ])
                 std.sys.Stdio.write_out("reloaded: ${reply}\n")?
                 if !reply.starts_with("OK") {
                     return 1u8
@@ -392,6 +421,10 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Unix } f
                 return 1u8
             }
         }
+        std.Log.log(.Info, "bloody-switch", "switched", [
+            std.log.Field.Uint("generation", gen),
+            std.log.Field.Str("system", positional[1]),
+        ])
         std.sys.Stdio.write_out("switched to generation ${gen}\n")?
         return 0u8
     }
@@ -406,6 +439,10 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Unix } f
                 return 1u8
             }
         }
+        std.Log.log(.Info, "bloody-switch", "set boot generation", [
+            std.log.Field.Uint("generation", gen),
+            std.log.Field.Str("system", positional[1]),
+        ])
         std.sys.Stdio.write_out("set boot generation ${gen}\n")?
         return 0u8
     }
@@ -416,6 +453,7 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Unix } f
                 return 1u8
             }
         }
+        std.Log.log(.Info, "bloody-switch", "rolled back", [std.log.Field.Uint("generation", gen)])
         std.sys.Stdio.write_out("rolled back to generation ${gen}\n")?
         return 0u8
     }
@@ -439,9 +477,18 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Unix } f
                 return 1u8
             }
         }
+        std.Log.log(.Info, "bloody-switch", "gc complete", [std.log.Field.Uint("removed", removed.len())])
         std.sys.Stdio.write_out("removed ${removed.len()} old generation(s)\n")?
         return 0u8
     }
     std.sys.Stdio.eprintln("error: unknown command '${cmd}'\n${usage()}")
     1u8
+}
+
+fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Unix, std.sys.Clock } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let (log_cfg, filter_spec) = stderr_log_config()
+    provide { std.Log.Null, log.Stderr(log_cfg), log.Filter.By(move filter_spec) } {
+        dispatch(args.view_of())?
+    }
 }
