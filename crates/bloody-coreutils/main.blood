@@ -16,6 +16,7 @@ pub fn applets() -> Vec<str> {
         "printenv", "env", "which", "hostname", "uname", "id",
         "sort", "uniq", "seq", "cut", "tee", "tr", "yes",
         "diff", "cmp", "patch", "find", "sed", "xargs",
+        "free", "ps", "jq",
     ]
 }
 
@@ -1494,6 +1495,64 @@ priv fn dispatch(cmd: str, cmd_args: [str]) -> u8 needs { std.sys.Env, std.sys.F
         }
         for i in 0u64..nums.len() {
             std.sys.Stdio.write_out("${nums[i]}\n")?
+        }
+        return 0u8
+    }
+    if cmd == "free" {
+        let (unit, show_ver) = bloody_coreutils.sys_ops.parse_free_flags(cmd_args) catch {
+            err => { std.sys.Stdio.eprintln(err.message()); return 1u8 }
+        }
+        if show_ver { std.sys.Stdio.write_out("${VERSION}\n")?; return 0u8 }
+        let raw = std.sys.Fs.read_text("/proc/meminfo") catch {
+            std.sys.IoError { kind, path } => {
+                std.sys.Stdio.eprintln("free: ${path}: ${nix_util.error.io_kind_label(kind)}")
+                return 1u8
+            }
+            std.Malformed { .. } => { std.sys.Stdio.eprintln("free: invalid UTF-8 in /proc/meminfo"); return 1u8 }
+        }
+        let stats = bloody_coreutils.sys_ops.parse_meminfo(raw)
+        std.sys.Stdio.write_out(bloody_coreutils.sys_ops.format_free(stats, unit))?
+        return 0u8
+    }
+    if cmd == "ps" {
+        let opts = bloody_coreutils.sys_ops.parse_ps_flags(cmd_args) catch {
+            err => { std.sys.Stdio.eprintln(err.message()); return 1u8 }
+        }
+        if opts.show_version { std.sys.Stdio.write_out("${VERSION}\n")?; return 0u8 }
+        let procs = bloody_coreutils.sys_ops.collect_procs("/proc") catch {
+            err => { std.sys.Stdio.eprintln(err.message()); return 1u8 }
+        }
+        std.sys.Stdio.write_out(bloody_coreutils.sys_ops.format_ps(procs.view_of(), opts.full))?
+        return 0u8
+    }
+    if cmd == "jq" {
+        let opts = bloody_coreutils.sys_ops.parse_jq_flags(cmd_args) catch {
+            err => { std.sys.Stdio.eprintln(err.message()); return 2u8 }
+        }
+        if opts.show_version { std.sys.Stdio.write_out("${VERSION}\n")?; return 0u8 }
+        let ops = bloody_coreutils.sys_ops.parse_jq_filter(opts.filter) catch {
+            err => { std.sys.Stdio.eprintln(err.message()); return 2u8 }
+        }
+        let inputs: Vec<str> = if opts.files.is_empty() { ["-"] } else { opts.files.clone() }
+        let any_out = false
+        let last_truthy = false
+        for fi in 0u64..inputs.len() {
+            let bytes = bloody_coreutils.ops.read_input_bytes(inputs[fi]) catch {
+                err => { std.sys.Stdio.eprintln("jq: ${err.message()}"); return 2u8 }
+            }
+            let text = std.bytes.Bytes.from_vec(move bytes).into_str_lossy()
+            let doc = std.json.Value.parse(text) catch {
+                err => { std.sys.Stdio.eprintln("jq: parse error: ${err}"); return 2u8 }
+            }
+            let results = bloody_coreutils.sys_ops.eval_jq(doc, ops.view_of())
+            for ri in 0u64..results.len() {
+                any_out = true
+                last_truthy = bloody_coreutils.sys_ops.jq_is_truthy(results[ri])
+                std.sys.Stdio.write_out("${bloody_coreutils.sys_ops.format_jq_value(results[ri], opts.raw_output)}\n")?
+            }
+        }
+        if opts.exit_status && (!any_out || !last_truthy) {
+            return 1u8
         }
         return 0u8
     }

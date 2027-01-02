@@ -333,4 +333,17 @@ cmp -s "$WORK/p_new.txt" "$WORK/p_orig.txt" || fail "patch -p1 header target mis
 if "$CU" patch -s -i "$WORK/bad.gz" "$WORK/p_orig.txt" >/dev/null 2>&1; then fail "patch accepted non-diff"; fi
 ok
 
+# free / ps / jq (pure Blood, zero C FFI)
+"$CU" free -k | grep -q '^Mem:' || fail "free -k missing Mem: row"
+"$CU" free -h | grep -q '^Swap:' || fail "free -h missing Swap: row"
+ok
+"$CU" ps -e | grep -q 'PID STAT CMD' || fail "ps -e missing header"
+"$CU" ps -ef | grep -q 'PPID' || fail "ps -ef missing PPID header"
+ok
+[ "$(printf '{"a":{"b":[10,20]},"s":"hi","f":false}' | "$CU" jq -r '.s')" = "hi" ] || fail "jq -r .s mismatch"
+[ "$(printf '{"a":{"b":[10,20]}}' | "$CU" jq '.a.b[-1]')" = "20" ] || fail "jq .a.b[-1] mismatch"
+[ "$(printf '{"b":1,"a":2}' | "$CU" jq 'keys')" = '["a","b"]' ] || fail "jq keys mismatch"
+if printf '{"f":false}' | "$CU" jq -e '.f' >/dev/null 2>&1; then fail "jq -e accepted false"; fi
+ok
+
 printf 'ok: coreutils differential suite passed (%d checks)\n' "$checks"

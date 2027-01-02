@@ -1,0 +1,56 @@
+namespace bloody_coreutils.sys_ops
+
+test "parse_meminfo and format_free cover default KiB, MiB, and human modes" {
+    let sample = "MemTotal:       16384000 kB\nMemFree:         4096000 kB\nMemAvailable:   10240000 kB\nBuffers:          512000 kB\nCached:          2048000 kB\nSReclaimable:     256000 kB\nSwapTotal:       2097152 kB\nSwapFree:        1048576 kB\n"
+    let m = parse_meminfo(sample)
+    assert m.mem_total_kib == 16384000u64
+    assert m.mem_avail_kib == 10240000u64
+    assert m.swap_total_kib == 2097152u64
+    let out_k = format_free(m, .Kib)
+    assert out_k.contains("total")
+    assert out_k.contains("Mem:")
+    assert out_k.contains("Swap:")
+    assert out_k.contains("16384000")
+    let out_m = format_free(m, .Mib)
+    assert out_m.contains("16000")
+    let out_h = format_free(m, .Human)
+    assert out_h.contains("15.6Gi")
+    let (u, ver) = parse_free_flags(["-m"])?
+    assert u == .Mib && !ver
+}
+
+test "parse_proc_stat handles spaces/parens in comm and format_cmdline_bytes trims NULs" {
+    let p = parse_proc_stat("42 (my (weird) proc) S 1 42 42 0 -1 0\n")
+    assert p is .Some(_)
+    let .Some((pid, comm, state, ppid)) = p else { assert false; return () }
+    assert pid == 42u64
+    assert comm == "my (weird) proc"
+    assert state == "S"
+    assert ppid == 1u64
+    let raw_cmd = std.bytes.of_str("echo\0hello\0world\0").view_of()
+    assert format_cmdline_bytes(raw_cmd, "echo") == "echo hello world"
+    assert format_cmdline_bytes([], "kworker") == "[kworker]"
+    assert parse_status_uid("Name:\tinit\nUid:\t1000\t1000\t1000\t1000\n") == 1000u64
+    let out = format_ps([ProcEntry { pid: 1u64, ppid: 0u64, uid: 0u64, state: "S", cmd: "/sbin/init" }], true)
+    assert out.contains("UID") && out.contains("/sbin/init")
+}
+
+test "jq filter parser and evaluator handle field, index, iterate, keys, length, type, and pipes" {
+    let doc = std.json.Value.parse("{\"name\":\"blood\",\"items\":[{\"id\":1},{\"id\":2}],\"ok\":false}") catch {
+        err => { assert false; return () }
+    }
+    let r1 = eval_jq(doc, parse_jq_filter(".name")?.view_of())
+    assert r1.len() == 1u64 && format_jq_value(r1[0], true) == "blood" && format_jq_value(r1[0], false) == "\"blood\""
+    let r2 = eval_jq(doc, parse_jq_filter(".items[-1].id")?.view_of())
+    assert r2.len() == 1u64 && format_jq_value(r2[0], false) == "2"
+    let r3 = eval_jq(doc, parse_jq_filter(".items | .[] | .id")?.view_of())
+    assert r3.len() == 2u64 && format_jq_value(r3[0], false) == "1" && format_jq_value(r3[1], false) == "2"
+    let r4 = eval_jq(doc, parse_jq_filter(". | keys")?.view_of())
+    assert r4.len() == 1u64 && format_jq_value(r4[0], false) == "[\"items\",\"name\",\"ok\"]"
+    let r5 = eval_jq(doc, parse_jq_filter(".items | length")?.view_of())
+    assert r5.len() == 1u64 && format_jq_value(r5[0], false) == "2"
+    let r6 = eval_jq(doc, parse_jq_filter(".ok | type")?.view_of())
+    assert r6.len() == 1u64 && format_jq_value(r6[0], true) == "boolean"
+    let r7 = eval_jq(doc, parse_jq_filter(".ok")?.view_of())
+    assert !jq_is_truthy(r7[0])
+}
