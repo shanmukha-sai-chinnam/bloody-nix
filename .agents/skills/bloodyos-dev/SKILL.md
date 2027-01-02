@@ -7,7 +7,7 @@ description: Develops, benchmarks, audits, and verifies vanilla BloodyOS (bloody
 
 Goal: keep **BloodyOS** minimal, declarative, reproducible, zero-FFI in pure crates, and blazing fast — Linux x86_64 only, `0` runtime `*.nix` end goal (`config.blood` + `bloody.lock`), port only what is needed to boot and operate a base OS.
 
-Key CLIs: `bloody-nix-hash`, `bloody-nix-eval` (`100` builtins), `bloody-nix-store` (`fetch-cache`, `fetch-archive`, `fetch-git`, `build`, `daemon`), `bloody-switch` (`rebuild --native|--json`, `init-config`), `bloody-init`, `bloody-coreutils` (incl. `tar`, `gzip`, `gunzip`, `zcat`, `grep -E`).
+Key CLIs: `bloody-nix-hash`, `bloody-nix-eval` (`thunk_eval` VM; count in `README.md`), `bloody-nix-store` (`fetch-cache`, `fetch-archive`, `fetch-git`, `build`, `shell`, `daemon`), `bloody-switch` (`rebuild --native|--json`, `init-config`), `bloody-init` (incl. `stage1`), `bloody-coreutils` (`--list-applets` is the SSoT for `build_rootfs.sh` and `tests/os/run.sh`).
 
 ## Golden Rules
 1. **Measure before optimizing:**
@@ -18,7 +18,11 @@ Key CLIs: `bloody-nix-hash`, `bloody-nix-eval` (`100` builtins), `bloody-nix-sto
 3. **Never swallow errors or use `LIKE` wildcards on store paths:**
    - Validate Nix32 hash parts via `nix_util.base_nix32.lookup_reverse` and query SQLite with range scans (`>= ?1 LIMIT 1`), matching `upstream/nix/src/libstore/local-store.cc`.
    - Use explicit `Option` / typed `catch` arms (no `empty_catch_swallow` or `silent_catch`).
-4. **Canonicalize caller paths in shell scripts** before `cd "$ROOT_DIR"`, and use here-strings (`<<< "$VAR"`) instead of `printf | grep -q` under `set -euo pipefail` to avoid SIGPIPE 141.
+4. **Portability & streaming rules:**
+   - Canonicalize caller paths in shell scripts before `cd "$ROOT_DIR"`, and use here-strings (`<<< "$VAR"`) instead of `printf | grep -q` under `set -euo pipefail` to avoid SIGPIPE 141.
+   - In test derivation `/bin/sh -c` scripts, export `PATH` explicitly (`build_env` resets `PATH=/path-not-set`, which breaks Ubuntu `dash`).
+   - Never buffer unbounded stdin to EOF in streaming filters like `head`; read chunks with `std.sys.Stdio.read_in_max` and stop early.
+   - Use `--prebuilt-dir` in CI and local E2E loops to avoid redundant 6-binary `--lto thin` builds.
 
 ## Fast Verification Loop
 ```sh
@@ -31,6 +35,7 @@ Key CLIs: `bloody-nix-hash`, `bloody-nix-eval` (`100` builtins), `bloody-nix-sto
 ## Sync & Hygiene Before Pushing
 ```sh
 python3 -B ./scripts/sync_stats.py --check
+actionlint .github/workflows/*.yml
 ./scripts/coverage_audit.sh
 ./scripts/cleanup.sh --dry-run   # apply when local /tmp/bnix-* or dist/ piles up
 ```
