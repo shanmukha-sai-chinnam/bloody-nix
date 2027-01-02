@@ -76,10 +76,10 @@ Download `bloodyos-wsl-x86_64.tar.gz` from [Releases](https://github.com/shanmuk
 ```sh
 ./scripts/build_rootfs.sh --target wsl-x86_64   # -> dist/os/bloodyos-wsl-x86_64.tar.gz
 ./tests/os/run.sh                               # determinism, parity, chaos switch/gc, chroot suite
-./scripts/bootstrap_check.sh                    # Stage 1 -> Stage 2 double-bootstrap (6/6 bit-for-bit SHA-256)
+./scripts/bootstrap_check.sh                    # Self-hosting check: rebuild all 6 binaries inside BloodyOS and verify identical SHA-256 checksums
 ```
 
-The tarball (`20M`, bit-for-bit reproducible) self-builds generation 1 via `bloody-switch rebuild` and bundles all 6 Blood binaries (incl. `bloody-coreutils`), declarative `/etc` (12 files incl. `services.tsv`, `fstab`, `nsswitch.conf`, `profile` with `SSL_CERT_FILE`, `generateResolvConf = true`, CA bundle), `/share/bloody/os/`, static `busybox` `/bin/sh`, `mount`, GNU `coreutils`, `grep`/`sed`/`awk`/`find`/`xargs`/`tar`/`gzip`, `xz`/`zstd`/`bzip2`, `diff`/`cmp`/`patch`/`less`/`which`/`ps`/`free`/`jq`/`nano`, `curl`, `ip`, `ssh`, `openssl`, glibc NSS DNS libs, and runtime ELF libs.
+The base tarball (`24 MB`, reproducible) self-builds generation 1 via `bloody-switch rebuild` and bundles all 6 Blood binaries (incl. `53` `bloody-coreutils` applets), declarative `/etc` (12 files incl. `services.tsv`, `fstab`, `nsswitch.conf`, `profile` with `SSL_CERT_FILE`, `generateResolvConf = true`, CA bundle), `/share/bloody/os/`, static `busybox` `/bin/sh`, `mount`, GNU `coreutils`, `awk`, `bzip2`, `less`, `ps`, `free`, `jq`, `curl`, `ip`, `ssh`, `openssl`, glibc NSS DNS libs, and runtime ELF libs. For headless dev servers (such as Antigravity), build `--target wsl-x86_64-dev` (`156 MB`, adds `bash`, `git`, `node`, `python3`, `/usr/bin/env`, `/mnt/c`, and glibc FHS loader links).
 
 ### Import & Verify (Windows PowerShell)
 

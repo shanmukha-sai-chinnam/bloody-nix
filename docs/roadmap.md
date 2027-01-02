@@ -18,7 +18,7 @@ Progress tracked against `upstream/nix/src/libutil` at commit `1e58ec10a440517a3
 | Phase D | Fetchers, lockfiles & signed binary cache client (`crates/nix-fetchers`, `nar-bridge`, `castore`) | Complete (zero C FFI; TCP/TLS wrapper optional) |
 | Phase E | Declarative OS modules & atomic generations (`crates/bloody-switch`, `os/modules/`) | Complete |
 | Phase F | Minimal bootable OS (`crates/bloody-init`, `os/pkgs/`, `os/targets/`, `scripts/build_rootfs.sh`) | Complete (WSL2 tarball + QEMU rootfs/initramfs) |
-| Phase G | Double-bootstrap self-hosting & chaos/sandbox test matrix (`tests/os/run.sh`) | Complete (WSL2, QEMU & 6/6 bit-for-bit self-hosting) |
+| Phase G | Self-hosting verification (rebuilds all 6 binaries identically) & OS E2E suite (`tests/os/run.sh`) | Complete (WSL2, QEMU & self-hosting) |
 | Phase H | Working BloodyOS userland, `fetch-cache`, 13-op `daemon_server` & 29-cmd `bloody-coreutils` | Complete |
 | Phase I | Native Blood config (`--native`), JSON config (`--json`), `.bloody-units/` cache, `diff`/reload & benchmarks | Complete |
 | Phase J | Vanilla base OS (`--reload` IPC, 20-op writable `daemon_server` incl. `BuildDerivation`, stdin/POSIX `bloody-coreutils`, `unshare`+`pivot_root` sandbox) | Complete |
