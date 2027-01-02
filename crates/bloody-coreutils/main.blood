@@ -15,7 +15,7 @@ pub fn applets() -> Vec<str> {
         "head", "tail", "wc", "sha256sum", "readlink", "realpath", "grep",
         "printenv", "env", "which", "hostname", "uname", "id",
         "sort", "uniq", "seq", "cut", "tee", "tr", "yes",
-        "diff", "cmp", "find", "sed", "xargs",
+        "diff", "cmp", "patch", "find", "sed", "xargs",
     ]
 }
 
@@ -31,6 +31,60 @@ priv fn is_applet(name: str) -> bool {
         }
     }
     false
+}
+
+priv fn run_patch(cmd_args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let (opts, target_opt) = bloody_coreutils.extra_ops.parse_patch_flags(cmd_args) catch {
+        err => { std.sys.Stdio.eprintln(err.message()); return 2u8 }
+    }
+    if opts.show_version {
+        std.sys.Stdio.write_out("${VERSION}\n")?
+        return 0u8
+    }
+    let patch_bytes = match opts.input_file {
+        .Some(pf) => bloody_coreutils.ops.read_input_bytes(pf) catch {
+            err => { std.sys.Stdio.eprintln("patch: ${err.message()}"); return 2u8 }
+        }
+        .None => bloody_coreutils.ops.read_input_bytes("-") catch {
+            err => { std.sys.Stdio.eprintln("patch: ${err.message()}"); return 2u8 }
+        }
+    }
+    let target = match target_opt {
+        .Some(t) => t
+        .None => match (bloody_coreutils.extra_ops.extract_patch_target(patch_bytes.view_of(), opts.strip_level) catch {
+            err => { std.sys.Stdio.eprintln(err.message()); return 2u8 }
+        }) {
+            .Some(t) => t
+            .None => { std.sys.Stdio.eprintln("patch: could not determine target file from patch header"); return 2u8 }
+        }
+    }
+    let base_bytes = std.sys.Fs.read(target) catch {
+        err => { std.sys.Stdio.eprintln("patch: ${target}: ${err}"); return 2u8 }
+    }
+    let patched = bloody_coreutils.extra_ops.apply_patch_bytes(base_bytes.view_of(), patch_bytes.view_of()) catch {
+        err => { std.sys.Stdio.eprintln(err.message()); return 1u8 }
+    }
+    match opts.output_file {
+        .Some(of) => {
+            if of == "-" {
+                let sv = std.bytes.Bytes.from_vec(move patched)
+                std.sys.Stdio.write_out(sv.into_str_lossy())?
+            } else {
+                std.sys.Fs.write_atomic(of, patched.view_of()) catch {
+                    err => { std.sys.Stdio.eprintln("patch: ${of}: ${err}"); return 2u8 }
+                }
+            }
+        }
+        .None => {
+            std.sys.Fs.write_atomic(target, patched.view_of()) catch {
+                err => { std.sys.Stdio.eprintln("patch: ${target}: ${err}"); return 2u8 }
+            }
+        }
+    }
+    if !opts.silent {
+        std.sys.Stdio.write_out("patching file ${target}\n")?
+    }
+    0u8
 }
 
 priv fn run_cmp(cmd_args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
@@ -491,6 +545,9 @@ priv fn dispatch(cmd: str, cmd_args: [str]) -> u8 needs { std.sys.Env, std.sys.F
     }
     if cmd == "cmp" {
         return run_cmp(cmd_args)?
+    }
+    if cmd == "patch" {
+        return run_patch(cmd_args)?
     }
     if cmd == "find" {
         return run_find(cmd_args)?

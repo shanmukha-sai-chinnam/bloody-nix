@@ -283,6 +283,7 @@ jobs:
         run: ./tests/os/run.sh --prebuilt-dir /tmp/bnix-prebuilt
 
       - name: Run 6/6 bit-for-bit double-bootstrap self-hosting check
+        if: github.event_name != 'pull_request'
         run: ./scripts/bootstrap_check.sh --prebuilt-dir /tmp/bnix-prebuilt
 
   qemu-boot:

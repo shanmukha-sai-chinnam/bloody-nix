@@ -319,4 +319,18 @@ ok
 [ "$(timeout 5 "$CU" yes hi | "$CU" head -n 3)" = "$(printf 'hi\nhi\nhi')" ] || fail "yes | head mismatch"
 ok
 
+# patch (single-file unified diff via pkg/diff): -i, -o, -p1, stdin, corrupt reject
+printf 'alpha\nbeta\ngamma\n' > "$WORK/p_orig.txt"
+printf 'alpha\nBETA\ngamma\n' > "$WORK/p_new.txt"
+diff -u --label a/p_orig.txt --label b/p_orig.txt "$WORK/p_orig.txt" "$WORK/p_new.txt" > "$WORK/p.diff" || true
+"$CU" patch -s -i "$WORK/p.diff" -o "$WORK/p_out.txt" "$WORK/p_orig.txt"
+cmp -s "$WORK/p_new.txt" "$WORK/p_out.txt" || fail "patch -i -o mismatch"
+cp "$WORK/p_orig.txt" "$WORK/p_in.txt"
+"$CU" patch -s "$WORK/p_in.txt" < "$WORK/p.diff"
+cmp -s "$WORK/p_new.txt" "$WORK/p_in.txt" || fail "patch stdin mismatch"
+(cd "$WORK" && "$CU" patch -s -p1 -i p.diff)
+cmp -s "$WORK/p_new.txt" "$WORK/p_orig.txt" || fail "patch -p1 header target mismatch"
+if "$CU" patch -s -i "$WORK/bad.gz" "$WORK/p_orig.txt" >/dev/null 2>&1; then fail "patch accepted non-diff"; fi
+ok
+
 printf 'ok: coreutils differential suite passed (%d checks)\n' "$checks"

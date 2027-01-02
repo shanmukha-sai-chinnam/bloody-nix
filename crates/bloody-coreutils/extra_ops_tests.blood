@@ -147,3 +147,19 @@ test "split_xargs_tokens handles whitespace, quotes, escapes, and NUL" {
         == ["a b", "c", "d"]
     assert split_xargs_tokens(std.bytes.of_str("   \n\t").view_of(), false).is_empty()
 }
+
+test "patch helpers parse flags, strip prefixes, and round-trip unified diff" {
+    let (opts, tgt) = parse_patch_flags(["-p1", "-s", "-i", "fix.patch", "-o", "out.txt", "orig.txt"])?
+    assert opts.strip_level == 1u64
+    assert opts.silent
+    assert opts.input_file == .Some("fix.patch")
+    assert opts.output_file == .Some("out.txt")
+    assert tgt == .Some("orig.txt")
+
+    assert strip_patch_prefix("a/src/main.blood\t2026-01-01", 1u64)? == "src/main.blood"
+    let base = std.bytes.of_str("alpha\nbeta\ngamma\n")
+    let want = std.bytes.of_str("alpha\nBETA\ngamma\n")
+    let p = diff.format_unified(base.view_of(), want.view_of(), "a/f.txt", "b/f.txt", 3u64)
+    assert extract_patch_target(p.view_of(), 1u64)? == .Some("f.txt")
+    assert apply_patch_bytes(base.view_of(), p.view_of())? == want
+}
