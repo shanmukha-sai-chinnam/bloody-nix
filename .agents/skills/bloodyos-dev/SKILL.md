@@ -1,6 +1,6 @@
 ---
 name: bloodyos-dev
-description: Develops, benchmarks, audits, and verifies vanilla BloodyOS (bloody-switch, bloody-init, bloody-coreutils, daemon_server, rootfs images, and 6/6 double-bootstrap). Use when modifying OS control-plane crates, os/, scripts/build_rootfs.sh, tests/os/run.sh, or chasing OS boot/rebuild speed.
+description: Develops, benchmarks, audits, and verifies vanilla BloodyOS (bloody-switch, bloody-init, bloody-coreutils, daemon_server, rootfs images, and self-hosting checks). Use when modifying OS control-plane crates, os/, scripts/build_rootfs.sh, tests/os/run.sh, or chasing OS boot/rebuild speed.
 ---
 
 # Vanilla BloodyOS Development Workflow
@@ -12,7 +12,7 @@ Key CLIs: `bloody-nix-hash`, `bloody-nix-eval` (`thunk_eval` VM; count in `READM
 ## Golden Rules
 1. **Measure before optimizing:**
    - Keep `blood build` sequential in `scripts/build_rootfs.sh` (`~7.8s` vs `~45s` shell-parallel due to workspace lock + ThinLTO contention).
-   - Pin `--lto thin` across Stage 1 and Stage 2 builds so NixOS and Ubuntu 24.04 produce **6/6 bit-for-bit identical** binaries.
+   - Pin `--lto thin` across Stage 1 and Stage 2 builds so NixOS and Ubuntu 24.04 rebuild **all 6 binaries identically**.
    - Use `--prebuilt-dir` when packaging both `wsl-x86_64` and `qemu-x86_64` images.
 2. **Keep pure crates zero C FFI:** `nix_util`, `nix_store`, `nix_expr`, `nix_fetchers`, `bloody_coreutils` must never add raw C `extern` symbols.
 3. **Never swallow errors or use `LIKE` wildcards on store paths:**
@@ -28,7 +28,7 @@ Key CLIs: `bloody-nix-hash`, `bloody-nix-eval` (`thunk_eval` VM; count in `READM
 ```sh
 ./scripts/check.sh --fast        # ~10s: check, lint, VM release tests
 ./tests/os/run.sh                # determinism, symlink/mode audit, eval parity, chaos gc, ctl-socket, chroot
-./scripts/bootstrap_check.sh     # Stage 1 -> Stage 2 double-bootstrap (6/6 bit-for-bit SHA-256)
+./scripts/bootstrap_check.sh     # Self-hosting check: rebuild all 6 binaries identically (SHA-256)
 ./scripts/check.sh --sanitizers  # before finishing a milestone
 ```
 

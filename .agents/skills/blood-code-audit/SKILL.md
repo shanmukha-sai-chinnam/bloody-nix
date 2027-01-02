@@ -21,7 +21,7 @@ All 13 workspace crates in `workspace.blood`: `nix-util`, `nix-util-os`, `nix-st
    ./tests/os/run.sh
    ./scripts/bootstrap_check.sh
    ```
-   Confirm 6/6 bit-for-bit parity between Stage 1 and Stage 2 (`--lto thin`).
+   Confirm Stage 1 and Stage 2 rebuild all 6 binaries with identical SHA-256 checksums (`--lto thin`).
 
 3. **Safety & boundary review**
    - Guard unsigned underflow, `u8` shift-by-8 traps, and `start + len` overflow (`len > total - start`).
