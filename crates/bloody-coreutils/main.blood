@@ -3,7 +3,7 @@ namespace bloody_coreutils
 // Zero-C-FFI Blood-native core userland CLI for BloodyOS.
 // Usage: bloody-coreutils <cmd> [args...]  (or invoke via argv[0] symlink)
 
-pub const VERSION: str = "bloody-coreutils 0.1.0 (Blood 0.0.30, zero C FFI)"
+pub const VERSION: str = nix_util.version.cli_version("bloody-coreutils", "zero C FFI")
 
 priv fn usage() -> str {
     "usage: bloody-coreutils (echo|true|false|pwd|cat|ls|mkdir|rmdir|rm|cp|mv|ln|chmod|touch|stat|basename|dirname|head|tail|wc|sha256sum|readlink|realpath|grep|printenv|env|which|hostname|uname|id|sort|uniq|seq|cut|tee|tr|yes|tar|gzip|gunzip|zcat|xz|unxz|xzcat|zstd|unzstd|zstdcat|diff|cmp|find|sed|xargs) [args...] | --version"

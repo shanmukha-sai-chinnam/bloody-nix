@@ -60,7 +60,7 @@ pub struct DaemonServerConfig {
 /// Returns the default `DaemonServerConfig` speaking `worker_protocol 1.38`.
 pub fn default_config(store_cfg: nix_store.store_dir_config.StoreDirConfig) -> DaemonServerConfig {
     DaemonServerConfig {
-        nix_version: "bloody-nix-0.4.0",
+        nix_version: "bloody-nix-${nix_util.version.BLOODY_NIX_VERSION}",
         proto_version: nix_store.worker_protocol.PROTOCOL_VERSION,
         trusted: .Some(true),
         store_cfg: store_cfg.clone(),

@@ -3312,7 +3312,7 @@ pub fn new_vm_with_lookup(
     }
     let _ = builtins.insert("nixPath", alloc_val(mut vm, .List { items: np_items }))
     let _ = builtins.insert("langVersion", alloc_val(mut vm, .Int { value: 6i64 }))
-    let _ = builtins.insert("nixVersion", alloc_val(mut vm, mk_str_plain("2.35.6")))
+    let _ = builtins.insert("nixVersion", alloc_val(mut vm, mk_str_plain(nix_util.version.NIX_PARITY_VERSION)))
     let _ = builtins.insert("true", alloc_val(mut vm, .Bool { value: true }))
     let _ = builtins.insert("false", alloc_val(mut vm, .Bool { value: false }))
     let _ = builtins.insert("null", alloc_val(mut vm, .Null))
