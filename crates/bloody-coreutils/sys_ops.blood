@@ -1,0 +1,601 @@
+namespace bloody_coreutils.sys_ops
+
+// Zero-C-FFI implementations for `free`, `ps`, and `jq` (reusing `std.json.Value`
+// and Linux `/proc` via `std.sys.Fs`).
+
+priv fn invalid_arg(msg: str) -> bloody_coreutils.ops.CoreError {
+    bloody_coreutils.ops.CoreError.InvalidArg { msg: msg.clone() }
+}
+
+// ---------------------------------------------------------------------------
+// free (`/proc/meminfo`)
+// ---------------------------------------------------------------------------
+
+/// Display unit selector for `free`.
+@derive(Copy, Eq, Show)
+pub enum FreeUnit {
+    Bytes
+    Kib
+    Mib
+    Gib
+    Human
+}
+
+/// Parsed memory counters from `/proc/meminfo` (values in KiB).
+@derive(Copy, Eq, Show)
+pub struct MemStats {
+    pub mem_total_kib: u64
+    pub mem_free_kib: u64
+    pub mem_avail_kib: u64
+    pub buffers_kib: u64
+    pub cached_kib: u64
+    pub sreclaimable_kib: u64
+    pub swap_total_kib: u64
+    pub swap_free_kib: u64
+}
+
+/// Parses `free` flags (excluding command name).
+pub fn parse_free_flags(args: [str]) -> (FreeUnit, bool) fails { bloody_coreutils.ops.CoreError } {
+    let unit: FreeUnit = .Kib
+    let show_version = false
+    for i in 0u64..args.len() {
+        let a = args[i]
+        if a == "--version" || a == "-V" { show_version = true }
+        else if a == "-b" || a == "--bytes" { unit = .Bytes }
+        else if a == "-k" || a == "--kilo" || a == "--kibi" { unit = .Kib }
+        else if a == "-m" || a == "--mega" || a == "--mebi" { unit = .Mib }
+        else if a == "-g" || a == "--giga" || a == "--gibi" { unit = .Gib }
+        else if a == "-h" || a == "--human" { unit = .Human }
+        else { fail invalid_arg("free: invalid option '${a}'") }
+    }
+    (unit, show_version)
+}
+
+/// Parses `/proc/meminfo` text into KiB counters.
+pub fn parse_meminfo(raw: str) -> MemStats {
+    let stats = MemStats {
+        mem_total_kib: 0u64,
+        mem_free_kib: 0u64,
+        mem_avail_kib: 0u64,
+        buffers_kib: 0u64,
+        cached_kib: 0u64,
+        sreclaimable_kib: 0u64,
+        swap_total_kib: 0u64,
+        swap_free_kib: 0u64,
+    }
+    let lines = std.text.split(raw, "\n")
+    for i in 0u64..lines.len() {
+        let parts = nix_util.strings.tokenize_ws(lines[i])
+        if parts.len() < 2u64 { continue }
+        let .Some(val) = nix_util.util.string_to_u64(parts[1]) else { continue }
+        let key = parts[0]
+        if key == "MemTotal:" { stats.mem_total_kib = val }
+        else if key == "MemFree:" { stats.mem_free_kib = val }
+        else if key == "MemAvailable:" { stats.mem_avail_kib = val }
+        else if key == "Buffers:" { stats.buffers_kib = val }
+        else if key == "Cached:" { stats.cached_kib = val }
+        else if key == "SReclaimable:" { stats.sreclaimable_kib = val }
+        else if key == "SwapTotal:" { stats.swap_total_kib = val }
+        else if key == "SwapFree:" { stats.swap_free_kib = val }
+    }
+    stats
+}
+
+priv fn format_kib_unit(kib: u64, unit: FreeUnit) -> str {
+    match unit {
+        .Bytes => "${kib * 1024u64}"
+        .Kib => "${kib}"
+        .Mib => "${kib / 1024u64}"
+        .Gib => "${kib / (1024u64 * 1024u64)}"
+        .Human => {
+            if kib >= 1024u64 * 1024u64 {
+                let g10 = (kib * 10u64) / (1024u64 * 1024u64)
+                "${g10 / 10u64}.${g10 % 10u64}Gi"
+            } else if kib >= 1024u64 {
+                let m10 = (kib * 10u64) / 1024u64
+                "${m10 / 10u64}.${m10 % 10u64}Mi"
+            } else {
+                "${kib}Ki"
+            }
+        }
+    }
+}
+
+priv fn pad_left(s: str, width: u64) -> str {
+    if s.len() >= width { return s.clone() }
+    let out = std.bytes.Bytes.with_capacity(width)
+    for _ in 0u64..(width - s.len()) {
+        out.push_byte(32u8)
+    }
+    out.push_bytes(std.bytes.of_str(s).view_of())
+    out.into_str_lossy()
+}
+
+/// Formats `procps`-style `free` table output.
+pub fn format_free(m: MemStats, unit: FreeUnit) -> str {
+    let buff_cache = m.buffers_kib + m.cached_kib + m.sreclaimable_kib
+    let mem_used = if m.mem_total_kib >= m.mem_free_kib + buff_cache {
+        m.mem_total_kib - m.mem_free_kib - buff_cache
+    } else if m.mem_total_kib >= m.mem_free_kib {
+        m.mem_total_kib - m.mem_free_kib
+    } else {
+        0u64
+    }
+    let swap_used = if m.swap_total_kib >= m.swap_free_kib {
+        m.swap_total_kib - m.swap_free_kib
+    } else {
+        0u64
+    }
+    let w: u64 = 12u64
+    let hdr = "       ${pad_left("total", w)} ${pad_left("used", w)} ${pad_left("free", w)} ${pad_left("shared", w)} ${pad_left("buff/cache", w)} ${pad_left("available", w)}\n"
+    let mem = "Mem:   ${pad_left(format_kib_unit(m.mem_total_kib, unit), w)} ${pad_left(format_kib_unit(mem_used, unit), w)} ${pad_left(format_kib_unit(m.mem_free_kib, unit), w)} ${pad_left(format_kib_unit(0u64, unit), w)} ${pad_left(format_kib_unit(buff_cache, unit), w)} ${pad_left(format_kib_unit(m.mem_avail_kib, unit), w)}\n"
+    let swp = "Swap:  ${pad_left(format_kib_unit(m.swap_total_kib, unit), w)} ${pad_left(format_kib_unit(swap_used, unit), w)} ${pad_left(format_kib_unit(m.swap_free_kib, unit), w)}\n"
+    "${hdr}${mem}${swp}"
+}
+
+// ---------------------------------------------------------------------------
+// ps (`/proc/<pid>/{stat,cmdline,status}`)
+// ---------------------------------------------------------------------------
+
+/// Parsed process row for `ps`.
+@derive(Eq, Show)
+pub struct ProcEntry {
+    pub pid: u64
+    pub ppid: u64
+    pub uid: u64
+    pub state: str
+    pub cmd: str
+}
+
+/// Parsed options for `ps`.
+@derive(Copy, Eq, Show)
+pub struct PsOptions {
+    pub full: bool
+    pub show_all: bool
+    pub show_version: bool
+}
+
+/// Parses `ps` flags (supports `-e`, `-A`, `-f`, `-ef`, `aux`, `--version`).
+pub fn parse_ps_flags(args: [str]) -> PsOptions fails { bloody_coreutils.ops.CoreError } {
+    let full = false
+    let show_all = false
+    let show_version = false
+    for i in 0u64..args.len() {
+        let a = args[i]
+        if a == "--version" || a == "-V" { show_version = true }
+        else if a == "aux" || a == "ax" || a == "a" || a == "u" || a == "x" { show_all = true; full = a == "aux" }
+        else if a.starts_with("-") && a.len() > 1u64 {
+            let bv = std.bytes.of_str(a).view_of()
+            for k in 1u64..bv.len() {
+                let ch = bv[k]
+                if ch == 'e' || ch == 'A' || ch == 'a' || ch == 'x' { show_all = true }
+                else if ch == 'f' || ch == 'u' { full = true }
+                else { fail invalid_arg("ps: invalid option '${a}'") }
+            }
+        } else {
+            fail invalid_arg("ps: unsupported argument '${a}'")
+        }
+    }
+    PsOptions { full: full, show_all: show_all, show_version: show_version }
+}
+
+/// Parses `/proc/<pid>/stat` into `(pid, comm, state, ppid)`.
+/// Scans from the last `)` so command names containing spaces or parens work.
+pub fn parse_proc_stat(raw: str) -> Option<(u64, str, str, u64)> {
+    let bv = std.bytes.of_str(raw).view_of()
+    let open_pos: Option<u64> = .None
+    let close_pos: Option<u64> = .None
+    for i in 0u64..bv.len() {
+        if bv[i] == 40u8 && open_pos is .None {
+            open_pos = .Some(i)
+        }
+        if bv[i] == 41u8 {
+            close_pos = .Some(i)
+        }
+    }
+    let .Some(lp) = open_pos else { return .None }
+    let .Some(rp) = close_pos else { return .None }
+    if rp <= lp || rp + 2u64 >= bv.len() { return .None }
+    let pid_s = nix_util.util.trim(raw[0u64..lp], " \t\r\n")
+    let .Some(pid) = nix_util.util.string_to_u64(pid_s) else { return .None }
+    let comm = raw[lp + 1u64..rp].clone()
+    let after = nix_util.strings.tokenize_ws(raw[rp + 1u64..bv.len()])
+    if after.len() < 2u64 { return .None }
+    let state = after[0].clone()
+    let ppid = nix_util.util.string_to_u64(after[1]) ?? 0u64
+    .Some((pid, comm, state, ppid))
+}
+
+/// Converts NUL-separated `/proc/<pid>/cmdline` bytes to a printable command string.
+pub fn format_cmdline_bytes(bytes: [u8], fallback_comm: str) -> str {
+    if bytes.len() == 0u64 {
+        return "[${fallback_comm}]"
+    }
+    let end = bytes.len()
+    while end > 0u64 && bytes[end - 1u64] == 0u8 {
+        end -= 1u64
+    }
+    if end == 0u64 {
+        return "[${fallback_comm}]"
+    }
+    let out = std.bytes.Bytes.with_capacity(end)
+    for i in 0u64..end {
+        let b = bytes[i]
+        out.push_byte(if b == 0u8 { 32u8 } else { b })
+    }
+    out.into_str_lossy()
+}
+
+/// Extracts real UID from `/proc/<pid>/status` (`Uid:\t<real> ...`).
+pub fn parse_status_uid(raw: str) -> u64 {
+    let lines = std.text.split(raw, "\n")
+    for i in 0u64..lines.len() {
+        if lines[i].starts_with("Uid:") {
+            let parts = nix_util.strings.tokenize_ws(lines[i][4u64..lines[i].len()])
+            if parts.len() > 0u64 {
+                return nix_util.util.string_to_u64(parts[0]) ?? 0u64
+            }
+        }
+    }
+    0u64
+}
+
+priv fn is_all_digits(s: str) -> bool {
+    let bv = std.bytes.of_str(s).view_of()
+    if bv.len() == 0u64 { return false }
+    for i in 0u64..bv.len() {
+        if bv[i] < 48u8 || bv[i] > 57u8 { return false }
+    }
+    true
+}
+
+/// Collects live processes from `proc_dir` (normally `/proc`), sorted by PID.
+pub fn collect_procs(proc_dir: str) -> Vec<ProcEntry> needs { std.sys.Fs } fails { bloody_coreutils.ops.CoreError } {
+    let entries = std.sys.Fs.list(proc_dir) catch {
+        err => { fail .Io { op: "list ${proc_dir}", err: err } }
+    }
+    let procs = Vec.new<ProcEntry>()
+    for i in 0u64..entries.len() {
+        let name = entries[i].name
+        if !is_all_digits(name) { continue }
+        let stat_path = "${proc_dir}/${name}/stat"
+        let stat_opt: Option<str> = try {
+            .Some(std.sys.Fs.read_text(stat_path)?)
+        } catch {
+            std.sys.IoError { .. } => .None
+            std.Malformed { .. } => .None
+        }
+        let .Some(stat_raw) = stat_opt else { continue }
+        let .Some((pid, comm, state, ppid)) = parse_proc_stat(stat_raw) else { continue }
+        let cmd_path = "${proc_dir}/${name}/cmdline"
+        let cmd_bytes: Vec<u8> = try {
+            std.sys.Fs.read(cmd_path)?
+        } catch {
+            std.sys.IoError { .. } => Vec.new<u8>()
+        }
+        let status_path = "${proc_dir}/${name}/status"
+        let uid: u64 = try {
+            parse_status_uid(std.sys.Fs.read_text(status_path)?)
+        } catch {
+            std.sys.IoError { .. } => 0u64
+            std.Malformed { .. } => 0u64
+        }
+        procs.push(ProcEntry {
+            pid: pid,
+            ppid: ppid,
+            uid: uid,
+            state: state,
+            cmd: format_cmdline_bytes(cmd_bytes.view_of(), comm),
+        })
+    }
+    // Insertion sort by PID (typically tens to a few hundred entries).
+    for i in 1u64..procs.len() {
+        let cur = procs[i].clone()
+        let j = i
+        while j > 0u64 && procs[j - 1u64].pid > cur.pid {
+            procs[j] = procs[j - 1u64].clone()
+            j -= 1u64
+        }
+        procs[j] = cur
+    }
+    procs
+}
+
+/// Formats `ps` table output.
+pub fn format_ps(procs: [ProcEntry], full: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    if full {
+        out.push_bytes(std.bytes.of_str("UID        PID    PPID STAT CMD\n").view_of())
+        for i in 0u64..procs.len() {
+            let p = procs[i]
+            let line = "${pad_left("${p.uid}", 5u64)} ${pad_left("${p.pid}", 8u64)} ${pad_left("${p.ppid}", 7u64)} ${p.state}    ${p.cmd}\n"
+            out.push_bytes(std.bytes.of_str(line).view_of())
+        }
+    } else {
+        out.push_bytes(std.bytes.of_str("    PID STAT CMD\n").view_of())
+        for i in 0u64..procs.len() {
+            let p = procs[i]
+            let line = "${pad_left("${p.pid}", 7u64)} ${p.state}    ${p.cmd}\n"
+            out.push_bytes(std.bytes.of_str(line).view_of())
+        }
+    }
+    out.into_str_lossy()
+}
+
+// ---------------------------------------------------------------------------
+// jq (core filter subset backed by `std.json.Value`)
+// ---------------------------------------------------------------------------
+
+/// Parsed `jq` filter step.
+@derive(Eq, Show)
+pub enum JqOp {
+    Identity
+    Field { name: str }
+    Index { idx: i64 }
+    Iterate
+    Keys
+    Length
+    TypeName
+}
+
+/// Parsed options for `jq`.
+@derive(Eq, Show)
+pub struct JqOptions {
+    pub raw_output: bool
+    pub compact: bool
+    pub exit_status: bool
+    pub filter: str
+    pub files: Vec<str>
+    pub show_version: bool
+}
+
+/// Parses `jq` CLI arguments (excluding command name).
+pub fn parse_jq_flags(args: [str]) -> JqOptions fails { bloody_coreutils.ops.CoreError } {
+    let raw_output = false
+    let compact = false
+    let exit_status = false
+    let filter_opt: Option<str> = .None
+    let files = Vec.new<str>()
+    let show_version = false
+    let after_ddash = false
+    for i in 0u64..args.len() {
+        let a = args[i]
+        if after_ddash {
+            if filter_opt is .None { filter_opt = .Some(a.clone()) } else { files.push(a.clone()) }
+            continue
+        }
+        if a == "--" { after_ddash = true }
+        else if a == "--version" || a == "-V" { show_version = true }
+        else if a == "--raw-output" { raw_output = true }
+        else if a == "--compact-output" { compact = true }
+        else if a == "--exit-status" { exit_status = true }
+        else if a.starts_with("-") && a.len() > 1u64 && filter_opt is .None {
+            let bv = std.bytes.of_str(a).view_of()
+            for k in 1u64..bv.len() {
+                let ch = bv[k]
+                if ch == 'r' { raw_output = true }
+                else if ch == 'c' { compact = true }
+                else if ch == 'e' { exit_status = true }
+                else { fail invalid_arg("jq: invalid option '${a}'") }
+            }
+        } else if filter_opt is .None {
+            filter_opt = .Some(a.clone())
+        } else {
+            files.push(a.clone())
+        }
+    }
+    JqOptions {
+        raw_output: raw_output,
+        compact: compact,
+        exit_status: exit_status,
+        filter: filter_opt ?? ".",
+        files: files,
+        show_version: show_version,
+    }
+}
+
+priv fn is_ident_char(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8)
+        || (b >= 97u8 && b <= 122u8)
+        || (b >= 48u8 && b <= 57u8)
+        || b == 95u8
+}
+
+/// Parses a core `jq` filter expression (`.`, `.a.b`, `."k"`, `.[0]`, `.[]`,
+/// `keys`, `length`, `type`, chained with `|`).
+pub fn parse_jq_filter(expr: str) -> Vec<JqOp> fails { bloody_coreutils.ops.CoreError } {
+    let ops = Vec.new<JqOp>()
+    let stages = std.text.split(expr, "|")
+    for si in 0u64..stages.len() {
+        let s = nix_util.util.trim(stages[si], " \t\r\n")
+        if s.is_empty() {
+            fail invalid_arg("jq: empty filter stage in '${expr}'")
+        }
+        if s == "." { ops.push(.Identity); continue }
+        if s == "keys" { ops.push(.Keys); continue }
+        if s == "length" { ops.push(.Length); continue }
+        if s == "type" { ops.push(.TypeName); continue }
+        let bv = std.bytes.of_str(s).view_of()
+        if bv[0] != 46u8 {
+            fail invalid_arg("jq: unsupported filter '${s}'")
+        }
+        let i: u64 = 1u64
+        while i < bv.len() {
+            if bv[i] == 46u8 {
+                i += 1u64
+                if i >= bv.len() {
+                    fail invalid_arg("jq: trailing '.' in '${s}'")
+                }
+            }
+            if bv[i] == 91u8 {
+                i += 1u64
+                let close = i
+                while close < bv.len() && bv[close] != 93u8 {
+                    close += 1u64
+                }
+                if close >= bv.len() {
+                    fail invalid_arg("jq: unterminated '[' in '${s}'")
+                }
+                let inner = nix_util.util.trim(s[i..close], " \t")
+                if inner.is_empty() {
+                    ops.push(.Iterate)
+                } else {
+                    let .Some(idx) = nix_util.util.string_to_i64(inner) else {
+                        fail invalid_arg("jq: invalid index '${inner}'")
+                    }
+                    ops.push(.Index { idx: idx })
+                }
+                i = close + 1u64
+            } else if bv[i] == 34u8 {
+                i += 1u64
+                let buf = std.bytes.Bytes.new()
+                let closed = false
+                while i < bv.len() {
+                    if bv[i] == 92u8 && i + 1u64 < bv.len() {
+                        buf.push_byte(bv[i + 1u64])
+                        i += 2u64
+                    } else if bv[i] == 34u8 {
+                        closed = true
+                        i += 1u64
+                        break
+                    } else {
+                        buf.push_byte(bv[i])
+                        i += 1u64
+                    }
+                }
+                if !closed {
+                    fail invalid_arg("jq: unterminated quoted key in '${s}'")
+                }
+                ops.push(.Field { name: buf.into_str_lossy() })
+            } else if is_ident_char(bv[i]) {
+                let start = i
+                while i < bv.len() && is_ident_char(bv[i]) {
+                    i += 1u64
+                }
+                ops.push(.Field { name: s[start..i].clone() })
+            } else {
+                fail invalid_arg("jq: unexpected syntax in '${s}'")
+            }
+        }
+    }
+    if ops.is_empty() {
+        ops.push(.Identity)
+    }
+    ops
+}
+
+priv fn apply_jq_op(val: std.json.Value, op: JqOp, mut out: Vec<std.json.Value>) {
+    match op {
+        .Identity => { out.push(val.clone()) }
+        .Field { name } => match val {
+            .Object { .. } => {
+                let got = val.get(name) catch {
+                    NotFound => std.json.Value.Null
+                }
+                out.push(got)
+            }
+            .Null => { out.push(std.json.Value.Null) }
+            _ => { out.push(std.json.Value.Null) }
+        }
+        .Index { idx } => match val {
+            .List { items } => {
+                let n = items.len().to_i64()
+                let pos = if idx < 0i64 { n + idx } else { idx }
+                if pos >= 0i64 && pos < n {
+                    out.push(items[pos.to_u64()].clone())
+                } else {
+                    out.push(std.json.Value.Null)
+                }
+            }
+            _ => { out.push(std.json.Value.Null) }
+        }
+        .Iterate => match val {
+            .List { items } => {
+                for i in 0u64..items.len() {
+                    out.push(items[i].clone())
+                }
+            }
+            .Object { values, .. } => {
+                for i in 0u64..values.len() {
+                    out.push(values[i].clone())
+                }
+            }
+            _ => {}
+        }
+        .Keys => match val {
+            .Object { keys, .. } => {
+                let ks = Vec.with_capacity<str>(keys.len())
+                for i in 0u64..keys.len() {
+                    ks.push(keys[i].clone())
+                }
+                ks.sort()
+                let items = std.buf.new<std.json.Value>()
+                for i in 0u64..ks.len() {
+                    std.buf.push(mut items, std.json.Value.Str { value: ks[i].clone() })
+                }
+                out.push(std.json.Value.List { items: move items })
+            }
+            .List { items } => {
+                let out_items = std.buf.new<std.json.Value>()
+                for i in 0u64..items.len() {
+                    std.buf.push(mut out_items, std.json.Value.from_u64(i))
+                }
+                out.push(std.json.Value.List { items: move out_items })
+            }
+            _ => { out.push(std.json.Value.Null) }
+        }
+        .Length => {
+            let len_v = match val {
+                .Str { value } => value.len()
+                .List { items } => items.len()
+                .Object { keys, .. } => keys.len()
+                .Null => 0u64
+                _ => 0u64
+            }
+            out.push(std.json.Value.from_u64(len_v))
+        }
+        .TypeName => {
+            let tn = match val {
+                .Null => "null"
+                .Bool { .. } => "boolean"
+                .Number { .. } => "number"
+                .Str { .. } => "string"
+                .List { .. } => "array"
+                .Object { .. } => "object"
+            }
+            out.push(std.json.Value.Str { value: tn })
+        }
+    }
+}
+
+/// Evaluates `ops` against `root` and returns the output stream of JSON values.
+pub fn eval_jq(root: std.json.Value, ops: [JqOp]) -> Vec<std.json.Value> {
+    let cur = [root.clone()]
+    for oi in 0u64..ops.len() {
+        let next = Vec.new<std.json.Value>()
+        for vi in 0u64..cur.len() {
+            apply_jq_op(cur[vi], ops[oi], mut next)
+        }
+        cur = next
+    }
+    cur
+}
+
+/// Formats a `std.json.Value` for `jq` stdout (`raw_output` unquotes strings).
+pub fn format_jq_value(v: std.json.Value, raw_output: bool) -> str {
+    if raw_output {
+        if v is .Str { value } {
+            return value.clone()
+        }
+    }
+    std.json.Value.encode(v)
+}
+
+/// Returns whether a `jq` output value counts as truthy for `-e`.
+pub fn jq_is_truthy(v: std.json.Value) -> bool {
+    match v {
+        .Null => false
+        .Bool { value } => value
+        _ => true
+    }
+}
