@@ -1,5 +1,14 @@
 namespace bloody_coreutils.awk_ops
 
+priv fn run_awk(
+    program: str,
+    lines: [str],
+    field_sep: Option<str>,
+    init_vars: [(str, str)],
+) -> (str, u8) fails { bloody_coreutils.ops.CoreError } {
+    run_compiled_awk(compile_awk(program)?, lines, field_sep, init_vars)?
+}
+
 test "awk prints fields with -F, matches regex, sums with BEGIN/END, and handles builtins" {
     let lines: [str; 3] = ["alpha:10", "beta:20", "alpha:30"]
     let (out1, rc1) = run_awk("/^alpha/ { print $2 }", lines, .Some(":"), [])?
@@ -76,8 +85,8 @@ test "awk handles division in braces, left-assoc/compact arithmetic, next, exit,
     assert fopts.files == ["in.txt"]
 
     // POSIX BEGIN-only programs do not need stdin/input files.
-    assert !program_needs_input("BEGIN { print 1+2 }")?
-    assert program_needs_input("END { print NR }")?
-    assert program_needs_input("{ print $1 }")?
-    assert !program_needs_input("")?
+    assert !compile_awk("BEGIN { print 1+2 }")?.needs_input()
+    assert compile_awk("END { print NR }")?.needs_input()
+    assert compile_awk("{ print $1 }")?.needs_input()
+    assert !compile_awk("")?.needs_input()
 }

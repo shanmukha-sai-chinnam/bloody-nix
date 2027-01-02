@@ -3,7 +3,7 @@ namespace nix_util.version
 // Single source of truth for workspace versions and toolchain/parity metadata.
 // Verified against `.github/workflows/ci.yml` (`BLOOD_VERSION`) by `scripts/sync_stats.py`.
 
-pub const BLOODY_NIX_VERSION: str = "0.5.0"
+pub const BLOODY_NIX_VERSION: str = "0.6.0"
 pub const BLOOD_VERSION: str = "0.0.30"
 pub const NIX_PARITY_VERSION: str = "2.35.6"
 pub const WORKER_PROTOCOL_VERSION: str = "1.38"

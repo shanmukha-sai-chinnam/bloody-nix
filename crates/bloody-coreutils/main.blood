@@ -1584,11 +1584,11 @@ priv fn dispatch(cmd: str, cmd_args: [str]) -> u8 needs { std.sys.Env, std.sys.F
             }
             .None => opts.program.clone()
         }
-        let needs_input = bloody_coreutils.awk_ops.program_needs_input(program) catch {
+        let compiled = bloody_coreutils.awk_ops.compile_awk(program) catch {
             err => { std.sys.Stdio.eprintln(err.message()); return 2u8 }
         }
         let all_lines = Vec.new<str>()
-        if needs_input {
+        if compiled.needs_input() {
             let inputs: Vec<str> = if opts.files.is_empty() { ["-"] } else { opts.files.clone() }
             for fi in 0u64..inputs.len() {
                 let bytes = bloody_coreutils.ops.read_input_bytes(inputs[fi]) catch {
@@ -1604,7 +1604,7 @@ priv fn dispatch(cmd: str, cmd_args: [str]) -> u8 needs { std.sys.Env, std.sys.F
                 }
             }
         }
-        let (out, rc) = bloody_coreutils.awk_ops.run_awk(program, all_lines.view_of(), opts.field_sep, opts.vars.view_of()) catch {
+        let (out, rc) = bloody_coreutils.awk_ops.run_compiled_awk(compiled, all_lines.view_of(), opts.field_sep, opts.vars.view_of()) catch {
             err => { std.sys.Stdio.eprintln(err.message()); return 2u8 }
         }
         std.sys.Stdio.write_out(out)?

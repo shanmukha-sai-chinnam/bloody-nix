@@ -682,27 +682,36 @@ priv fn exec_stmt(mut st: AwkState, raw: str) fails { bloody_coreutils.ops.CoreE
     fail invalid_arg("awk: unsupported statement '${s}'")
 }
 
-/// Returns true when `program` has any non-`BEGIN` rule that reads input records.
+/// Compiled `awk` program holding pre-parsed rules and cached ERE patterns.
+pub struct AwkProgram {
+    rules: Vec<AwkRule>
+}
+
+/// Parses and compiles `program` once for reuse across input-checking and execution.
+pub fn compile_awk(program: str) -> AwkProgram fails { bloody_coreutils.ops.CoreError } {
+    AwkProgram { rules: parse_rules(program)? }
+}
+
+/// Returns true when `prog` has any non-`BEGIN` rule that reads input records.
 /// Matches POSIX `awk`: `BEGIN`-only programs exit without reading stdin or input files.
-pub fn program_needs_input(program: str) -> bool fails { bloody_coreutils.ops.CoreError } {
-    let rules = parse_rules(program)?
-    for ri in 0u64..rules.len() {
-        if rules[ri].kind != 1u8 {
+pub fn AwkProgram.needs_input(prog: AwkProgram) -> bool {
+    for ri in 0u64..prog.rules.len() {
+        if prog.rules[ri].kind != 1u8 {
             return true
         }
     }
     false
 }
 
-/// Runs `program` across `lines` (with optional `field_sep` and `-v` `init_vars`).
+/// Runs a pre-compiled `AwkProgram` across `lines` (with optional `field_sep` and `-v` `init_vars`).
 /// Returns `(output_text, exit_code)`.
-pub fn run_awk(
-    program: str,
+pub fn run_compiled_awk(
+    prog: AwkProgram,
     lines: [str],
     field_sep: Option<str>,
     init_vars: [(str, str)],
 ) -> (str, u8) fails { bloody_coreutils.ops.CoreError } {
-    let rules = parse_rules(program)?
+    let rules = prog.rules.view_of()
     let st = AwkState {
         vars: std.BTreeMap.new<str, str>(),
         line: "",

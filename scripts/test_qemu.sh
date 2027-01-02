@@ -29,12 +29,18 @@ done
 
 QEMU="${BLOODY_QEMU:-$(command -v qemu-system-x86_64 || true)}"
 if [[ -z "$QEMU" ]]; then
-  QEMU="$(compgen -G '/nix/store/*-qemu-*/bin/qemu-system-x86_64' | LC_ALL=C sort | tail -n1 || true)"
+  shopt -s nullglob
+  QEMU_CANDS=(/nix/store/*-qemu-*/bin/qemu-system-x86_64)
+  shopt -u nullglob
+  QEMU="$(printf '%s\n' "${QEMU_CANDS[@]}" | LC_ALL=C sort | tail -n1 || true)"
 fi
 [[ -x "$QEMU" ]] || { echo "error: qemu-system-x86_64 not found (enter nix-shell or set BLOODY_QEMU)" >&2; exit 1; }
 
 if [[ -z "$KERNEL" ]]; then
-  KERNEL="$(compgen -G '/nix/store/*-linux-*/bzImage' | LC_ALL=C sort | tail -n1 || true)"
+  shopt -s nullglob
+  KERNEL_CANDS=(/nix/store/*-linux-*/bzImage)
+  shopt -u nullglob
+  KERNEL="$(printf '%s\n' "${KERNEL_CANDS[@]}" | LC_ALL=C sort | tail -n1 || true)"
 fi
 [[ -f "$KERNEL" ]] || { echo "error: bzImage not found (pass --kernel PATH or set BLOODY_KERNEL)" >&2; exit 1; }
 [[ -f "$INITRD" ]] || { echo "error: initramfs missing at $INITRD (run ./scripts/build_rootfs.sh --target qemu-x86_64)" >&2; exit 1; }
