@@ -8,16 +8,18 @@ set -euo pipefail
 #   4. Rapid switch -> switch -> rollback -> boot -> gc chaos cycle
 #   5. Negative/escape checks across bloody-switch, bloody-init, bloody-nix-{eval,hash}
 #
-# Usage: ./tests/os/run.sh [--skip-rebuild] [--prebuilt-dir DIR]
+# Usage: ./tests/os/run.sh [--target wsl-x86_64|wsl-x86_64-dev] [--skip-rebuild] [--prebuilt-dir DIR]
 
 CALLER_PWD="$PWD"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT_DIR"
 
+TARGET="wsl-x86_64"
 SKIP_REBUILD=0
 PREBUILT_DIR=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --target) TARGET="$2"; shift 2 ;;
     --skip-rebuild) SKIP_REBUILD=1; shift ;;
     --prebuilt-dir)
       if [[ "$2" == /* ]]; then PREBUILT_DIR="$2"; else PREBUILT_DIR="$CALLER_PWD/$2"; fi
@@ -27,25 +29,31 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+case "$TARGET" in
+  wsl-x86_64) SUM_FILE="SHA256SUMS.wsl"; ARCHIVE_NAME="bloodyos-wsl-x86_64.tar.gz" ;;
+  wsl-x86_64-dev) SUM_FILE="SHA256SUMS.wsl-dev"; ARCHIVE_NAME="bloodyos-wsl-x86_64-dev.tar.gz" ;;
+  *) echo "error: unsupported target '$TARGET'" >&2; exit 1 ;;
+esac
+
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/bnix-os-e2e-XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
 if [[ "$SKIP_REBUILD" -eq 0 ]]; then
-  echo "==> 1. Double-build determinism check (wsl-x86_64)"
+  echo "==> 1. Double-build determinism check ($TARGET)"
   if [[ -n "$PREBUILT_DIR" ]]; then
-    ./scripts/build_rootfs.sh --target wsl-x86_64 --prebuilt-dir "$PREBUILT_DIR" --out "$WORK/out1" >/dev/null
-    ./scripts/build_rootfs.sh --target wsl-x86_64 --prebuilt-dir "$PREBUILT_DIR" --out "$WORK/out2" >/dev/null
+    ./scripts/build_rootfs.sh --target "$TARGET" --prebuilt-dir "$PREBUILT_DIR" --out "$WORK/out1" >/dev/null
+    ./scripts/build_rootfs.sh --target "$TARGET" --prebuilt-dir "$PREBUILT_DIR" --out "$WORK/out2" >/dev/null
   else
-    ./scripts/build_rootfs.sh --target wsl-x86_64 --out "$WORK/out1" >/dev/null
-    ./scripts/build_rootfs.sh --target wsl-x86_64 --out "$WORK/out2" >/dev/null
+    ./scripts/build_rootfs.sh --target "$TARGET" --out "$WORK/out1" >/dev/null
+    ./scripts/build_rootfs.sh --target "$TARGET" --out "$WORK/out2" >/dev/null
   fi
-  H1="$(awk '{print $1}' "$WORK/out1/SHA256SUMS.wsl")"
-  H2="$(awk '{print $1}' "$WORK/out2/SHA256SUMS.wsl")"
+  H1="$(awk '{print $1}' "$WORK/out1/$SUM_FILE")"
+  H2="$(awk '{print $1}' "$WORK/out2/$SUM_FILE")"
   test "$H1" = "$H2" || { echo "FAIL: non-deterministic rootfs tarball: $H1 vs $H2" >&2; exit 1; }
-  echo "ok: reproducible wsl-x86_64 sha256=$H1"
-  ARCHIVE="$WORK/out1/bloodyos-wsl-x86_64.tar.gz"
+  echo "ok: reproducible $TARGET sha256=$H1"
+  ARCHIVE="$WORK/out1/$ARCHIVE_NAME"
 else
-  ARCHIVE="$ROOT_DIR/dist/os/bloodyos-wsl-x86_64.tar.gz"
+  ARCHIVE="$ROOT_DIR/dist/os/$ARCHIVE_NAME"
   test -f "$ARCHIVE" || { echo "error: $ARCHIVE missing; run without --skip-rebuild" >&2; exit 1; }
 fi
 
@@ -242,6 +250,35 @@ beta"
   fi
   unshare -rmU bash -c "mount --bind /dev/null '$EX/dev/null' && chroot '$EX' /sbin/bloody-init --run /etc/bloody/services.tsv" | grep -q 'ServiceState.Stopped' || { echo "FAIL: bloody-init --run" >&2; exit 1; }
   rm -f "$EX/dev/null"
+  if [[ "$TARGET" == "wsl-x86_64-dev" ]]; then
+    echo "==> 6b. Antigravity-on-BloodyOS dev runtime closure checks"
+    test -d "$EX/mnt/c" || { echo "FAIL: /mnt/c missing in wsl-x86_64-dev" >&2; exit 1; }
+    test -L "$EX/usr/bin/env" || { echo "FAIL: /usr/bin/env symlink missing" >&2; exit 1; }
+    touch "$EX/dev/null"
+    run_chroot_probe "/usr/bin/env" unshare -rmU bash -c "mount --bind /dev/null '$EX/dev/null' && chroot '$EX' /usr/bin/env /bin/sh -c 'echo env-ok'"
+    run_chroot_probe "glibc FHS loader + 6 libs" unshare -rU chroot "$EX" /bin/sh -eu -c '
+      test -e /lib64/ld-linux-x86-64.so.2
+      for l in libresolv.so.2 libpthread.so.0 libm.so.6 libdl.so.2 librt.so.1 libc.so.6; do
+        test -e "/lib/$l" || { echo "missing /lib/$l" >&2; exit 1; }
+      done
+    '
+    for dtool in bash node python3; do
+      if [[ -x "$EX/bin/$dtool" ]]; then
+        run_chroot_probe "$dtool --version" unshare -rU chroot "$EX" "/bin/$dtool" --version
+      fi
+    done
+    if [[ -x "$EX/bin/git" ]]; then
+      run_chroot_probe "git --version" unshare -rmU bash -c "mount --bind /dev/null '$EX/dev/null' && chroot '$EX' /bin/git --version"
+    fi
+    rm -f "$EX/dev/null"
+    if [[ -x "$EX/bin/python3" ]]; then
+      run_chroot_probe "python3 stdlib" unshare -rU chroot "$EX" /bin/python3 -c 'import json, os, sys; assert sys.version_info[0] == 3; print("py-ok")'
+    fi
+    if [[ -x "$EX/bin/node" ]]; then
+      run_chroot_probe "node eval" unshare -rU chroot "$EX" /bin/node -e 'console.log("node-ok")'
+    fi
+    echo "ok: wsl-x86_64-dev Antigravity runtime closure verified"
+  fi
   unshare -rU chroot "$EX" /bin/sh -eu -c '
     test -f /share/bloody/os/config.json
     test -f /share/bloody/os/bloody.lock
