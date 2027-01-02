@@ -31,7 +31,7 @@ All 13 workspace crates in `workspace.blood`: `nix-util`, `nix-util-os`, `nix-st
    - Check `git diff` to confirm no tests were weakened, skipped, or deleted.
 
 4. **Unaudited crypto & TLS inventory**
-   - Document current `std.crypto.*` usage in `crates/nix-util/crypto.blood` and `crates/nix-util/hash.blood` (Blood `0.0.30` marks `std.crypto` unaudited).
+   - Document current `std.crypto.*` usage in `crates/nix-util/crypto.blood` and `crates/nix-util/hash.blood` (Blood's `UPGRADE.md` marks `std.crypto` unaudited).
    - Flag any new imports of `std.crypto`, `pkg/crypto`, `pkg/tls`, `pkg/jwt`, `pkg/bls`, `pkg/kzg`, `pkg/merkle`, or `pkg/secp256k1` as requiring explicit user approval.
 
 5. **Differential parity**

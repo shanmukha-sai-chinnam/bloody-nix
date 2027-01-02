@@ -308,6 +308,7 @@ bloody-nix/
     ├── url.blood
     ├── users.blood
     ├── util.blood
+    ├── version.blood
     ├── with_top.blood
     ├── xml_writer.blood
     ├── zipfile.blood
@@ -439,5 +440,5 @@ bloody-nix/
 
 ## Toolchain Notes
 
-- Verified with Blood `0.0.30 (#b47e811c)` on NixOS-WSL (parity ref `nix 2.35.6`, host `nix 2.36.1+1`, `clang 23.1.7`, `glibc 2.44`, `binutils 2.46`).
+- Verified with the pinned Blood toolchain (`.github/workflows/ci.yml` / `nix_util.version`) on NixOS-WSL (`clang 23.1.7`, `glibc 2.44`, `binutils 2.46`).
 - Run `./scripts/check.sh` before finishing any change (`blood check && blood lint && BLOOD_TEST_VM=1 blood test --release && blood test --engine native --release`).

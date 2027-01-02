@@ -12,7 +12,7 @@ namespace bloody_init
 //   bloody-init --ctl-reload <sock> <all|svc1,svc2>
 //   bloody-init --version | --help
 
-pub const VERSION: str = "bloody-init 0.1.0 (Blood 0.0.30)"
+pub const VERSION: str = nix_util.version.cli_version("bloody-init", "")
 
 priv fn usage() -> str {
     "usage: bloody-init [--boot] | --stage1 [--dry-run] | --plan | --check <services.tsv> | --run <services.tsv> | --ctl-serve <sock> <services.tsv> [--max-requests N] | --ctl-ping <sock> | --ctl-reload <sock> <all|svc1,svc2> | --version"

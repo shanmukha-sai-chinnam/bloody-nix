@@ -97,6 +97,23 @@ def check_architecture_tree(root):
     return errors
 
 
+def check_version_pin(root):
+    ci_path = os.path.join(root, ".github/workflows/ci.yml")
+    ver_path = os.path.join(root, "crates/nix-util/version.blood")
+    with open(ci_path, encoding="utf-8") as f:
+        m_ci = re.search(r'BLOOD_VERSION:\s*v([0-9.]+)', f.read())
+    with open(ver_path, encoding="utf-8") as f:
+        m_ver = re.search(r'pub const BLOOD_VERSION:\s*str\s*=\s*"([0-9.]+)"', f.read())
+    if not m_ci or not m_ver:
+        return ["version pin: missing BLOOD_VERSION in ci.yml or crates/nix-util/version.blood"]
+    if m_ci.group(1) != m_ver.group(1):
+        return [
+            f"version pin mismatch: ci.yml has v{m_ci.group(1)} "
+            f"but crates/nix-util/version.blood has {m_ver.group(1)}"
+        ]
+    return []
+
+
 def check_cli_subcommands(root):
     errors = []
     readme_text = open(os.path.join(root, "docs/getting-started.md"), encoding="utf-8").read()
@@ -198,6 +215,11 @@ def main():
     errors += replace_exact(
         os.path.join(root, "README.md"),
         [
+            (
+                "Highlights summary",
+                r"- \*\*\d+ modules · \d+ / \d+ library tests\*\* .*?, `\d+` builtins",
+                f"- **{total_m} modules · {total_t} / {total_t} library tests** across {crate_n} library crates (`nix_util`, `nix_util_os`, `nix_store`, `nix_store_os`, `nix_expr`, `nix_builder`, `nix_fetchers`), `{builtin_n}` builtins",
+            ),
             (
                 "Phase 6 row",
                 r"\| Phase 6 \| .*? \| \d+ modules · \d+ / \d+ tests \|",
@@ -320,6 +342,7 @@ def main():
     errors += check_architecture_tree(root)
     errors += check_cli_subcommands(root)
     errors += check_markdown_links(root)
+    errors += check_version_pin(root)
 
     if errors:
         for e in errors:

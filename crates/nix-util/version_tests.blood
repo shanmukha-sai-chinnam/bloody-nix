@@ -1,0 +1,7 @@
+namespace nix_util.version
+
+test "cli_version formats consistent banners with and without extra metadata" {
+    assert cli_version("bloody-init", "") == "bloody-init ${BLOODY_NIX_VERSION} (Blood ${BLOOD_VERSION})"
+    assert cli_version("bloody-nix-eval", "zero C FFI") == "bloody-nix-eval ${BLOODY_NIX_VERSION} (Blood ${BLOOD_VERSION}, zero C FFI)"
+    assert !BLOOD_VERSION.is_empty() && !NIX_PARITY_VERSION.is_empty()
+}

@@ -10,7 +10,7 @@ trigger: always_on
    - Ask the user before merging PRs or publishing releases.
 
 2. **Crypto, hashing, and TLS freeze:**
-   - `crates/nix-util/crypto.blood` and `crates/nix-util/hash.blood` already call `std.crypto.*` (`ed25519_*`, `md5`, `sha1`, `sha256`, `sha512`) and `std.hash.Blake3`, which Blood `0.0.30`'s `UPGRADE.md` marks unaudited.
+   - `crates/nix-util/crypto.blood` and `crates/nix-util/hash.blood` already call `std.crypto.*` (`ed25519_*`, `md5`, `sha1`, `sha256`, `sha512`) and `std.hash.Blake3`, which Blood's `UPGRADE.md` marks unaudited.
    - Do **not** swap or add crypto, hashing, signature, or TLS code (`pkg/crypto`, `pkg/tls`, `pkg/jwt`, `pkg/bls`, `pkg/kzg`, `pkg/merkle`, `pkg/secp256k1`) without explicit user approval.
 
 3. **Parity & test integrity:**

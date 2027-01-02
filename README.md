@@ -23,33 +23,32 @@
 
 ## Highlights
 
-- **182 modules · 437 / 437 library tests** across 7 library crates (`nix_util`, `nix_util_os`, `nix_store`, `nix_store_os`, `nix_expr`, `nix_builder`, `nix_fetchers`), `100` builtins (incl. POSIX ERE `match`/`split` via `pkg/regex` & `fromTOML` via `pkg/toml`), and zero C FFI in the pure crates.
-- **Verified parity** vs `nix 2.35.6` — 20-op Blood-native `nix-daemon` RPC (`worker_protocol 1.38`, incl. kernel-sandboxed `BuildDerivation`), pure-Blood `bsqlite` DBs + checksum-verified `std.MmapTable` index, `gzip`/`zstd`/`brotli`/`xz` compression, exact NAR/SRI hashes, and `diff_fuzz.py` parity.
-- **Vanilla BloodyOS** — only the Nix, minimal `nixpkgs`, and NixOS layers needed to boot a declarative, reproducible base OS in Blood (`20M` WSL2 tarball, QEMU Linux `6.18.68` in `~3s`, stdin-pipelined zero-FFI `bloody-coreutils`, kernel `unshare`+`pivot_root` sandbox builder, `bloody-init` live control socket, **6/6 bit-for-bit** double-bootstrap on Blood `0.0.26`).
+- **184 modules · 451 / 451 library tests** across 7 library crates (`nix_util`, `nix_util_os`, `nix_store`, `nix_store_os`, `nix_expr`, `nix_builder`, `nix_fetchers`), `110` builtins (incl. POSIX ERE `match`/`split` via `pkg/regex`, `fromTOML` via `pkg/toml`, `filterSource`/`path`, `parseFlakeRef`/`flakeRefToString`), and zero C FFI in the pure crates.
+- **Verified parity** vs upstream Nix (`nix_util.version.NIX_PARITY_VERSION`) — 20-op Blood-native `nix-daemon` RPC (`worker_protocol 1.38`, incl. kernel-sandboxed `BuildDerivation`), pure-Blood `bsqlite` DBs + checksum-verified `std.MmapTable` index, `gzip`/`zstd`/`brotli`/`xz` compression, exact NAR/SRI hashes, and `300/300` `diff_fuzz.py` parity.
+- **Vanilla BloodyOS** — only the Nix, minimal `nixpkgs`, and NixOS layers needed to boot a declarative, reproducible base OS in Blood (`20M` WSL2 tarball, QEMU Linux `6.18.68` in `~3s`, **52** zero-FFI `bloody-coreutils` applets, Blood `bloody-stage1`, kernel `unshare`+`pivot_root` sandbox builder, `bloody-init` live control socket, **6/6 bit-for-bit** double-bootstrap on the pinned Blood toolchain in [`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
 
-## Benchmarks (Blood `0.0.26` vs C++ / GNU)
+## Benchmarks (Current Snapshot in [docs/benchmarks.md](docs/benchmarks.md))
 
-Median of `30` runs (`10` for Nix rebuild baseline) on NixOS-WSL (`--release --lto thin`, process startup + execution; full methodology in [docs/benchmarks.md](docs/benchmarks.md)):
+Measured on NixOS-WSL (`--release --lto thin`, process startup + execution; historical rows preserved in [docs/benchmarks.md](docs/benchmarks.md)):
 
-| Workload | Baseline (C++ / GNU) | Blood `0.0.26` | Speedup |
+| Workload | Baseline (C++ / GNU) | Blood `0.0.30` | Speedup |
 |---|---:|---:|---:|
-| `eval --json --expr` | `19.23 ms` (`nix 2.35.6`) | **`0.50 ms`** | **`38.7×` faster** |
-| `eval --json --file wsl-x86_64/config.nix` | `18.98 ms` (`nix 2.35.6`) | **`0.76 ms`** | **`24.9×` faster** |
-| `hash path --type sha256 --sri os/modules` | `18.66 ms` (`nix 2.35.6`) | **`0.53 ms`** | **`35.5×` faster** |
-| `wc -l` / `sort -u` (`600`-line pipe) | `1.33` / `1.44 ms` (GNU `coreutils`) | **`0.46` / `0.58 ms`** | **`2.9×` / `2.5×` faster** |
-| `bloody-switch rebuild` cold / 1-field edit | `37.06 ms` (`nix` baseline) | **`7.78` / `6.24 ms`** | **`4.8×` / `5.9×` faster** |
-| `bloody-switch rebuild` no-op (`.nix` / `--native`) | `37.06 ms` (`nix` baseline) | **`0.84` / `0.51 ms`** | **`44.0×` / `72.3×` faster** |
+| `eval --expr` (let/list) | `25.68 ms` (`nix 2.36.1+1`) | **`0.92 ms`** | **`27.9×` faster** |
+| `eval --expr` (`fromTOML`) | `25.46 ms` (`nix 2.36.1+1`) | **`0.94 ms`** | **`27.1×` faster** |
+| `eval --file wsl-x86_64/config.nix` | `25.69 ms` (`nix 2.36.1+1`) | **`1.29 ms`** | **`19.9×` faster** |
+| `hash path sha256 crates/nix-builder` | `23.13 ms` (`nix 2.36.1+1`) | **`1.01 ms`** | **`22.9×` faster** |
+| `bloody-switch rebuild --native` cold / no-op | — | **`10.67` / `0.87 ms`** | vs `17.03` / `1.56 ms` on `0.0.26` |
 
 ## Status
 
 | Phase | Scope | Status |
 |---|---|---|
 | Phase 1–5 | `libutil` foundations, CI, SHA-256/NAR, benchmarks, `bloody-nix-hash` | Complete |
-| Phase 6 | 6.1–6.6 `nix_util` (`84`) · `nix_util_os` (`12`) · `nix_store` (`44`) · `nix_store_os` (`9`) · `nix_expr` (`23`) · `nix_builder` (`5`) · `nix_fetchers` (`6`) · `bloody-nix-eval` | 183 modules · 450 / 450 tests |
+| Phase 6 | 6.1–6.6 `nix_util` (`85`) · `nix_util_os` (`12`) · `nix_store` (`44`) · `nix_store_os` (`9`) · `nix_expr` (`23`) · `nix_builder` (`5`) · `nix_fetchers` (`6`) · `bloody-nix-eval` | 184 modules · 451 / 451 tests |
 | Phase A–F | Store/DBs/daemon RPC, lazy eval, builder, fetchers, `bloody-switch`, `bloody-init`, `build_rootfs.sh` | Complete |
 | Phase G | `tests/os/run.sh`, WSL2 + QEMU Linux `6.18.68` boot, `scripts/bootstrap_check.sh` | Complete (6/6 bit-for-bit self-hosting) |
 | Phase H | Minimal userland, `fetch-cache`, 13-op `daemon_server`, 29-cmd zero-FFI `bloody-coreutils` | Complete |
-| Phase I | Native Blood (`--native`) & JSON (`--json`) config, `.bloody-units/` cache, `diff`/reload plan, Blood `0.0.26` benchmarks | Complete |
+| Phase I | Native Blood (`--native`) & JSON (`--json`) config, `.bloody-units/` cache, `diff`/reload plan, benchmarks | Complete |
 | Phase J | Live `--reload` IPC, 20-op writable `daemon_server` (incl. `BuildDerivation`), stdin/POSIX `bloody-coreutils`, `unshare`+`pivot_root` sandbox | Complete |
 | Wave K | Pure-Blood `pkg/regex` (`nix_util.regex_util`), `builtins.match`/`split`, `grep -E`/`-i`/`-v`/`-n`, `std.MmapTable` benchmark | Complete |
 | Wave L | Pure-Blood `pkg/tar` writer, `pkg/zip`, `pkg/git` (`git_fetcher`), unified `archive_fetcher`, `bloody-nix-store fetch-archive` / `fetch-git` | Complete |
@@ -60,9 +59,9 @@ Goal: finish the **Nix language port** and a **working Blood-only base OS** — 
 
 | Milestone | Scope | Status |
 |---|---|---|
-| **M1 — Nix Language Core** | `NIX_PATH`, `getContext`/`appendContext`/`readFileType`/`findFile`/`genericClosure`/`hashFile`/`fromTOML`/`unsafeGetAttrPos`/`convertHash` (`100/116` builtins) | Complete (offline core) |
+| **M1 — Nix Language Core** | `NIX_PATH`, context/file/TOML/flake-ref builtins (`110/116` builtins) | **Complete** (offline core) |
 | **M2 — Eval → Build OS Loop** | `bloody-nix-store build <file.nix\|file.drv>` (recursive `input_drvs` DAG), `os/targets/*/config.blood`, `os/bloody.lock`, `bloody-switch init-config`, `0` runtime `*.nix` in shipped BloodyOS | **Complete** |
-| **M3 — Pure-Blood Rootfs Shrink** | `bloody-coreutils` (`tar`, `gzip`/`gunzip`/`zcat`, `diff`, `find`, `sed`) + Blood `bloody-stage1` (drops GNU `coreutils` & external archive tools) | `tar`/`gzip`/`gunzip`/`zcat` done; rootfs switch next |
+| **M3 — Pure-Blood Rootfs Shrink** | `bloody-coreutils` (**52/52** applets incl. `tar`/`gzip`/`xz`/`zstd`/`diff`/`cmp`/`find`/`sed`/`xargs`) + Blood `bloody-stage1` | **Complete** |
 
 **Kept as system boundary:** Linux kernel, `glibc`, `clang`/`lld`, TLS/crypto (`curl`/`openssl`/`ssh` — frozen), `busybox ash`, `ip`/`dhcpcd`.
 
